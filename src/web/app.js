@@ -1,0 +1,1450 @@
+(function () {
+  'use strict';
+
+  const Engine = window.XianBaoEngine;
+  const STORAGE_KEY = 'xianbao_state_v1';
+
+  function loadState() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.sales && parsed.kami && parsed.common) {
+          return parsed;
+        }
+      }
+    } catch (_) {}
+    return Engine.createInitialState();
+  }
+
+  let state = loadState();
+  let searchQuery = '';
+  let activeModal = null;
+  let autoReplyTestInput = '';
+  let autoReplyTestResult = null;
+
+  function saveState() {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    } catch (_) {}
+    if (window.__XIANBAO_SERVER_SYNC__) {
+      fetch('/api/state', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(state)
+      }).catch(() => {});
+    }
+  }
+
+  const NAV_TREE = [
+    {
+      section: 'sales',
+      label: '销售管理',
+      items: [
+        { view: 'overview', label: '概览', countFn: s => `${Engine.getOverviewMetrics(s).deliveredOrders}` },
+        { view: 'shops', label: '店铺', countFn: s => `${s.sales.shops.filter(x => x.online).length}/${s.sales.shops.length}` },
+        { view: 'products', label: '商品', countFn: s => `${s.sales.products.length}` },
+        { view: 'orders', label: '订单', countFn: s => `${s.sales.orders.length}` },
+        { view: 'refunds', label: '售后', countFn: s => `${s.sales.refunds.filter(x => x.status === 'pending').length}` }
+      ]
+    },
+    {
+      section: 'kami',
+      label: '卡密仓库',
+      items: [
+        { view: 'kinds', label: '卡种', countFn: s => `${s.kami.kinds.length}` },
+        { view: 'stock', label: '库存', countFn: s => `${s.kami.stock.filter(x => x.status === 'unsold').length}` },
+        { view: 'consign', label: '自动发货', countFn: s => `${s.kami.consignRules.filter(x => x.enabled).length}` },
+        { view: 'groups', label: '组合卡种', countFn: s => `${s.kami.groups.length}` },
+        { view: 'templates', label: '消息模板', countFn: s => `${s.kami.templates.length}` },
+        { view: 'records', label: '发卡记录', countFn: s => `${s.kami.records.length}` },
+        { view: 'recycle', label: '回收站', countFn: s => `${s.kami.recycle.length}` }
+      ]
+    },
+    {
+      section: 'common',
+      label: '常用功能',
+      items: [
+        { view: 'autoreply', label: '自动回复', countFn: s => `${s.common.autoReplies.filter(x => x.enabled).length}` },
+        { view: 'buylimit', label: '限购规则', countFn: s => `${s.common.buyLimits.filter(x => x.enabled).length}` },
+        { view: 'blacklist', label: '黑名单', countFn: s => `${s.common.blacklist.length}` },
+        { view: 'automation', label: '自动任务', countFn: () => '4' },
+        { view: 'portability', label: '数据同步', countFn: s => `v${s.meta.version}` }
+      ]
+    }
+  ];
+
+  function esc(str) {
+    return String(str == null ? '' : str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function execDispatch(action, payload) {
+    const res = Engine.dispatch(state, action, payload);
+    saveState();
+    render();
+    return res;
+  }
+
+  function currentViewLabel() {
+    for (const grp of NAV_TREE) {
+      for (const item of grp.items) {
+        if (item.view === state.meta.activeView) return item.label;
+      }
+    }
+    return '概览';
+  }
+
+  function filterList(list, keys) {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter(item =>
+      keys.some(k => String(item[k] || '').toLowerCase().includes(q))
+    );
+  }
+
+  function renderTopbarActions() {
+    const v = state.meta.activeView;
+    const btns = [];
+
+    if (v === 'overview' || v === 'orders') {
+      btns.push(`<button class="btn btn-primary" data-modal="simulateOrder" data-ax="simulate-order">+ 模拟闲鱼下单</button>`);
+    }
+    if (v === 'shops') {
+      btns.push(`<button class="btn btn-primary" data-modal="newShop">+ 绑定店铺</button>`);
+    }
+    if (v === 'products') {
+      btns.push(`<button class="btn btn-primary" data-modal="newProduct">+ 新建商品</button>`);
+    }
+    if (v === 'kinds') {
+      btns.push(`<button class="btn btn-primary" data-modal="newKind">+ 新建卡种</button>`);
+    }
+    if (v === 'stock') {
+      btns.push(`<button class="btn btn-primary" data-modal="importStock" data-ax="import-stock">+ 批量导卡</button>`);
+    }
+    if (v === 'consign') {
+      btns.push(`<button class="btn btn-primary" data-modal="newConsign">+ 新建发货规则</button>`);
+    }
+    if (v === 'groups') {
+      btns.push(`<button class="btn btn-primary" data-modal="newGroup">+ 新建组合卡种</button>`);
+    }
+    if (v === 'templates') {
+      btns.push(`<button class="btn btn-primary" data-modal="newTemplate">+ 新建模板</button>`);
+    }
+    if (v === 'autoreply') {
+      btns.push(`<button class="btn btn-primary" data-modal="newAutoReply">+ 新建自动回复</button>`);
+    }
+    if (v === 'buylimit') {
+      btns.push(`<button class="btn btn-primary" data-modal="newBuyLimit">+ 新建限购</button>`);
+    }
+    if (v === 'blacklist') {
+      btns.push(`<button class="btn btn-primary" data-modal="newBlacklist">+ 添加黑名单</button>`);
+    }
+
+    const themeLabel = state.meta.theme === 'dark' ? '浅色' : '深色';
+    btns.push(`<button class="btn" data-action="theme.toggle" data-ax="theme-toggle">${themeLabel}</button>`);
+    return btns.join('');
+  }
+
+  function renderViewContent() {
+    const v = state.meta.activeView;
+
+    if (v === 'overview') {
+      const m = Engine.getOverviewMetrics(state);
+      const shopRows = state.sales.shops.map(s => `
+        <tr>
+          <td>${esc(s.nick)}</td>
+          <td class="mono">${esc(s.memberId)}</td>
+          <td><span class="status-cell"><span class="dot ${s.online ? 'dot-ok' : 'dot-err'}"></span>${s.online ? '在线' : '离线'}</span></td>
+          <td class="mono">${s.todayOrders}</td>
+          <td class="mono">¥${Number(s.todayRevenue).toFixed(2)}</td>
+        </tr>
+      `).join('');
+
+      const recentRecords = state.kami.records.slice(0, 6).map(r => `
+        <tr>
+          <td class="mono">${esc(r.orderNo)}</td>
+          <td>${esc(r.buyerNick)}</td>
+          <td class="mono">${esc(r.cardSummary)}</td>
+          <td class="mono">${r.latencyMs}ms</td>
+        </tr>
+      `).join('');
+
+      return `
+        <div class="kpi-grid">
+          <div class="kpi-cell"><span class="kpi-label">今日成交额</span><span class="kpi-value">¥${m.totalRevenue.toFixed(2)}</span></div>
+          <div class="kpi-cell"><span class="kpi-label">已发卡订单</span><span class="kpi-value">${m.deliveredOrders}</span></div>
+          <div class="kpi-cell"><span class="kpi-label">可用卡密库存</span><span class="kpi-value">${m.unsoldCards}</span></div>
+          <div class="kpi-cell"><span class="kpi-label">平均发卡耗时</span><span class="kpi-value">${m.avgLatency}ms</span></div>
+          <div class="kpi-cell"><span class="kpi-label">待处理售后</span><span class="kpi-value">${m.pendingRefunds}</span></div>
+        </div>
+        <div class="split-grid">
+          <div class="panel">
+            <div class="panel-header"><span>实时出库流水</span><span class="mono">${state.kami.records.length}</span></div>
+            <table class="data-table">
+              <thead><tr><th>订单号</th><th>买家</th><th>卡密</th><th>耗时</th></tr></thead>
+              <tbody>${recentRecords}</tbody>
+            </table>
+          </div>
+          <div class="panel">
+            <div class="panel-header"><span>店铺产出</span><span class="mono">${state.sales.shops.length}</span></div>
+            <table class="data-table">
+              <thead><tr><th>店铺</th><th>闲鱼号</th><th>状态</th><th>今日单量</th><th>今日成交</th></tr></thead>
+              <tbody>${shopRows}</tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    }
+
+    if (v === 'shops') {
+      const list = filterList(state.sales.shops, ['nick', 'memberId', 'id']);
+      return `
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>店铺名称</th>
+                <th>闲鱼账号</th>
+                <th>连接状态</th>
+                <th>自动发货</th>
+                <th>自动擦亮</th>
+                <th>今日单量</th>
+                <th>今日营收</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${list.map(s => `
+                <tr>
+                  <td class="mono">${esc(s.id)}</td>
+                  <td>${esc(s.nick)}</td>
+                  <td class="mono">${esc(s.memberId)}</td>
+                  <td>
+                    <span class="status-cell">
+                      <span class="dot ${s.online ? 'dot-ok' : 'dot-err'}"></span>
+                      ${s.online ? '在线' : '离线'}
+                    </span>
+                  </td>
+                  <td><button class="switch ${s.autoDeliver ? 'on' : ''}" data-action="shop.toggleAutoDeliver" data-id="${esc(s.id)}"></button></td>
+                  <td><button class="switch ${s.autoPolish ? 'on' : ''}" data-action="shop.toggleAutoPolish" data-id="${esc(s.id)}"></button></td>
+                  <td class="mono">${s.todayOrders}</td>
+                  <td class="mono">¥${Number(s.todayRevenue).toFixed(2)}</td>
+                  <td>
+                    <button class="btn btn-sm" data-action="shop.toggleOnline" data-id="${esc(s.id)}">${s.online ? '下线' : '上线'}</button>
+                    <button class="btn btn-sm btn-danger" data-action="shop.delete" data-id="${esc(s.id)}">解绑</button>
+                  </td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        </div>
+      `;
+    }
+
+    if (v === 'products') {
+      const list = filterList(state.sales.products, ['title', 'xianyuItemId', 'id']);
+      return `
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>闲鱼宝贝ID</th>
+                <th>商品标题</th>
+                <th>店铺</th>
+                <th>价格</th>
+                <th>库存</th>
+                <th>绑定卡种</th>
+                <th>自动擦亮</th>
+                <th>售罄补货</th>
+                <th>在售</th>
+                <th>累计销量</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${list.map(p => {
+                const shop = state.sales.shops.find(s => s.id === p.shopId);
+                const kind = state.kami.kinds.find(k => k.id === p.kindId);
+                return `
+                  <tr>
+                    <td class="mono">${esc(p.xianyuItemId)}</td>
+                    <td>${esc(p.title)}</td>
+                    <td>${esc(shop ? shop.nick : p.shopId)}</td>
+                    <td class="mono">¥${Number(p.price).toFixed(2)}</td>
+                    <td class="mono">${p.stock}</td>
+                    <td>${esc(kind ? kind.name : p.kindId)}</td>
+                    <td><button class="switch ${p.autoPolish ? 'on' : ''}" data-action="product.togglePolish" data-id="${esc(p.id)}"></button></td>
+                    <td><button class="switch ${p.autoRestock ? 'on' : ''}" data-action="product.toggleRestock" data-id="${esc(p.id)}"></button></td>
+                    <td><button class="switch ${p.online ? 'on' : ''}" data-action="product.toggleOnline" data-id="${esc(p.id)}"></button></td>
+                    <td class="mono">${p.sales}</td>
+                    <td><button class="btn btn-sm btn-danger" data-action="product.delete" data-id="${esc(p.id)}">删除</button></td>
+                  </tr>
+                `;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>
+      `;
+    }
+
+    if (v === 'orders') {
+      const list = filterList(state.sales.orders, ['orderNo', 'buyerNick', 'deliveredCard', 'status']);
+      const statusMap = {
+        shipped: { label: '已发卡', dot: 'dot-ok' },
+        completed: { label: '已完成', dot: 'dot-ok' },
+        pending_ship: { label: '待发卡', dot: 'dot-warn' },
+        blocked: { label: '风控拦截', dot: 'dot-err' },
+        refunded: { label: '已退卡退款', dot: 'dot-err' }
+      };
+      return `
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>订单号</th>
+                <th>买家</th>
+                <th>商品</th>
+                <th>金额</th>
+                <th>状态</th>
+                <th>交付卡密</th>
+                <th>耗时</th>
+                <th>时间</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${list.map(o => {
+                const prod = state.sales.products.find(p => p.id === o.productId);
+                const st = statusMap[o.status] || { label: o.status, dot: 'dot-warn' };
+                return `
+                  <tr>
+                    <td class="mono">${esc(o.orderNo)}</td>
+                    <td>${esc(o.buyerNick)}</td>
+                    <td>${esc(prod ? prod.title : o.productId)}</td>
+                    <td class="mono">¥${Number(o.amount).toFixed(2)}</td>
+                    <td><span class="status-cell"><span class="dot ${st.dot}"></span>${st.label}</span></td>
+                    <td class="mono">${esc(o.deliveredCard || '—')}</td>
+                    <td class="mono">${o.latencyMs ? o.latencyMs + 'ms' : '—'}</td>
+                    <td class="mono">${esc(o.createdAt)}</td>
+                    <td>
+                      ${o.status === 'pending_ship'
+                        ? `<button class="btn btn-sm btn-primary" data-action="order.deliverManual" data-id="${esc(o.id)}">立即发卡</button>`
+                        : `<button class="btn btn-sm" data-action="order.resendMessage" data-id="${esc(o.id)}">补发</button>`}
+                    </td>
+                  </tr>
+                `;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>
+      `;
+    }
+
+    if (v === 'refunds') {
+      const list = filterList(state.sales.refunds, ['refundNo', 'orderNo', 'buyerNick', 'reason']);
+      return `
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>售后单号</th>
+                <th>关联订单</th>
+                <th>买家</th>
+                <th>退款金额</th>
+                <th>原因</th>
+                <th>卡密状态</th>
+                <th>处理状态</th>
+                <th>申请时间</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${list.map(r => `
+                <tr>
+                  <td class="mono">${esc(r.refundNo)}</td>
+                  <td class="mono">${esc(r.orderNo)}</td>
+                  <td>${esc(r.buyerNick)}</td>
+                  <td class="mono">¥${Number(r.amount).toFixed(2)}</td>
+                  <td>${esc(r.reason)}</td>
+                  <td class="mono">${r.cardStatus === 'returned' ? '已回库' : '已售出'}</td>
+                  <td>
+                    <span class="status-cell">
+                      <span class="dot ${r.status === 'agreed' ? 'dot-ok' : r.status === 'rejected' ? 'dot-err' : 'dot-warn'}"></span>
+                      ${r.status === 'agreed' ? '已同意' : r.status === 'rejected' ? '已拒绝' : '待处理'}
+                    </span>
+                  </td>
+                  <td class="mono">${esc(r.createdAt)}</td>
+                  <td>
+                    ${r.status === 'pending'
+                      ? `<button class="btn btn-sm btn-primary" data-action="refund.agreeAndReturnCard" data-id="${esc(r.id)}">同意并退卡回库</button>
+                         <button class="btn btn-sm btn-danger" data-action="refund.reject" data-id="${esc(r.id)}">拒绝</button>`
+                      : `<span class="mono">已闭环</span>`}
+                  </td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        </div>
+      `;
+    }
+
+    if (v === 'kinds') {
+      const list = filterList(state.kami.kinds, ['name', 'category', 'id']);
+      const typeLabel = { fixed: '固定卡密', cycle: '循环卡密', api: 'API直充' };
+      return `
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>卡种ID</th>
+                <th>卡种名称</th>
+                <th>类型</th>
+                <th>分类</th>
+                <th>未售库存</th>
+                <th>已售数量</th>
+                <th>单张成本</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${list.map(k => {
+                const st = Engine.computeKindStats(state, k.id);
+                return `
+                  <tr>
+                    <td class="mono">${esc(k.id)}</td>
+                    <td>${esc(k.name)}</td>
+                    <td>${typeLabel[k.type] || k.type}</td>
+                    <td>${esc(k.category)}</td>
+                    <td class="mono">${st.unsold}</td>
+                    <td class="mono">${st.sold}</td>
+                    <td class="mono">¥${Number(k.cost).toFixed(2)}</td>
+                    <td>
+                      <button class="btn btn-sm btn-danger" data-action="kami.kind.delete" data-id="${esc(k.id)}">删除</button>
+                    </td>
+                  </tr>
+                `;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>
+      `;
+    }
+
+    if (v === 'stock') {
+      const list = filterList(state.kami.stock, ['cardNo', 'cardPwd', 'orderNo', 'buyerNick', 'status']);
+      return `
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>所属卡种</th>
+                <th>卡号 / 链接</th>
+                <th>卡密 / 提取码</th>
+                <th>状态</th>
+                <th>优先发卡</th>
+                <th>MD5校验</th>
+                <th>关联订单</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${list.map(s => {
+                const kind = state.kami.kinds.find(k => k.id === s.kindId);
+                return `
+                  <tr>
+                    <td class="mono">${esc(s.id)}</td>
+                    <td>${esc(kind ? kind.name : s.kindId)}</td>
+                    <td class="mono">${esc(s.cardNo)}</td>
+                    <td class="mono">${esc(s.cardPwd)}</td>
+                    <td>
+                      <span class="status-cell">
+                        <span class="dot ${s.status === 'unsold' ? 'dot-ok' : 'dot-warn'}"></span>
+                        ${s.status === 'unsold' ? '未售' : '已售'}
+                      </span>
+                    </td>
+                    <td><button class="switch ${s.priority ? 'on' : ''}" data-action="kami.stock.togglePriority" data-id="${esc(s.id)}"></button></td>
+                    <td class="mono">${esc((s.md5 || '').slice(0, 10))}</td>
+                    <td class="mono">${esc(s.orderNo || '—')}</td>
+                    <td><button class="btn btn-sm btn-danger" data-action="kami.stock.recycle" data-id="${esc(s.id)}">回收站</button></td>
+                  </tr>
+                `;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>
+      `;
+    }
+
+    if (v === 'consign') {
+      const list = filterList(state.kami.consignRules, ['name', 'postscript', 'id']);
+      return `
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>规则ID</th>
+                <th>规则名称</th>
+                <th>绑定商品</th>
+                <th>发货目标</th>
+                <th>消息模板</th>
+                <th>触发时机</th>
+                <th>附言</th>
+                <th>累计触发</th>
+                <th>启用</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${list.map(r => {
+                const prod = state.sales.products.find(p => p.id === r.productId);
+                const target = r.targetType === 'group'
+                  ? state.kami.groups.find(g => g.id === r.targetId)
+                  : state.kami.kinds.find(k => k.id === r.targetId);
+                const tpl = state.kami.templates.find(t => t.id === r.templateId);
+                return `
+                  <tr>
+                    <td class="mono">${esc(r.id)}</td>
+                    <td>${esc(r.name)}</td>
+                    <td>${esc(prod ? prod.title : r.productId)}</td>
+                    <td>${esc(target ? target.name : r.targetId)}</td>
+                    <td>${esc(tpl ? tpl.name : r.templateId)}</td>
+                    <td>${r.trigger === 'paid' ? '已付款秒发' : '关键词触发'}</td>
+                    <td>${esc(r.postscript || '—')}</td>
+                    <td class="mono">${r.hitCount}</td>
+                    <td><button class="switch ${r.enabled ? 'on' : ''}" data-action="kami.consign.toggle" data-id="${esc(r.id)}"></button></td>
+                    <td><button class="btn btn-sm btn-danger" data-action="kami.consign.delete" data-id="${esc(r.id)}">删除</button></td>
+                  </tr>
+                `;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>
+      `;
+    }
+
+    if (v === 'groups') {
+      const list = filterList(state.kami.groups, ['name', 'id']);
+      return `
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>组合ID</th>
+                <th>组合名称</th>
+                <th>卡种配比明细</th>
+                <th>已发放套数</th>
+                <th>启用</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${list.map(g => {
+                const summary = g.items.map(it => {
+                  const k = state.kami.kinds.find(x => x.id === it.kindId);
+                  return `${k ? k.name : it.kindId} ×${it.count}`;
+                }).join(' ＋ ');
+                return `
+                  <tr>
+                    <td class="mono">${esc(g.id)}</td>
+                    <td>${esc(g.name)}</td>
+                    <td>${esc(summary)}</td>
+                    <td class="mono">${g.dispatchedCount}</td>
+                    <td><button class="switch ${g.enabled ? 'on' : ''}" data-action="kami.group.toggle" data-id="${esc(g.id)}"></button></td>
+                    <td><button class="btn btn-sm btn-danger" data-action="kami.group.delete" data-id="${esc(g.id)}">删除</button></td>
+                  </tr>
+                `;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>
+      `;
+    }
+
+    if (v === 'templates') {
+      const list = filterList(state.kami.templates, ['name', 'content']);
+      return `
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>模板名称</th>
+                <th>模板格式</th>
+                <th>渲染预览</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${list.map(t => {
+                const preview = Engine.renderTemplate(t.content, {
+                  order_no: 'XY202611080001',
+                  item_title: 'Plus 会员月卡',
+                  card_no: 'PLUS-8801',
+                  card_pwd: 'K9M2-99A0',
+                  buyer_nick: '测试买家'
+                });
+                return `
+                  <tr>
+                    <td class="mono">${esc(t.id)}</td>
+                    <td>${esc(t.name)}</td>
+                    <td class="mono">${esc(t.content)}</td>
+                    <td class="mono">${esc(preview)}</td>
+                    <td><button class="btn btn-sm btn-danger" data-action="kami.template.delete" data-id="${esc(t.id)}">删除</button></td>
+                  </tr>
+                `;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>
+      `;
+    }
+
+    if (v === 'records') {
+      const list = filterList(state.kami.records, ['orderNo', 'buyerNick', 'productTitle', 'cardSummary']);
+      return `
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>流水ID</th>
+                <th>订单号</th>
+                <th>买家</th>
+                <th>商品</th>
+                <th>卡种</th>
+                <th>出库卡密</th>
+                <th>方式</th>
+                <th>耗时</th>
+                <th>时间</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${list.map(r => `
+                <tr>
+                  <td class="mono">${esc(r.id)}</td>
+                  <td class="mono">${esc(r.orderNo)}</td>
+                  <td>${esc(r.buyerNick)}</td>
+                  <td>${esc(r.productTitle)}</td>
+                  <td>${esc(r.kindName)}</td>
+                  <td class="mono">${esc(r.cardSummary)}</td>
+                  <td>${esc(r.trigger)}</td>
+                  <td class="mono">${r.latencyMs}ms</td>
+                  <td class="mono">${esc(r.createdAt)}</td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        </div>
+      `;
+    }
+
+    if (v === 'recycle') {
+      const list = filterList(state.kami.recycle, ['cardNo', 'cardPwd', 'reason']);
+      return `
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>原卡种</th>
+                <th>卡号</th>
+                <th>卡密</th>
+                <th>回收原因</th>
+                <th>移入时间</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${list.map(r => {
+                const kind = state.kami.kinds.find(k => k.id === r.kindId);
+                return `
+                  <tr>
+                    <td class="mono">${esc(r.id)}</td>
+                    <td>${esc(kind ? kind.name : r.kindId)}</td>
+                    <td class="mono">${esc(r.cardNo)}</td>
+                    <td class="mono">${esc(r.cardPwd)}</td>
+                    <td>${esc(r.reason)}</td>
+                    <td class="mono">${esc(r.deletedAt)}</td>
+                    <td>
+                      <button class="btn btn-sm btn-primary" data-action="kami.recycle.restore" data-id="${esc(r.id)}">恢复入库</button>
+                      <button class="btn btn-sm btn-danger" data-action="kami.recycle.deletePermanent" data-id="${esc(r.id)}">彻底删除</button>
+                    </td>
+                  </tr>
+                `;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>
+      `;
+    }
+
+    if (v === 'autoreply') {
+      const list = filterList(state.common.autoReplies, ['keyword', 'reply']);
+      return `
+        <div class="panel" style="margin-bottom: 14px;">
+          <div class="panel-header">
+            <span>IM 消息匹配校验</span>
+            <div style="display:flex; gap:8px; align-items:center;">
+              <input id="ar-test-input" class="input-inline" style="width:240px;" placeholder="输入买家消息回车测试" value="${esc(autoReplyTestInput)}" />
+              <button class="btn btn-sm btn-primary" id="ar-test-btn">匹配</button>
+              <span class="mono">${autoReplyTestResult ? (autoReplyTestResult.matched ? '命中: ' + esc(autoReplyTestResult.reply) : '未命中') : ''}</span>
+            </div>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>触发词</th>
+                <th>模式</th>
+                <th>回复内容</th>
+                <th>适用店铺</th>
+                <th>命中次数</th>
+                <th>启用</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${list.map(r => `
+                <tr>
+                  <td class="mono">${esc(r.id)}</td>
+                  <td class="mono">${esc(r.keyword)}</td>
+                  <td>${r.matchType === 'exact' ? '精确' : '包含'}</td>
+                  <td>${esc(r.reply)}</td>
+                  <td class="mono">${esc(r.shopId)}</td>
+                  <td class="mono">${r.hitCount}</td>
+                  <td><button class="switch ${r.enabled ? 'on' : ''}" data-action="common.autoreply.toggle" data-id="${esc(r.id)}"></button></td>
+                  <td><button class="btn btn-sm btn-danger" data-action="common.autoreply.delete" data-id="${esc(r.id)}">删除</button></td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        </div>
+      `;
+    }
+
+    if (v === 'buylimit') {
+      const list = filterList(state.common.buyLimits, ['productId', 'id']);
+      return `
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>商品</th>
+                <th>统计周期(天)</th>
+                <th>单买家上限(件)</th>
+                <th>已拦截次数</th>
+                <th>启用</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${list.map(b => {
+                const prod = state.sales.products.find(p => p.id === b.productId);
+                return `
+                  <tr>
+                    <td class="mono">${esc(b.id)}</td>
+                    <td>${esc(prod ? prod.title : b.productId)}</td>
+                    <td class="mono">${b.periodDays}</td>
+                    <td class="mono">${b.maxQuantity}</td>
+                    <td class="mono">${b.interceptedCount}</td>
+                    <td><button class="switch ${b.enabled ? 'on' : ''}" data-action="common.buylimit.toggle" data-id="${esc(b.id)}"></button></td>
+                    <td><button class="btn btn-sm btn-danger" data-action="common.buylimit.delete" data-id="${esc(b.id)}">删除</button></td>
+                  </tr>
+                `;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>
+      `;
+    }
+
+    if (v === 'blacklist') {
+      const list = filterList(state.common.blacklist, ['buyerNick', 'reason']);
+      return `
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>闲鱼买家昵称</th>
+                <th>拉黑原因</th>
+                <th>已拦截单数</th>
+                <th>录入时间</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${list.map(b => `
+                <tr>
+                  <td class="mono">${esc(b.id)}</td>
+                  <td class="mono">${esc(b.buyerNick)}</td>
+                  <td>${esc(b.reason)}</td>
+                  <td class="mono">${b.interceptedCount}</td>
+                  <td class="mono">${esc(b.createdAt)}</td>
+                  <td><button class="btn btn-sm btn-danger" data-action="common.blacklist.delete" data-id="${esc(b.id)}">移除</button></td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        </div>
+      `;
+    }
+
+    if (v === 'automation') {
+      const a = state.common.automation;
+      return `
+        <div class="setting-list">
+          <div class="setting-row">
+            <span class="setting-name">每日定时自动擦亮在售宝贝 (${esc(a.autoPolishCron)})</span>
+            <div style="display:flex; gap:10px; align-items:center;">
+              <span class="mono">${esc(a.lastPolishedAt)}</span>
+              <button class="btn btn-sm" data-action="common.automation.polishNow">立即擦亮</button>
+              <button class="switch ${a.autoPolishEnabled ? 'on' : ''}" data-action="common.automation.toggle" data-key="autoPolishEnabled"></button>
+            </div>
+          </div>
+          <div class="setting-row">
+            <span class="setting-name">宝贝售罄后根据卡密余量自动补货上架</span>
+            <button class="switch ${a.restockOnSoldOut ? 'on' : ''}" data-action="common.automation.toggle" data-key="restockOnSoldOut"></button>
+          </div>
+          <div class="setting-row">
+            <span class="setting-name">未发卡订单申请仅退款自动同意</span>
+            <button class="switch ${a.autoAgreeUnshippedRefund ? 'on' : ''}" data-action="common.automation.toggle" data-key="autoAgreeUnshippedRefund"></button>
+          </div>
+          <div class="setting-row">
+            <span class="setting-name">命中黑名单买家自动拦截发卡</span>
+            <button class="switch ${a.blockRiskBuyerDelivery ? 'on' : ''}" data-action="common.automation.toggle" data-key="blockRiskBuyerDelivery"></button>
+          </div>
+        </div>
+      `;
+    }
+
+    if (v === 'portability') {
+      const a = state.common.automation;
+      const selfTest = Engine.runSelfTest();
+      return `
+        <div class="setting-list">
+          <div class="setting-row">
+            <span class="setting-name">GitHub 同步仓库</span>
+            <span class="mono">${esc(a.githubRepo)}</span>
+          </div>
+          <div class="setting-row">
+            <span class="setting-name">版本与热更新状态</span>
+            <div style="display:flex; gap:10px; align-items:center;">
+              <span class="mono">当前 v${esc(a.currentVersion)} / 远端 v${esc(a.latestRemoteVersion)}</span>
+              <button class="btn btn-sm btn-primary" id="btn-check-ota">检查同步更新</button>
+            </div>
+          </div>
+          <div class="setting-row">
+            <span class="setting-name">全量工作台数据 JSON</span>
+            <div style="display:flex; gap:8px;">
+              <button class="btn btn-sm" id="btn-export-json">导出 JSON</button>
+              <button class="btn btn-sm" id="btn-export-csv">导出卡密 CSV</button>
+              <button class="btn btn-sm btn-danger" id="btn-reset-state">重置初始数据</button>
+            </div>
+          </div>
+          <div class="setting-row">
+            <span class="setting-name">AX 核心状态机自检</span>
+            <span class="status-cell mono"><span class="dot ${selfTest.passed ? 'dot-ok' : 'dot-err'}"></span>${selfTest.passed ? '5/5 通过' : '异常'}</span>
+          </div>
+        </div>
+      `;
+    }
+
+    return '';
+  }
+
+  function renderModal() {
+    if (!activeModal) return '';
+
+    if (activeModal === 'cmd') {
+      const commands = [
+        { label: '模拟闲鱼新订单 (自动发货闭环)', act: () => { activeModal = 'simulateOrder'; render(); } },
+        { label: '批量导入卡密 (MD5自动去重)', act: () => { activeModal = 'importStock'; render(); } },
+        { label: '跳转：销售管理 -> 订单', act: () => { execDispatch('nav.set', { section: 'sales', view: 'orders' }); activeModal = null; render(); } },
+        { label: '跳转：卡密仓库 -> 库存', act: () => { execDispatch('nav.set', { section: 'kami', view: 'stock' }); activeModal = null; render(); } },
+        { label: '跳转：卡密仓库 -> 自动发货规则', act: () => { execDispatch('nav.set', { section: 'kami', view: 'consign' }); activeModal = null; render(); } },
+        { label: '跳转：常用功能 -> 自动回复', act: () => { execDispatch('nav.set', { section: 'common', view: 'autoreply' }); activeModal = null; render(); } },
+        { label: '切换深色 / 浅色主题 (Linear / Apple Notes)', act: () => { execDispatch('theme.toggle'); activeModal = null; render(); } }
+      ];
+      window.__CMD_ACTIONS__ = commands;
+      return `
+        <div class="modal-backdrop" id="modal-backdrop">
+          <div class="modal-card">
+            <div class="modal-header"><span>命令面板</span><span class="mono">ESC</span></div>
+            <div class="cmd-list">
+              ${commands.map((c, idx) => `<button class="cmd-item" data-cmd-idx="${idx}"><span>${esc(c.label)}</span><span class="mono">↵</span></button>`).join('')}
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    if (activeModal === 'simulateOrder') {
+      return `
+        <div class="modal-backdrop" id="modal-backdrop">
+          <div class="modal-card">
+            <div class="modal-header"><span>模拟闲鱼买家下单</span><button class="btn btn-sm" id="modal-close">关闭</button></div>
+            <div class="modal-body">
+              <div class="field-row">
+                <span class="field-label">选购商品</span>
+                <select id="m-productId" class="select-inline">
+                  ${state.sales.products.map(p => `<option value="${esc(p.id)}">${esc(p.title)} (¥${p.price})</option>`).join('')}
+                </select>
+              </div>
+              <div class="field-row">
+                <span class="field-label">买家昵称</span>
+                <input id="m-buyerNick" class="input-inline" value="闲鱼买家_${100 + (state.meta.seq % 899)}" />
+              </div>
+              <div class="field-row">
+                <span class="field-label">购买数量</span>
+                <input id="m-quantity" type="number" class="input-inline" value="1" min="1" max="10" />
+              </div>
+            </div>
+            <div class="modal-footer">
+              <button class="btn btn-primary" id="modal-submit-order">立即拍下并触发自动发货</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    if (activeModal === 'importStock') {
+      return `
+        <div class="modal-backdrop" id="modal-backdrop">
+          <div class="modal-card">
+            <div class="modal-header"><span>批量导卡</span><button class="btn btn-sm" id="modal-close">关闭</button></div>
+            <div class="modal-body">
+              <div class="field-row">
+                <span class="field-label">目标卡种</span>
+                <select id="m-kindId" class="select-inline">
+                  ${state.kami.kinds.map(k => `<option value="${esc(k.id)}">${esc(k.name)}</option>`).join('')}
+                </select>
+              </div>
+              <textarea id="m-rawText" class="textarea-block" placeholder="每行一张：卡号 卡密">PLUS-2026-9001 PASS-9001
+PLUS-2026-9002 PASS-9002
+PLUS-2026-9003 PASS-9003</textarea>
+            </div>
+            <div class="modal-footer">
+              <button class="btn btn-primary" id="modal-submit-import">校验去重并入库</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    if (activeModal === 'newShop') {
+      return `
+        <div class="modal-backdrop" id="modal-backdrop">
+          <div class="modal-card">
+            <div class="modal-header"><span>绑定闲鱼店铺</span><button class="btn btn-sm" id="modal-close">关闭</button></div>
+            <div class="modal-body">
+              <div class="field-row"><span class="field-label">店铺名称</span><input id="m-nick" class="input-inline" value="闲鱼优选数码店" /></div>
+              <div class="field-row"><span class="field-label">闲鱼账号</span><input id="m-memberId" class="input-inline" value="xy_pro_778" /></div>
+            </div>
+            <div class="modal-footer"><button class="btn btn-primary" id="modal-submit-shop">保存</button></div>
+          </div>
+        </div>
+      `;
+    }
+
+    if (activeModal === 'newProduct') {
+      return `
+        <div class="modal-backdrop" id="modal-backdrop">
+          <div class="modal-card">
+            <div class="modal-header"><span>新建商品</span><button class="btn btn-sm" id="modal-close">关闭</button></div>
+            <div class="modal-body">
+              <div class="field-row"><span class="field-label">商品标题</span><input id="m-title" class="input-inline" value="年度大会员直充秒发" /></div>
+              <div class="field-row"><span class="field-label">售价</span><input id="m-price" type="number" class="input-inline" value="39.9" /></div>
+              <div class="field-row">
+                <span class="field-label">所属店铺</span>
+                <select id="m-shopId" class="select-inline">${state.sales.shops.map(s => `<option value="${esc(s.id)}">${esc(s.nick)}</option>`).join('')}</select>
+              </div>
+              <div class="field-row">
+                <span class="field-label">绑定卡种</span>
+                <select id="m-kindId" class="select-inline">${state.kami.kinds.map(k => `<option value="${esc(k.id)}">${esc(k.name)}</option>`).join('')}</select>
+              </div>
+            </div>
+            <div class="modal-footer"><button class="btn btn-primary" id="modal-submit-product">保存</button></div>
+          </div>
+        </div>
+      `;
+    }
+
+    if (activeModal === 'newKind') {
+      return `
+        <div class="modal-backdrop" id="modal-backdrop">
+          <div class="modal-card">
+            <div class="modal-header"><span>新建卡种</span><button class="btn btn-sm" id="modal-close">关闭</button></div>
+            <div class="modal-body">
+              <div class="field-row"><span class="field-label">卡种名称</span><input id="m-name" class="input-inline" value="季卡兑换码" /></div>
+              <div class="field-row">
+                <span class="field-label">类型</span>
+                <select id="m-type" class="select-inline">
+                  <option value="fixed">固定卡密</option>
+                  <option value="cycle">循环卡密</option>
+                  <option value="api">API直充</option>
+                </select>
+              </div>
+              <div class="field-row"><span class="field-label">分类</span><input id="m-category" class="input-inline" value="会员订阅" /></div>
+              <div class="field-row"><span class="field-label">成本</span><input id="m-cost" type="number" class="input-inline" value="15.0" /></div>
+            </div>
+            <div class="modal-footer"><button class="btn btn-primary" id="modal-submit-kind">保存</button></div>
+          </div>
+        </div>
+      `;
+    }
+
+    if (activeModal === 'newConsign') {
+      return `
+        <div class="modal-backdrop" id="modal-backdrop">
+          <div class="modal-card">
+            <div class="modal-header"><span>新建自动发货规则</span><button class="btn btn-sm" id="modal-close">关闭</button></div>
+            <div class="modal-body">
+              <div class="field-row"><span class="field-label">规则名称</span><input id="m-name" class="input-inline" value="新商品付款秒发" /></div>
+              <div class="field-row">
+                <span class="field-label">绑定商品</span>
+                <select id="m-productId" class="select-inline">${state.sales.products.map(p => `<option value="${esc(p.id)}">${esc(p.title)}</option>`).join('')}</select>
+              </div>
+              <div class="field-row">
+                <span class="field-label">绑定卡种</span>
+                <select id="m-targetId" class="select-inline">${state.kami.kinds.map(k => `<option value="${esc(k.id)}">${esc(k.name)}</option>`).join('')}</select>
+              </div>
+              <div class="field-row"><span class="field-label">附言</span><input id="m-postscript" class="input-inline" value="自动发货" /></div>
+            </div>
+            <div class="modal-footer"><button class="btn btn-primary" id="modal-submit-consign">保存</button></div>
+          </div>
+        </div>
+      `;
+    }
+
+    if (activeModal === 'newGroup') {
+      return `
+        <div class="modal-backdrop" id="modal-backdrop">
+          <div class="modal-card">
+            <div class="modal-header"><span>新建组合卡种</span><button class="btn btn-sm" id="modal-close">关闭</button></div>
+            <div class="modal-body">
+              <div class="field-row"><span class="field-label">组合名称</span><input id="m-name" class="input-inline" value="主卡+赠品双发包" /></div>
+            </div>
+            <div class="modal-footer"><button class="btn btn-primary" id="modal-submit-group">保存</button></div>
+          </div>
+        </div>
+      `;
+    }
+
+    if (activeModal === 'newTemplate') {
+      return `
+        <div class="modal-backdrop" id="modal-backdrop">
+          <div class="modal-card">
+            <div class="modal-header"><span>新建消息模板</span><button class="btn btn-sm" id="modal-close">关闭</button></div>
+            <div class="modal-body">
+              <div class="field-row"><span class="field-label">模板名称</span><input id="m-name" class="input-inline" value="极简发卡模板" /></div>
+              <textarea id="m-content" class="textarea-block">订单 {order_no}｜{item_title}｜卡号：{card_no}｜卡密：{card_pwd}</textarea>
+            </div>
+            <div class="modal-footer"><button class="btn btn-primary" id="modal-submit-template">保存</button></div>
+          </div>
+        </div>
+      `;
+    }
+
+    if (activeModal === 'newAutoReply') {
+      return `
+        <div class="modal-backdrop" id="modal-backdrop">
+          <div class="modal-card">
+            <div class="modal-header"><span>新建自动回复</span><button class="btn btn-sm" id="modal-close">关闭</button></div>
+            <div class="modal-body">
+              <div class="field-row"><span class="field-label">触发关键词</span><input id="m-keyword" class="input-inline" value="售后|质保" /></div>
+              <div class="field-row"><span class="field-label">回复内容</span><input id="m-reply" class="input-inline" value="质保期内包换，请发送订单号。" /></div>
+            </div>
+            <div class="modal-footer"><button class="btn btn-primary" id="modal-submit-autoreply">保存</button></div>
+          </div>
+        </div>
+      `;
+    }
+
+    if (activeModal === 'newBuyLimit') {
+      return `
+        <div class="modal-backdrop" id="modal-backdrop">
+          <div class="modal-card">
+            <div class="modal-header"><span>新建限购规则</span><button class="btn btn-sm" id="modal-close">关闭</button></div>
+            <div class="modal-body">
+              <div class="field-row">
+                <span class="field-label">绑定商品</span>
+                <select id="m-productId" class="select-inline">${state.sales.products.map(p => `<option value="${esc(p.id)}">${esc(p.title)}</option>`).join('')}</select>
+              </div>
+              <div class="field-row"><span class="field-label">周期(天)</span><input id="m-periodDays" type="number" class="input-inline" value="7" /></div>
+              <div class="field-row"><span class="field-label">限购件数</span><input id="m-maxQuantity" type="number" class="input-inline" value="2" /></div>
+            </div>
+            <div class="modal-footer"><button class="btn btn-primary" id="modal-submit-buylimit">保存</button></div>
+          </div>
+        </div>
+      `;
+    }
+
+    if (activeModal === 'newBlacklist') {
+      return `
+        <div class="modal-backdrop" id="modal-backdrop">
+          <div class="modal-card">
+            <div class="modal-header"><span>添加黑名单买家</span><button class="btn btn-sm" id="modal-close">关闭</button></div>
+            <div class="modal-body">
+              <div class="field-row"><span class="field-label">买家昵称</span><input id="m-buyerNick" class="input-inline" value="异常账号_88" /></div>
+              <div class="field-row"><span class="field-label">风控原因</span><input id="m-reason" class="input-inline" value="欺诈退单" /></div>
+            </div>
+            <div class="modal-footer"><button class="btn btn-primary" id="modal-submit-blacklist">保存</button></div>
+          </div>
+        </div>
+      `;
+    }
+
+    return '';
+  }
+
+  function render() {
+    document.documentElement.setAttribute('data-theme', state.meta.theme || 'dark');
+    const root = document.getElementById('app');
+    if (!root) return;
+
+    const sidebarHtml = NAV_TREE.map(group => `
+      <div class="nav-group">
+        <div class="nav-group-label">${esc(group.label)}</div>
+        ${group.items.map(it => `
+          <button
+            class="nav-item ${state.meta.activeView === it.view ? 'active' : ''}"
+            data-nav-section="${esc(group.section)}"
+            data-nav-view="${esc(it.view)}"
+            data-ax="nav-${esc(it.view)}"
+          >
+            <span>${esc(it.label)}</span>
+            <span class="nav-count">${esc(it.countFn(state))}</span>
+          </button>
+        `).join('')}
+      </div>
+    `).join('');
+
+    root.innerHTML = `
+      <div class="app-shell">
+        <aside class="sidebar">
+          <div class="brand-bar">
+            <div class="brand-Identity">
+              <span class="brand-dot"></span>
+              <span>闲宝自动管家</span>
+            </div>
+            <button class="cmd-trigger mono" id="btn-cmd">⌘K</button>
+          </div>
+          ${sidebarHtml}
+          <div class="sidebar-footer">
+            <span class="mono">v${esc(state.meta.version)}</span>
+            <span class="status-cell"><span class="dot dot-ok"></span>就绪</span>
+          </div>
+        </aside>
+        <main class="workspace">
+          <header class="topbar">
+            <div class="topbar-left">
+              <span class="view-title">${esc(currentViewLabel())}</span>
+              <input id="global-search" class="input-inline" placeholder="搜索..." value="${esc(searchQuery)}" />
+            </div>
+            <div class="topbar-right">
+              ${renderTopbarActions()}
+            </div>
+          </header>
+          <section class="content-area">
+            ${renderViewContent()}
+          </section>
+        </main>
+      </div>
+      ${renderModal()}
+    `;
+
+    bindEvents();
+  }
+
+  function bindEvents() {
+    document.querySelectorAll('[data-nav-view]').forEach(btn => {
+      btn.onclick = () => {
+        searchQuery = '';
+        execDispatch('nav.set', {
+          section: btn.getAttribute('data-nav-section'),
+          view: btn.getAttribute('data-nav-view')
+        });
+      };
+    });
+
+    document.querySelectorAll('[data-action]').forEach(btn => {
+      btn.onclick = () => {
+        const action = btn.getAttribute('data-action');
+        const id = btn.getAttribute('data-id');
+        const key = btn.getAttribute('data-key');
+        execDispatch(action, { id, key });
+      };
+    });
+
+    document.querySelectorAll('[data-modal]').forEach(btn => {
+      btn.onclick = () => {
+        activeModal = btn.getAttribute('data-modal');
+        render();
+      };
+    });
+
+    const cmdBtn = document.getElementById('btn-cmd');
+    if (cmdBtn) {
+      cmdBtn.onclick = () => {
+        activeModal = 'cmd';
+        render();
+      };
+    }
+
+    const searchInput = document.getElementById('global-search');
+    if (searchInput) {
+      searchInput.oninput = e => {
+        searchQuery = e.target.value;
+        render();
+        const el = document.getElementById('global-search');
+        if (el) {
+          el.focus();
+          el.setSelectionRange(el.value.length, el.value.length);
+        }
+      };
+    }
+
+    const arInput = document.getElementById('ar-test-input');
+    const arBtn = document.getElementById('ar-test-btn');
+    if (arBtn && arInput) {
+      arBtn.onclick = () => {
+        autoReplyTestInput = arInput.value;
+        autoReplyTestResult = execDispatch('common.autoreply.match', { message: autoReplyTestInput });
+        render();
+      };
+    }
+
+    const closeBtn = document.getElementById('modal-close');
+    if (closeBtn) {
+      closeBtn.onclick = () => {
+        activeModal = null;
+        render();
+      };
+    }
+
+    const backdrop = document.getElementById('modal-backdrop');
+    if (backdrop) {
+      backdrop.onclick = e => {
+        if (e.target === backdrop) {
+          activeModal = null;
+          render();
+        }
+      };
+    }
+
+    document.querySelectorAll('[data-cmd-idx]').forEach(btn => {
+      btn.onclick = () => {
+        const idx = Number(btn.getAttribute('data-cmd-idx'));
+        if (window.__CMD_ACTIONS__ && window.__CMD_ACTIONS__[idx]) {
+          window.__CMD_ACTIONS__[idx].act();
+        }
+      };
+    });
+
+    const subOrder = document.getElementById('modal-submit-order');
+    if (subOrder) {
+      subOrder.onclick = () => {
+        const productId = document.getElementById('m-productId').value;
+        const buyerNick = document.getElementById('m-buyerNick').value;
+        const quantity = Number(document.getElementById('m-quantity').value || 1);
+        activeModal = null;
+        execDispatch('order.simulate', { productId, buyerNick, quantity });
+      };
+    }
+
+    const subImport = document.getElementById('modal-submit-import');
+    if (subImport) {
+      subImport.onclick = () => {
+        const kindId = document.getElementById('m-kindId').value;
+        const rawText = document.getElementById('m-rawText').value;
+        activeModal = null;
+        execDispatch('kami.stock.import', { kindId, rawText });
+      };
+    }
+
+    const subShop = document.getElementById('modal-submit-shop');
+    if (subShop) {
+      subShop.onclick = () => {
+        const nick = document.getElementById('m-nick').value;
+        const memberId = document.getElementById('m-memberId').value;
+        activeModal = null;
+        execDispatch('shop.create', { nick, memberId });
+      };
+    }
+
+    const subProd = document.getElementById('modal-submit-product');
+    if (subProd) {
+      subProd.onclick = () => {
+        const title = document.getElementById('m-title').value;
+        const price = Number(document.getElementById('m-price').value || 19.9);
+        const shopId = document.getElementById('m-shopId').value;
+        const kindId = document.getElementById('m-kindId').value;
+        activeModal = null;
+        execDispatch('product.create', { title, price, shopId, kindId });
+      };
+    }
+
+    const subKind = document.getElementById('modal-submit-kind');
+    if (subKind) {
+      subKind.onclick = () => {
+        const name = document.getElementById('m-name').value;
+        const type = document.getElementById('m-type').value;
+        const category = document.getElementById('m-category').value;
+        const cost = Number(document.getElementById('m-cost').value || 0);
+        activeModal = null;
+        execDispatch('kami.kind.create', { name, type, category, cost });
+      };
+    }
+
+    const subConsign = document.getElementById('modal-submit-consign');
+    if (subConsign) {
+      subConsign.onclick = () => {
+        const name = document.getElementById('m-name').value;
+        const productId = document.getElementById('m-productId').value;
+        const targetId = document.getElementById('m-targetId').value;
+        const postscript = document.getElementById('m-postscript').value;
+        activeModal = null;
+        execDispatch('kami.consign.create', { name, productId, targetType: 'kind', targetId, postscript });
+      };
+    }
+
+    const subGroup = document.getElementById('modal-submit-group');
+    if (subGroup) {
+      subGroup.onclick = () => {
+        const name = document.getElementById('m-name').value;
+        activeModal = null;
+        execDispatch('kami.group.create', { name });
+      };
+    }
+
+    const subTpl = document.getElementById('modal-submit-template');
+    if (subTpl) {
+      subTpl.onclick = () => {
+        const name = document.getElementById('m-name').value;
+        const content = document.getElementById('m-content').value;
+        activeModal = null;
+        execDispatch('kami.template.create', { name, content });
+      };
+    }
+
+    const subAr = document.getElementById('modal-submit-autoreply');
+    if (subAr) {
+      subAr.onclick = () => {
+        const keyword = document.getElementById('m-keyword').value;
+        const reply = document.getElementById('m-reply').value;
+        activeModal = null;
+        execDispatch('common.autoreply.create', { keyword, reply });
+      };
+    }
+
+    const subBl = document.getElementById('modal-submit-buylimit');
+    if (subBl) {
+      subBl.onclick = () => {
+        const productId = document.getElementById('m-productId').value;
+        const periodDays = Number(document.getElementById('m-periodDays').value || 7);
+        const maxQuantity = Number(document.getElementById('m-maxQuantity').value || 2);
+        activeModal = null;
+        execDispatch('common.buylimit.create', { productId, periodDays, maxQuantity });
+      };
+    }
+
+    const subBk = document.getElementById('modal-submit-blacklist');
+    if (subBk) {
+      subBk.onclick = () => {
+        const buyerNick = document.getElementById('m-buyerNick').value;
+        const reason = document.getElementById('m-reason').value;
+        activeModal = null;
+        execDispatch('common.blacklist.create', { buyerNick, reason });
+      };
+    }
+
+    const btnExportJson = document.getElementById('btn-export-json');
+    if (btnExportJson) {
+      btnExportJson.onclick = () => {
+        const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `xianbao-backup-${Date.now()}.json`;
+        a.click();
+      };
+    }
+
+    const btnExportCsv = document.getElementById('btn-export-csv');
+    if (btnExportCsv) {
+      btnExportCsv.onclick = () => {
+        const rows = ['id,kindId,cardNo,cardPwd,status,orderNo,md5'];
+        for (const s of state.kami.stock) {
+          rows.push(`${s.id},${s.kindId},"${s.cardNo}","${s.cardPwd}",${s.status},${s.orderNo},${s.md5}`);
+        }
+        const blob = new Blob([rows.join('\n')], { type: 'text/csv;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `xianbao-stock-${Date.now()}.csv`;
+        a.click();
+      };
+    }
+
+    const btnReset = document.getElementById('btn-reset-state');
+    if (btnReset) {
+      btnReset.onclick = () => {
+        state = Engine.createInitialState();
+        saveState();
+        render();
+      };
+    }
+
+    const btnCheckOta = document.getElementById('btn-check-ota');
+    if (btnCheckOta) {
+      btnCheckOta.onclick = async () => {
+        await window.__XIANBAO_AGENT__.checkGitHubUpdate();
+      };
+    }
+  }
+
+  window.addEventListener('keydown', e => {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      activeModal = activeModal === 'cmd' ? null : 'cmd';
+      render();
+    } else if (e.key === 'Escape' && activeModal) {
+      activeModal = null;
+      render();
+    }
+  });
+
+  // Expose AX (Agent Experience) programmatic interface
+  window.__XIANBAO_AGENT__ = {
+    version: Engine.APP_VERSION,
+    getState: () => JSON.parse(JSON.stringify(state)),
+    getMetrics: () => Engine.getOverviewMetrics(state),
+    dispatch: (action, payload) => execDispatch(action, payload),
+    navigate: (section, view) => execDispatch('nav.set', { section, view }),
+    simulateOrder: opts => execDispatch('order.simulate', opts || {}),
+    importCards: (kindId, rawText) => execDispatch('kami.stock.import', { kindId, rawText }),
+    matchAutoReply: (message, shopId) => execDispatch('common.autoreply.match', { message, shopId }),
+    runSelfTest: () => Engine.runSelfTest(),
+    checkGitHubUpdate: async () => {
+      try {
+        const res = await fetch('https://raw.githubusercontent.com/yigeshiren971-dev/xianbao-auto-butler/main/latest-update.json');
+        if (res.ok) {
+          const data = await res.json();
+          return execDispatch('common.automation.syncUpdate', { remoteVersion: data.version || state.meta.version });
+        }
+      } catch (_) {}
+      return execDispatch('common.automation.syncUpdate', { remoteVersion: state.meta.version });
+    }
+  };
+
+  render();
+})();

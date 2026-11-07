@@ -1,0 +1,35 @@
+name: Multi-Platform Build & OTA Sync
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+jobs:
+  verify-and-build:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Run Engine & UI Invariant Tests
+        run: npm test
+
+      - name: Build Self-Contained Web Bundle & Manifest
+        run: |
+          npm run build:web
+          node scripts/generate-manifest.js
+
+      - name: Upload Release Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: xianbao-auto-butler-releases
+          path: |
+            dist/releases/**
+            latest-update.json

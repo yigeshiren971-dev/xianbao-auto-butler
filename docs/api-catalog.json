@@ -1,0 +1,2514 @@
+{
+  "target": {
+    "appName": "闲管家-闲鱼工作台",
+    "bundleId": "pro.goofish.gj",
+    "desktopVersion": "1.3.4",
+    "webWorkbenchDomain": "https://gj.goofish.pro",
+    "webWorkbenchVersion": "3.72.2",
+    "apiBaseUrl": "https://api.goofish.pro",
+    "websocketUrl": "wss://ws.goofish.pro:8180",
+    "updateUrl": "https://file.goofish.pro/app/pc/"
+  },
+  "retainedModules": [
+    "sale (销售管理)",
+    "commons (常用功能)",
+    "kam (卡密仓库)"
+  ],
+  "removedModules": [
+    "dist (分销功能)",
+    "open (开放平台)",
+    "capital (资金中心)",
+    "strict (严选招募)",
+    "recycle (回收店铺)",
+    "service (第三方服务)",
+    "trust (闲鱼托管)"
+  ],
+  "ipcChannels": [
+    "xgj-login-channel",
+    "xy-auto-reply-send-channel",
+    "xy_auto_reply_check_channel",
+    "substription_channel",
+    "xgj_freeshipping_subscription_channel",
+    "xgj-message-channel",
+    "xgj-navigate-channel",
+    "xgj-open-url-channel",
+    "xgj_get_auto_reply_config_channel",
+    "xgj_set_auto_reply_config_channel",
+    "xgj_get_auto_reply_record_channel",
+    "xgj_user_violation_channel",
+    "xgj_im_user_whitelist_channel",
+    "getDecryptCode"
+  ],
+  "wsPushTypes": {
+    "10100": "Order status change (订单状态变更 -> 触发自动发货)",
+    "10200": "Refund status change (售后状态变更 -> 触发退回卡密/自动同意)",
+    "10300": "Logistics trace update (物流状态更新)",
+    "10400": "Free shipping / Wuyoumai event (无忧卖免拼推送)",
+    "21100": "Shop authorization / online status change (店铺状态变更)",
+    "30100": "Product publish / stock change (商品状态及库存变更)",
+    "50101": "Order/Buyer remark sync (备注同步)",
+    "50102": "Buyer blacklist sync (黑名单同步)",
+    "91010": "Auto-reply global config push (自动回复全局配置推送)",
+    "91011": "Auto-reply keyword rule push (自动回复词条规则推送)",
+    "99099": "Desktop client OTA update push (客户端版本升级推送)"
+  },
+  "wcdbStores": [
+    {
+      "store": "GoofishPCIMDbStore",
+      "dbPattern": "goofish-account-<uid>.db3",
+      "encryption": "WCDB SQLCipher",
+      "tables": [
+        "WcdbGoofishPCIMMessageInfo",
+        "WcdbGoofishPCIMMessageFTS",
+        "WcdbGoofishPCIMSessionMessageNotice",
+        "WcdbGoofishPCIMSessionMessageNoticeFTS",
+        "WcdbGoofishPCIMSessionRelationOrder",
+        "WcdbGoofishPCIMSessionRelationOrderFTS",
+        "WcdbGoofishPCIMUserInfo",
+        "WcdbGoofishPCIMUserFTS",
+        "WcdbGoofishSubaccountInfo"
+      ]
+    },
+    {
+      "store": "GoofishXGJDbStore",
+      "dbPattern": "goofish-store-queue-constant.db3",
+      "encryption": "WCDB SQLCipher",
+      "tables": [
+        "WcdbGoofishCollection",
+        "WcdbXgjGoofishJob",
+        "WcdbXgjGoofishAutoReply",
+        "WcdbXgjAutoReplyRecord"
+      ]
+    },
+    {
+      "store": "GoofishXGJAutoReplyStore",
+      "dbPattern": "goofish-account-<uid>.db3",
+      "encryption": "WCDB SQLCipher",
+      "tables": [
+        "WcdbXgjAutoReplyGlobalConfig",
+        "WcdbXgjAutoReplyConfig",
+        "WcdbXgjAutoReplyKeyword",
+        "WcdbXgjAutoReplyShop",
+        "WcdbXgjAutoReplyProduct",
+        "WcdbXgjAutoReplySentHistory"
+      ]
+    },
+    {
+      "store": "GoofishXgjAccountStore",
+      "dbPattern": "goofish-account-<uid>.db3",
+      "encryption": "WCDB SQLCipher",
+      "tables": [
+        "WcdbGoofishSubscription",
+        "WcdbGoofishFreeShippingConfig",
+        "WcdbGoofishFreeShippingExecuteHistory",
+        "WcdbGoofishAutoRateTask",
+        "WcdbGoofishAutoRateTemplate",
+        "WcdbGoofishAutoRateProductConfig",
+        "WcdbGoofishSecurityViolationItems"
+      ]
+    }
+  ],
+  "apiModules": {
+    "common": [
+      {
+        "fn": "getNavCountInfo",
+        "method": "GET",
+        "path": "/api/home/getMenuCount"
+      },
+      {
+        "fn": "getTbOrderCountInfo",
+        "method": "POST",
+        "path": "/v1/taobao/order/status/count"
+      },
+      {
+        "fn": "sendMasterMobileCode",
+        "method": "POST",
+        "path": "/common/sms/send"
+      },
+      {
+        "fn": "getTipSoundSettings",
+        "method": "GET",
+        "path": "/api/seller/user/sound/list"
+      },
+      {
+        "fn": "saveTipSoundSettings",
+        "method": "POST",
+        "path": "/api/seller/user/sound/save"
+      },
+      {
+        "fn": "getOrderRemind",
+        "method": "GET",
+        "path": "/api/seller/order/remind"
+      },
+      {
+        "fn": "getDesktopDownloadUrl",
+        "method": "GET",
+        "path": "/api/common/desktop/download/info"
+      },
+      {
+        "fn": "getCmsArticleList",
+        "method": "POST",
+        "path": "/api/seller/cms/article/list"
+      },
+      {
+        "fn": "getSellerShopList",
+        "method": "POST",
+        "path": "/api/seller/shop/list"
+      },
+      {
+        "fn": "payNoticeList",
+        "method": "POST",
+        "path": "/api/seller/notice/list"
+      },
+      {
+        "fn": "noticeModifyStatus",
+        "method": "POST",
+        "path": "/api/seller/notice/modify/status"
+      },
+      {
+        "fn": "sellerPayPurchase",
+        "method": "POST",
+        "path": "/api/seller/pay/purchase"
+      },
+      {
+        "fn": "getRecHomeHiddenOrder",
+        "method": "GET",
+        "path": "/api/rec/home/hiddenOrder"
+      },
+      {
+        "fn": "getNoticeTotal",
+        "method": "POST",
+        "path": "/v1/user/notice/total"
+      },
+      {
+        "fn": "getProductsBuyLimitRuleList",
+        "method": "POST",
+        "path": "/v1/products/buy/limit/rule/list"
+      },
+      {
+        "fn": "productsBuyLimitCreate",
+        "method": "POST",
+        "path": "/v1/products/buy/limit/rule/create"
+      },
+      {
+        "fn": "productsBuyLimitEdit",
+        "method": "POST",
+        "path": "/v1/products/buy/limit/rule/edit"
+      },
+      {
+        "fn": "getproductsBuyLimitInfo",
+        "method": "POST",
+        "path": "/v1/products/buy/limit/rule/info"
+      },
+      {
+        "fn": "productsBuyLimitDetailSave",
+        "method": "POST",
+        "path": "/v1/products/buy/limit/detail/save"
+      },
+      {
+        "fn": "productsBuyLimitDetailDelete",
+        "method": "POST",
+        "path": "/v1/products/buy/limit/detail/delete"
+      },
+      {
+        "fn": "productsBuyLimitRuleDelete",
+        "method": "POST",
+        "path": "/v1/products/buy/limit/rule/delete"
+      },
+      {
+        "fn": "productsBuyLimitRuleFinish",
+        "method": "POST",
+        "path": "/v1/products/buy/limit/rule/finish"
+      },
+      {
+        "fn": "getProductsBuyLimitProduct",
+        "method": "POST",
+        "path": "/v1/products/buy/limit/rule/product"
+      },
+      {
+        "fn": "getSellerNoticeList",
+        "method": "POST",
+        "path": "/api/seller/notice/list"
+      },
+      {
+        "fn": "getAisiPayItemPricingList",
+        "method": "POST",
+        "path": "/api/seller/aisi/pay/item/pricing/list"
+      },
+      {
+        "fn": "getAisiPayPurchase",
+        "method": "POST",
+        "path": "/api/seller/pay/aisi/purchase"
+      },
+      {
+        "fn": "getAisiPayCheck",
+        "method": "GET",
+        "path": "/api/seller/pay/aisi/check"
+      },
+      {
+        "fn": "postSettingXianyuApplyCheck",
+        "method": "POST",
+        "path": "/api/setting/xianyu/applyCheck"
+      },
+      {
+        "fn": "getAuthorizeUnbindApply",
+        "method": "POST",
+        "path": "/v1/user/authorize/unbind/apply"
+      },
+      {
+        "fn": "postAuthorizeUnbindVerify",
+        "method": "POST",
+        "path": "/v1/user/authorize/unbind/verify"
+      },
+      {
+        "fn": "postSettingXianyuApplyUnbind",
+        "method": "POST",
+        "path": "/api/setting/xianyu/applyUnbind"
+      },
+      {
+        "fn": "postCurrencyList",
+        "method": "POST",
+        "path": "/v1/products/coin/list"
+      },
+      {
+        "fn": "postCurrencySync",
+        "method": "POST",
+        "path": "/v1/products/coin/sync"
+      },
+      {
+        "fn": "postCurrencyUpdate",
+        "method": "POST",
+        "path": "/v1/products/coin/update"
+      },
+      {
+        "fn": "postCurrencyOpen",
+        "method": "POST",
+        "path": "/v1/products/coin/create"
+      },
+      {
+        "fn": "postCurrencyDelete",
+        "method": "POST",
+        "path": "/v1/products/coin/delete"
+      },
+      {
+        "fn": "postCurrencyCancel",
+        "method": "POST",
+        "path": "/v1/products/coin/cancel"
+      },
+      {
+        "fn": "postCurrencyClose",
+        "method": "POST",
+        "path": "/v1/products/coin/close"
+      },
+      {
+        "fn": "postImUserWhitelistInfo",
+        "method": "POST",
+        "path": "/v1/im/user/whitelist/info"
+      },
+      {
+        "fn": "postCurrencyDeductionRecover",
+        "method": "POST",
+        "path": "/v1/products/coin/recover"
+      },
+      {
+        "fn": "checkAppUpdate",
+        "method": "POST",
+        "path": "/api/seller/app/release/list"
+      },
+      {
+        "fn": "getProductSkuAttrSuggest",
+        "method": "POST",
+        "path": "/v1/products/sku/recommend/list"
+      },
+      {
+        "fn": "getUserNoticeList",
+        "method": "POST",
+        "path": "/v1/user/notice/list"
+      },
+      {
+        "fn": "getSystemPostLoginImMenuModuleApi",
+        "method": "POST",
+        "path": "/v1/system/postLogin/ImMenuModule"
+      },
+      {
+        "fn": "getQuestionnaireConfig",
+        "method": "POST",
+        "path": "/v1/user/survey/feedback/show"
+      }
+    ],
+    "im": [
+      {
+        "fn": "getImOrderList",
+        "method": "GET",
+        "path": "/api/im/order/pager"
+      },
+      {
+        "fn": "getImGoods",
+        "method": "GET",
+        "path": "/api/im/product/info"
+      },
+      {
+        "fn": "sendMsgIm",
+        "method": "POST",
+        "path": "/api/im/msg/send"
+      },
+      {
+        "fn": "abnormalReport",
+        "method": "POSTJSON",
+        "path": "/api/seller/im/abnormal/reporter"
+      },
+      {
+        "fn": "eventReport",
+        "method": "POSTJSON",
+        "path": "/api/seller/im/event/reporter"
+      }
+    ],
+    "order": [
+      {
+        "fn": "getOrderList",
+        "method": "POST",
+        "path": "/api/order/pager"
+      },
+      {
+        "fn": "getOrderListTb",
+        "method": "POST",
+        "path": "/v1/taobao/order/list"
+      },
+      {
+        "fn": "getOrderCount",
+        "method": "POST",
+        "path": "/api/order/count"
+      },
+      {
+        "fn": "getOrderDetail",
+        "method": "POST",
+        "path": "/api/order/info"
+      },
+      {
+        "fn": "getTbOrderDetail",
+        "method": "POST",
+        "path": "/v1/taobao/order/detail"
+      },
+      {
+        "fn": "getOrderSearchOp",
+        "method": "GET",
+        "path": "/api/order/options"
+      },
+      {
+        "fn": "getTbOrderSearchOp",
+        "method": "POST",
+        "path": "/v1/taobao/order/options"
+      },
+      {
+        "fn": "actShip",
+        "method": "POST",
+        "path": "/api/order/logistics/ship"
+      },
+      {
+        "fn": "getLogisticsOp",
+        "method": "GET",
+        "path": "/api/common/express/list"
+      },
+      {
+        "fn": "getLogisticsTbOpTb",
+        "method": "POST",
+        "path": "/v1/trade/logistics/express/company/list"
+      },
+      {
+        "fn": "getLogisticsTrace",
+        "method": "GET",
+        "path": "/api/common/express/query"
+      },
+      {
+        "fn": "getLogisticsTraceTb",
+        "method": "POST",
+        "path": "/v1/trade/logistics/trace/search"
+      },
+      {
+        "fn": "getLogisticsCompByNum",
+        "method": "GET",
+        "path": "/api/common/express/identify"
+      },
+      {
+        "fn": "getLogisticsCompByNum2",
+        "method": "GET",
+        "path": "/api/common/express/identifyList"
+      },
+      {
+        "fn": "saveLogisticsInfo",
+        "method": "POST",
+        "path": "/api/order/logistics/modify"
+      },
+      {
+        "fn": "getLogisticsInfo",
+        "method": "GET",
+        "path": "/api/order/logistics/trace"
+      },
+      {
+        "fn": "getOrderBatchSendPreSaleMsg",
+        "method": "POST",
+        "path": "/api/order/batchSendPreSaleMsg"
+      },
+      {
+        "fn": "getCancelReasonOp",
+        "method": "POST",
+        "path": "/api/order/getReason"
+      },
+      {
+        "fn": "getCancelReasonOpTb",
+        "method": "POST",
+        "path": "/v1/taobao/order/close/reason/list"
+      },
+      {
+        "fn": "cancelOp",
+        "method": "POST",
+        "path": "/api/order/cancel"
+      },
+      {
+        "fn": "cancelTbOp",
+        "method": "POST",
+        "path": "/v1/taobao/order/closess"
+      },
+      {
+        "fn": "changeOrderRemark",
+        "method": "POST",
+        "path": "/api/order/modify"
+      },
+      {
+        "fn": "getTbRemarkFlag",
+        "method": "POST",
+        "path": "/v1/taobao/order/flag/list"
+      },
+      {
+        "fn": "changeOrderTbRemark",
+        "method": "POST",
+        "path": "/v1/taobao/order/remark/modify"
+      },
+      {
+        "fn": "changeOrderPrice",
+        "method": "POST",
+        "path": "/api/order/modifyPrice"
+      },
+      {
+        "fn": "getBatchShipList",
+        "method": "GET",
+        "path": "/api/order/consign/pager"
+      },
+      {
+        "fn": "getBatchShipCount",
+        "method": "GET",
+        "path": "/api/order/consign/count"
+      },
+      {
+        "fn": "uploadBatchShipFile",
+        "method": "POST",
+        "path": "/api/order/logistics/import"
+      },
+      {
+        "fn": "getErpNavList",
+        "method": "GET",
+        "path": "/api/erp/order/getMenu"
+      },
+      {
+        "fn": "getErpList",
+        "method": "GET",
+        "path": "/api/erp/order/pager"
+      },
+      {
+        "fn": "getErpOpList",
+        "method": "GET",
+        "path": "/api/erp/order/options"
+      },
+      {
+        "fn": "saveModifyQuestion",
+        "method": "POST",
+        "path": "/api/erp/operate/modifyQuestion"
+      },
+      {
+        "fn": "getErpCount",
+        "method": "GET",
+        "path": "/api/erp/order/count"
+      },
+      {
+        "fn": "getRefreshStatus",
+        "method": "POST",
+        "path": "/api/erp/operate/refresh"
+      },
+      {
+        "fn": "saveOrderSync",
+        "method": "POST",
+        "path": "/api/erp/operate/sync"
+      },
+      {
+        "fn": "getConsignAddress",
+        "method": "GET",
+        "path": "/api/order/logistics/consignAddress"
+      },
+      {
+        "fn": "getTbConsignAddress",
+        "method": "POST",
+        "path": "/v1/taobao/logistics/user/address/list"
+      },
+      {
+        "fn": "getDistOrderInfo",
+        "method": "GET",
+        "path": "/api/dist/order/purchase"
+      },
+      {
+        "fn": "saveDistOrderPurchase",
+        "method": "POST",
+        "path": "/api/dist/order/pay"
+      },
+      {
+        "fn": "getWarehouseList",
+        "method": "GET",
+        "path": "/api/order/warehouse"
+      },
+      {
+        "fn": "saveInspection",
+        "method": "POST",
+        "path": "/api/order/inspectOrder"
+      },
+      {
+        "fn": "batchCancelOrder",
+        "method": "POST",
+        "path": "/api/order/batchCancel"
+      },
+      {
+        "fn": "getOrderSync",
+        "method": "POST",
+        "path": "/api/seller/sync/order"
+      },
+      {
+        "fn": "getTbOrderSync",
+        "method": "POST",
+        "path": "/v1/trade/order/sync"
+      },
+      {
+        "fn": "getCompensateList",
+        "method": "GET",
+        "path": "/api/seller/order/compensate/list"
+      },
+      {
+        "fn": "sellerOrderDelete",
+        "method": "POST",
+        "path": "/api/seller/order/delete"
+      },
+      {
+        "fn": "sellerTbOrderDelete",
+        "method": "POST",
+        "path": "/v1/trade/order/delete"
+      },
+      {
+        "fn": "postSellerOrderAutoSync",
+        "method": "POST",
+        "path": "/api/seller/order/auto/sync"
+      },
+      {
+        "fn": "postSellerTbOrderAutoSync",
+        "method": "POST",
+        "path": "/v1/trade/order/auto/sync"
+      },
+      {
+        "fn": "postSellerOrderConsignAgain",
+        "method": "POST",
+        "path": "/v1/kami/order/retry"
+      },
+      {
+        "fn": "postKamiOrderRefresh",
+        "method": "POST",
+        "path": "/v1/kami/order/refresh"
+      },
+      {
+        "fn": "getLogisticsGroupGoodsList",
+        "method": "GET",
+        "path": "/api/order/logistics/groupGoodsList"
+      },
+      {
+        "fn": "postLogisticsBatchShip",
+        "method": "POST",
+        "path": "/api/order/logistics/batchShip"
+      },
+      {
+        "fn": "batchRecoverStock",
+        "method": "POST",
+        "path": "/api/seller/product/batch/recover/stock"
+      },
+      {
+        "fn": "getApiSellerOrderList",
+        "method": "POST",
+        "path": "/api/seller/order/list"
+      },
+      {
+        "fn": "getApiSellerTbOrderList",
+        "method": "POST",
+        "path": "/v1/taobao/order/export"
+      },
+      {
+        "fn": "getTradeCommentList",
+        "method": "POST",
+        "path": "/v1/trade/comment/list"
+      },
+      {
+        "fn": "modifyTradeLogisticsWaybill",
+        "method": "POST",
+        "path": "/v1/trade/logistics/waybill/update"
+      },
+      {
+        "fn": "modifyTbTradeLogisticsWaybill",
+        "method": "POST",
+        "path": "/v1/taobao/logistics/consign/resend"
+      },
+      {
+        "fn": "getTradeCommentInfo",
+        "method": "POST",
+        "path": "/v1/trade/comment/info"
+      },
+      {
+        "fn": "getCommentTemplate",
+        "method": "POST",
+        "path": "/v1/user/template/list"
+      },
+      {
+        "fn": "creatUserTemplateList",
+        "method": "POST",
+        "path": "/v1/user/template/create"
+      },
+      {
+        "fn": "deleteUserTemplateList",
+        "method": "POST",
+        "path": "/v1/user/template/delete"
+      },
+      {
+        "fn": "tradeLogisticsImportList",
+        "method": "POST",
+        "path": "/v1/trade/logistics/import/list"
+      },
+      {
+        "fn": "tradeLogisticsExportDetail",
+        "method": "EXPORTPOST",
+        "path": "/v1/trade/logistics/import/detail"
+      },
+      {
+        "fn": "batchImportLogistics",
+        "method": "POST",
+        "path": "/v1/trade/logistics/import/save"
+      },
+      {
+        "fn": "taobaoRefundListExport",
+        "method": "POST",
+        "path": "/v1/taobao/refund/export"
+      },
+      {
+        "fn": "saveTradeComment",
+        "method": "POST",
+        "path": "/v1/trade/comment/save"
+      },
+      {
+        "fn": "getProductsCommentInfo",
+        "method": "POST",
+        "path": "/v1/products/comment/info"
+      },
+      {
+        "fn": "postProductsCommentSave",
+        "method": "POST",
+        "path": "/v1/products/comment/save"
+      },
+      {
+        "fn": "postTradeLogisticsBatch",
+        "method": "POST",
+        "path": "/v1/trade/logistics/batch/ship"
+      },
+      {
+        "fn": "postTradeLogisticsBatchTb",
+        "method": "POST",
+        "path": "/v1/taobao/logistics/send"
+      },
+      {
+        "fn": "getPrizeList",
+        "method": "POST",
+        "path": "/v1/trade/order/prize/list"
+      },
+      {
+        "fn": "postSortList",
+        "method": "POST",
+        "path": "/v1/kami/storage/update/sort"
+      },
+      {
+        "fn": "postTradeOrderRecharge",
+        "method": "POST",
+        "path": "/v1/trade/order/recharge/process"
+      },
+      {
+        "fn": "postTradeOrderSpuCreate",
+        "method": "POST",
+        "path": "/v1/trade/order/goods/spu/create"
+      },
+      {
+        "fn": "postTradeOrderSpuList",
+        "method": "POST",
+        "path": "/v1/trade/order/goods/spu/list"
+      },
+      {
+        "fn": "postTradeOrderRateInterceptSave",
+        "method": "POST",
+        "path": "/v1/trade/rate/intercept/save"
+      },
+      {
+        "fn": "postTradeOrderTicketInfo",
+        "method": "POST",
+        "path": "/v1/trade/order/ticket/info"
+      },
+      {
+        "fn": "postTradeOrderTicketAgainSend",
+        "method": "POST",
+        "path": "/v1/trade/order/ticket/send/again"
+      },
+      {
+        "fn": "getTaobaoLogisticsMergeSendList",
+        "method": "POST",
+        "path": "/v1/taobao/logistics/merge/send/list"
+      }
+    ],
+    "product": [
+      {
+        "fn": "getGoodsList",
+        "method": "GET",
+        "path": "/api/product/pager"
+      },
+      {
+        "fn": "getRestoreList",
+        "method": "POST",
+        "path": "/v1/products/refund/restore/list"
+      },
+      {
+        "fn": "getProductList",
+        "method": "POST",
+        "path": "/api/seller/product/list"
+      },
+      {
+        "fn": "getProcessingtList",
+        "method": "POST",
+        "path": "/api/seller/product/processing/list"
+      },
+      {
+        "fn": "getProductOperations",
+        "method": "GET",
+        "path": "/api/product/operations"
+      },
+      {
+        "fn": "saveNewEditGoods",
+        "method": "POST",
+        "path": "/api/product/operate/save"
+      },
+      {
+        "fn": "actexPort",
+        "method": "GET",
+        "path": "/api/product/export"
+      },
+      {
+        "fn": "postProductSave",
+        "method": "POST",
+        "path": "/api/seller/product/save"
+      },
+      {
+        "fn": "actpublish",
+        "method": "POST",
+        "path": "/api/product/operate/publish"
+      },
+      {
+        "fn": "actdown",
+        "method": "POST",
+        "path": "/api/product/operate/down"
+      },
+      {
+        "fn": "deleteAbove",
+        "method": "POST",
+        "path": "/api/product/operate/delete"
+      },
+      {
+        "fn": "deleteBatch",
+        "method": "POST",
+        "path": "/api/product/operate/batchDelete"
+      },
+      {
+        "fn": "actdownBatch",
+        "method": "POST",
+        "path": "/api/product/operate/batchDown"
+      },
+      {
+        "fn": "actpublishBatch",
+        "method": "POST",
+        "path": "/api/product/operate/batchPublish"
+      },
+      {
+        "fn": "actretryBatch",
+        "method": "POST",
+        "path": "/api/product/operate/batchRetry"
+      },
+      {
+        "fn": "actcancelBatch",
+        "method": "POST",
+        "path": "/api/product/operate/batchCancel"
+      },
+      {
+        "fn": "actretry",
+        "method": "POST",
+        "path": "/api/product/operate/retry"
+      },
+      {
+        "fn": "deletecancel",
+        "method": "POST",
+        "path": "/api/product/operate/cancel"
+      },
+      {
+        "fn": "getGoodsCount",
+        "method": "GET",
+        "path": "/api/product/count"
+      },
+      {
+        "fn": "getAliOssConf",
+        "method": "POST",
+        "path": "/v1/bucket/upload/presign"
+      },
+      {
+        "fn": "getCategory",
+        "method": "GET",
+        "path": "/api/product/category"
+      },
+      {
+        "fn": "getCategoryLevel",
+        "method": "POST",
+        "path": "/v1/products/biz/type/options"
+      },
+      {
+        "fn": "getChannel",
+        "method": "GET",
+        "path": "/api/product/channel"
+      },
+      {
+        "fn": "getCpvList",
+        "method": "GET",
+        "path": "/api/product/channelPv"
+      },
+      {
+        "fn": "getSpuList",
+        "method": "GET",
+        "path": "/api/product/operate/spu"
+      },
+      {
+        "fn": "getProductInfo",
+        "method": "GET",
+        "path": "/api/product/info"
+      },
+      {
+        "fn": "getProductEditDetail",
+        "method": "POST",
+        "path": "/api/seller/product/edit/detail"
+      },
+      {
+        "fn": "SaveProductTitle",
+        "method": "POST",
+        "path": "/api/seller/product/modify/title"
+      },
+      {
+        "fn": "SaveModifyPrice",
+        "method": "POST",
+        "path": "/api/seller/product/modify/price"
+      },
+      {
+        "fn": "SaveModifyStock",
+        "method": "POST",
+        "path": "/api/seller/product/modify/stock"
+      },
+      {
+        "fn": "SaveProductSku",
+        "method": "POST",
+        "path": "/api/seller/product/modify/sku"
+      },
+      {
+        "fn": "getProductSkuRecordList",
+        "method": "POST",
+        "path": "/v1/products/sku/expire/record/list"
+      },
+      {
+        "fn": "getXyAuth",
+        "method": "GET",
+        "path": "/api/user/auth/check"
+      },
+      {
+        "fn": "getPreviewProductInfo",
+        "method": "GET",
+        "path": "/api/product/preview"
+      },
+      {
+        "fn": "getProductEditAddress",
+        "method": "GET",
+        "path": "/api/product/region"
+      },
+      {
+        "fn": "getProductType",
+        "method": "GET",
+        "path": "/api/product/type"
+      },
+      {
+        "fn": "actSearchPrd",
+        "method": "GET",
+        "path": "/api/product/operate/channel"
+      },
+      {
+        "fn": "getSyncTemplate",
+        "method": "GET",
+        "path": "/api/setting/template/sync"
+      },
+      {
+        "fn": "getTemplateList",
+        "method": "GET",
+        "path": "/api/setting/template/list"
+      },
+      {
+        "fn": "getOrganizationOpt",
+        "method": "GET",
+        "path": "/api/product/organization"
+      },
+      {
+        "fn": "syncUpdateInfo",
+        "method": "POST",
+        "path": "/api/product/operate/syncUpdate "
+      },
+      {
+        "fn": "getPrdLabelList",
+        "method": "GET",
+        "path": "/api/product/guarantee"
+      },
+      {
+        "fn": "getIsbnQuery",
+        "method": "GET",
+        "path": "/api/common/isbn/query"
+      },
+      {
+        "fn": "getTypeValidate",
+        "method": "GET",
+        "path": "/api/product/operate/typeValidate"
+      },
+      {
+        "fn": "deleteRestore",
+        "method": "POST",
+        "path": "/v1/products/refund/restore/delete"
+      },
+      {
+        "fn": "actPrdRecoverStock",
+        "method": "POST",
+        "path": "/v1/products/refund/restore/stock"
+      },
+      {
+        "fn": "actPrdRestore",
+        "method": "POST",
+        "path": "/api/product/operate/restore"
+      },
+      {
+        "fn": "allowProductDist",
+        "method": "POST",
+        "path": "/api/product/distAllow"
+      },
+      {
+        "fn": "getProductXyAccountInfo",
+        "method": "GET",
+        "path": "/api/product/publish/list"
+      },
+      {
+        "fn": "removeChildProduct",
+        "method": "POST",
+        "path": "/api/product/operate/deletePublish"
+      },
+      {
+        "fn": "getAllowDist",
+        "method": "GET",
+        "path": "/api/product/getAllowDist"
+      },
+      {
+        "fn": "getStuffStatus",
+        "method": "GET",
+        "path": "/api/product/getStuffStatus"
+      },
+      {
+        "fn": "getBatchSaveDefer",
+        "method": "POST",
+        "path": "/api/prd/product/update/schedule"
+      },
+      {
+        "fn": "taskSaverePublish",
+        "method": "POST",
+        "path": "/api/prd/product/update/republish"
+      },
+      {
+        "fn": "getPublishTaskRecord",
+        "method": "GET",
+        "path": "/api/prd/product/republish/record"
+      },
+      {
+        "fn": "getPublishTaskRecordCount",
+        "method": "GET",
+        "path": "/api/prd/product/republish/record/count"
+      },
+      {
+        "fn": "productPublish",
+        "method": "POST",
+        "path": "/api/seller/product/publish"
+      },
+      {
+        "fn": "productPullOff",
+        "method": "POST",
+        "path": "/api/seller/product/pullOff"
+      },
+      {
+        "fn": "productDelete",
+        "method": "POST",
+        "path": "/api/seller/product/delete"
+      },
+      {
+        "fn": "productProcessCancel",
+        "method": "POST",
+        "path": "/api/seller/product/cancel"
+      },
+      {
+        "fn": "productProcessRetry",
+        "method": "POST",
+        "path": "/api/seller/product/retry"
+      },
+      {
+        "fn": "productListExport",
+        "method": "EXPORTPOST",
+        "path": "/api/seller/product/list/export"
+      },
+      {
+        "fn": "productProcessingExport",
+        "method": "EXPORTPOST",
+        "path": "/api/seller/product/processing/list/export"
+      },
+      {
+        "fn": "productRestoreExport",
+        "method": "EXPORTPOST",
+        "path": "/v1/products/refund/restore/list/export"
+      },
+      {
+        "fn": "productBatchSetting",
+        "method": "POST",
+        "path": "/api/seller/product/batch/setting"
+      },
+      {
+        "fn": "productModifyRepublishStatus",
+        "method": "POST",
+        "path": "/api/seller/product/modify/republishStatus"
+      },
+      {
+        "fn": "operateSync",
+        "method": "GET",
+        "path": "/api/user/operate/sync"
+      },
+      {
+        "fn": "productModifyTimingPublish",
+        "method": "POST",
+        "path": "/api/seller/product/modify/timingPublishStatus"
+      },
+      {
+        "fn": "getRepublishList",
+        "method": "GET",
+        "path": "/api/seller/product/republish/list"
+      },
+      {
+        "fn": "syncProductAuto",
+        "method": "POST",
+        "path": "/api/seller/sync/product/auto"
+      },
+      {
+        "fn": "getRecycleDeleteList",
+        "method": "POST",
+        "path": "/v1/products/archive/list"
+      },
+      {
+        "fn": "productsArchiveDel",
+        "method": "POST",
+        "path": "/v1/products/archive/delete"
+      },
+      {
+        "fn": "productsArchiveRestore",
+        "method": "POST",
+        "path": "/v1/products/archive/restore"
+      },
+      {
+        "fn": "newProductsDelete",
+        "method": "POST",
+        "path": "/v1/products/delete"
+      },
+      {
+        "fn": "productsRecycleRestore",
+        "method": "POST",
+        "path": "/v1/products/recycle/restore"
+      },
+      {
+        "fn": "productArchiveListExport",
+        "method": "EXPORTPOST",
+        "path": "/v1/products/archive/list/export"
+      },
+      {
+        "fn": "productsPreviewNewApi",
+        "method": "POST",
+        "path": "/v1/products/preview"
+      },
+      {
+        "fn": "getProductRechargeList",
+        "method": "GET",
+        "path": "/api/seller/product/virtual/goods/list"
+      },
+      {
+        "fn": "postProductModifyRechargeStatus",
+        "method": "POST",
+        "path": "/api/seller/product/modify/rechargeStatus"
+      },
+      {
+        "fn": "postProductModifyAdjustData",
+        "method": "POST",
+        "path": "/api/seller/product/modify/adjustData"
+      },
+      {
+        "fn": "postAttributeCreate",
+        "method": "POST",
+        "path": "/api/seller/product/channel/pv/create"
+      },
+      {
+        "fn": "getProductAttributeList",
+        "method": "GET",
+        "path": "/api/seller/product/channel/pv/list"
+      },
+      {
+        "fn": "postAttributeDel",
+        "method": "POST",
+        "path": "/api/seller/product/channel/pv/delete"
+      },
+      {
+        "fn": "productModifyDist",
+        "method": "POST",
+        "path": "/api/seller/product/modify/dist"
+      },
+      {
+        "fn": "getProductModifyList",
+        "method": "GET",
+        "path": "/api/seller/product/modify/list"
+      },
+      {
+        "fn": "productBatchModifyInfo",
+        "method": "POST",
+        "path": "/api/seller/product/batch/modify/info"
+      },
+      {
+        "fn": "getTemplateDetail",
+        "method": "GET",
+        "path": "/api/seller/user/template/detail"
+      },
+      {
+        "fn": "productBatchImport",
+        "method": "POST",
+        "path": "/v1/products/batch/import"
+      },
+      {
+        "fn": "productSkuExport",
+        "method": "EXPORTPOST",
+        "path": "/v1/products/sku/single/export"
+      },
+      {
+        "fn": "productSkuImport",
+        "method": "POST",
+        "path": "/v1/products/sku/single/import"
+      },
+      {
+        "fn": "productHotelPoiExport",
+        "method": "EXPORTPOST",
+        "path": "/v1/products/poi/sync/task/export"
+      },
+      {
+        "fn": "productHotelPoiImport",
+        "method": "POST",
+        "path": "/v1/products/poi/single/import"
+      },
+      {
+        "fn": "productHotelPoiSingleExport",
+        "method": "EXPORTPOST",
+        "path": "/v1/products/poi/single/export"
+      },
+      {
+        "fn": "productHotelPoiBatchImport",
+        "method": "POST",
+        "path": "/v1/products/poi/batch/import"
+      },
+      {
+        "fn": "productHotelPoiBatchExport",
+        "method": "EXPORTPOST",
+        "path": "/v1/products/poi/batch/export"
+      },
+      {
+        "fn": "syncProductThirdGoods",
+        "method": "POST",
+        "path": "/api/seller/sync/product/third/goods"
+      },
+      {
+        "fn": "getProductsReportTemplateList",
+        "method": "POST",
+        "path": "/v1/products/report/template/list"
+      },
+      {
+        "fn": "getProductsReportTemplateInfo",
+        "method": "POST",
+        "path": "/v1/products/report/template/info"
+      },
+      {
+        "fn": "productsReportTemplateDelete",
+        "method": "POST",
+        "path": "/v1/products/report/template/delete"
+      },
+      {
+        "fn": "productsReportTemplateTitle",
+        "method": "POST",
+        "path": "/v1/products/report/template/update/title"
+      },
+      {
+        "fn": "productsReportTemplateSave",
+        "method": "POST",
+        "path": "/v1/products/report/template/save"
+      },
+      {
+        "fn": "productsReportPreview",
+        "method": "POST",
+        "path": "/v1/products/report/preview"
+      },
+      {
+        "fn": "postBalancePayment",
+        "method": "POST",
+        "path": "/v1/products/balance/payment"
+      },
+      {
+        "fn": "getProductsStroeList",
+        "method": "POST",
+        "path": "/v1/products/stroe/list"
+      },
+      {
+        "fn": "getProductsStroeGroupList",
+        "method": "POST",
+        "path": "/v1/products/stroe/group/list"
+      },
+      {
+        "fn": "getProducetMaketList",
+        "method": "POST",
+        "path": "/v1/products/market/list"
+      },
+      {
+        "fn": "productsmarketApplySave",
+        "method": "POST",
+        "path": "/v1/products/market/apply"
+      },
+      {
+        "fn": "getProductsMarketInfo",
+        "method": "POST",
+        "path": "/v1/products/market/info"
+      },
+      {
+        "fn": "getProductsMarketStatusStats",
+        "method": "POST",
+        "path": "/v1/products/market/status/stats"
+      },
+      {
+        "fn": "cancelProductsMarket",
+        "method": "POST",
+        "path": "/v1/products/market/cancel"
+      },
+      {
+        "fn": "getProductsCycleBuyActivityList",
+        "method": "POST",
+        "path": "/v1/products/cycle/buy/activity/list"
+      },
+      {
+        "fn": "getProductsCycleBuyActivityInfo",
+        "method": "POST",
+        "path": "/v1/products/cycle/buy/activity/info"
+      },
+      {
+        "fn": "postProductsCycleBuyActivityInventory",
+        "method": "POST",
+        "path": "/v1/products/cycle/buy/activity/edit"
+      },
+      {
+        "fn": "getQmsStuffStatus",
+        "method": "POST",
+        "path": "/v1/qms/model/stuff/status"
+      },
+      {
+        "fn": "productsCoinCheck",
+        "method": "POST",
+        "path": "/v1/products/coin/check"
+      },
+      {
+        "fn": "productsCoinConfigList",
+        "method": "POST",
+        "path": "/v1/user/coin/shop/list"
+      },
+      {
+        "fn": "getProductChannelChangeTime",
+        "method": "POST",
+        "path": "/v1/products/channel/change/time"
+      },
+      {
+        "fn": "getRecruitBizTypeList",
+        "method": "POST",
+        "path": "/v1/user/recruit/biz/type"
+      },
+      {
+        "fn": "updateProductRechargePrice",
+        "method": "POST",
+        "path": "/v1/products/third/goods/sync"
+      },
+      {
+        "fn": "getProductsDefaultCache",
+        "method": "POST",
+        "path": "/v1/products/last/save/cache"
+      },
+      {
+        "fn": "getSystemGlobalConfig",
+        "method": "POST",
+        "path": "/v1/system/global/config"
+      },
+      {
+        "fn": "cancelTonTonCoupon",
+        "method": "POST",
+        "path": "/v1/products/ticket/cancel"
+      },
+      {
+        "fn": "getTbProductList",
+        "method": "POST",
+        "path": "/v1/taobao/product/list"
+      },
+      {
+        "fn": "getUserAuthorizeList",
+        "method": "POST",
+        "path": "/v1/user/authorize/list"
+      },
+      {
+        "fn": "tbUserAuthorizeCopy",
+        "method": "POST",
+        "path": "/v1/user/authorize/copy"
+      },
+      {
+        "fn": "getTaobaoProductsCategory",
+        "method": "POST",
+        "path": "/v1/taobao/products/category"
+      },
+      {
+        "fn": "getTaobaoProductsProperty",
+        "method": "POST",
+        "path": "/v1/taobao/products/property"
+      },
+      {
+        "fn": "saveTaobaoProductSave",
+        "method": "POST",
+        "path": "/v1/taobao/product/save"
+      },
+      {
+        "fn": "publishTaobaoProduct",
+        "method": "POST",
+        "path": "/v1/taobao/product/publish"
+      },
+      {
+        "fn": "unpublishTaobaoProduct",
+        "method": "POST",
+        "path": "/v1/taobao/product/down"
+      },
+      {
+        "fn": "updateTaobaoProductPrice",
+        "method": "POST",
+        "path": "/v1/taobao/product/price/update"
+      },
+      {
+        "fn": "updateTaobaoProductStock",
+        "method": "POST",
+        "path": "/v1/taobao/product/stock/update"
+      },
+      {
+        "fn": "exportTaobaoProductList",
+        "method": "POST",
+        "path": "/v1/taobao/product/list/export"
+      },
+      {
+        "fn": "retryTaobaoProduct",
+        "method": "POST",
+        "path": "/v1/taobao/product/processing/retry"
+      },
+      {
+        "fn": "deleteTaobaoProduct",
+        "method": "POST",
+        "path": "/v1/taobao/product/processing/delete"
+      },
+      {
+        "fn": "taobaoProductProcessingList",
+        "method": "POST",
+        "path": "/v1/taobao/product/processing/list"
+      },
+      {
+        "fn": "exportTaobaoProductProcessingList",
+        "method": "POST",
+        "path": "/v1/taobao/product/processing/list/export"
+      },
+      {
+        "fn": "getTaobaoProductDetail",
+        "method": "POST",
+        "path": "/v1/taobao/product/detail"
+      },
+      {
+        "fn": "updateTaobaoProductSku",
+        "method": "POST",
+        "path": "/v1/taobao/product/sku/update"
+      },
+      {
+        "fn": "getTaobaoProductSkuList",
+        "method": "POST",
+        "path": "/v1/taobao/product/sku/list"
+      },
+      {
+        "fn": "getTaobaoVideoUploadSecret",
+        "method": "POST",
+        "path": "/v1/taobao/video/upload/secret"
+      },
+      {
+        "fn": "getTaobaoVideoFileid",
+        "method": "POST",
+        "path": "/v1/taobao/video/fileid"
+      },
+      {
+        "fn": "getTaobaoVideoInfo",
+        "method": "POST",
+        "path": "/v1/taobao/video/info"
+      },
+      {
+        "fn": "publishTaobaoVideo",
+        "method": "POST",
+        "path": "/v1/taobao/video/publish"
+      },
+      {
+        "fn": "uploadTaobaoVideoCover",
+        "method": "POST",
+        "path": "/v1/taobao/video/cover/upload"
+      },
+      {
+        "fn": "uploadTaobaoVideoUpload",
+        "method": "POST",
+        "path": "/v1/taobao/video/upload"
+      }
+    ],
+    "refund": [
+      {
+        "fn": "getRefundList",
+        "method": "POST",
+        "path": "/api/order/refund/pager"
+      },
+      {
+        "fn": "getSellerRefundExport",
+        "method": "POST",
+        "path": "/api/seller/refund/export"
+      },
+      {
+        "fn": "getRefundListCount",
+        "method": "POST",
+        "path": "/api/order/refund/count"
+      },
+      {
+        "fn": "getRefundDetail",
+        "method": "POST",
+        "path": "/api/order/refund/info"
+      },
+      {
+        "fn": "getRefundSearchOp",
+        "method": "GET",
+        "path": "/api/order/refund/getQueryParams"
+      },
+      {
+        "fn": "getRefundRejectReason",
+        "method": "GET",
+        "path": "/api/order/refund/getRefusedReason"
+      },
+      {
+        "fn": "getRefundAddress",
+        "method": "GET",
+        "path": "/api/order/refund/getReturnAddress"
+      },
+      {
+        "fn": "actRefundAgree",
+        "method": "POST",
+        "path": "/api/order/refund/agreeRefund"
+      },
+      {
+        "fn": "actRefundShip",
+        "method": "POST",
+        "path": "/api/order/refund/sendGoods"
+      },
+      {
+        "fn": "actRefundReject",
+        "method": "POST",
+        "path": "/api/order/refund/refusedRefund"
+      },
+      {
+        "fn": "actReturnAgree",
+        "method": "POST",
+        "path": "/api/order/refund/agreeReturnGoods"
+      },
+      {
+        "fn": "distApplyIntervene",
+        "method": "POST",
+        "path": "/api/order/dispute/apply"
+      },
+      {
+        "fn": "getOrderRefundSync",
+        "method": "POST",
+        "path": "/api/order/refund/sync"
+      },
+      {
+        "fn": "refundSaveRemark",
+        "method": "POST",
+        "path": "/api/order/refund/saveRemark"
+      },
+      {
+        "fn": "postSellerRefundAutoSync",
+        "method": "POST",
+        "path": "/api/seller/refund/auto/sync"
+      },
+      {
+        "fn": "postStorageReturnWarehouse",
+        "method": "POST",
+        "path": "/v1/kami/storage/return"
+      },
+      {
+        "fn": "postRefundCompensateList",
+        "method": "POST",
+        "path": "/v1/trade/order/compensate/list"
+      },
+      {
+        "fn": "postRefundCompensateRecordList",
+        "method": "POST",
+        "path": "/v1/trade/order/compensate/record/list"
+      },
+      {
+        "fn": "compensateExport",
+        "method": "EXPORTPOST",
+        "path": "/v1/trade/order/compensate/export"
+      },
+      {
+        "fn": "delectRefundRecordList",
+        "method": "POST",
+        "path": "/v1/trade/order/compensate/delete"
+      },
+      {
+        "fn": "postRefundComplainList",
+        "method": "POST",
+        "path": "/v1/trade/order/complain/list"
+      },
+      {
+        "fn": "complainExport",
+        "method": "EXPORTPOST",
+        "path": "/v1/trade/order/complain/export"
+      },
+      {
+        "fn": "delectRefundComplainList",
+        "method": "POST",
+        "path": "/v1/trade/order/complain/delete"
+      },
+      {
+        "fn": "postRefundComplainRecordList",
+        "method": "POST",
+        "path": "/v1/trade/order/complain/record/list"
+      },
+      {
+        "fn": "postRefundDisputeList",
+        "method": "POST",
+        "path": "/v1/trade/refund/dispute/list"
+      },
+      {
+        "fn": "disputeExport",
+        "method": "EXPORTPOST",
+        "path": "/v1/trade/refund/dispute/export"
+      },
+      {
+        "fn": "delectRefundDisputeList",
+        "method": "POST",
+        "path": "/v1/trade/refund/dispute/delete"
+      },
+      {
+        "fn": "postRefundDisputeRecordList",
+        "method": "POST",
+        "path": "/v1/trade/refund/record/list"
+      },
+      {
+        "fn": "delectRefundList",
+        "method": "POST",
+        "path": "/v1/trade/refund/delete"
+      },
+      {
+        "fn": "refundDisputeRecordSave",
+        "method": "POST",
+        "path": "/v1/trade/refund/dispute/record/save"
+      },
+      {
+        "fn": "getrefundDisputeRecordList",
+        "method": "POST",
+        "path": "/v1/trade/refund/record/list"
+      },
+      {
+        "fn": "refundComplainRecordSave",
+        "method": "POST",
+        "path": "/v1/trade/refund/complain/record/save"
+      },
+      {
+        "fn": "getrefundComplainRecordList",
+        "method": "POST",
+        "path": "/v1/trade/order/complain/record/list"
+      },
+      {
+        "fn": "refundCompensateRecordSave",
+        "method": "POST",
+        "path": "/v1/trade/order/compensate/record/save"
+      },
+      {
+        "fn": "getrefundCompensateRecordList",
+        "method": "POST",
+        "path": "/v1/trade/order/compensate/record/list"
+      },
+      {
+        "fn": "tradeRefundStorageReturn",
+        "method": "POST",
+        "path": "/v1/trade/refund/storage/return"
+      },
+      {
+        "fn": "tradeRefundCancelOrder",
+        "method": "POST",
+        "path": "/v1/kami/revoke/apply"
+      },
+      {
+        "fn": "tradeRefundBatchMultRefund",
+        "method": "POST",
+        "path": "/api/order/refund/multRefund"
+      },
+      {
+        "fn": "tradeMarketingConfigInfo",
+        "method": "POST",
+        "path": "/v1/trade/marketing/config/info"
+      },
+      {
+        "fn": "tradeMarketingConfigSave",
+        "method": "POST",
+        "path": "/v1/trade/marketing/config/save"
+      },
+      {
+        "fn": "taobaoTradeRefundDetail",
+        "method": "POST",
+        "path": "/v1/taobao/refund/detail"
+      },
+      {
+        "fn": "taobaoTradeRefundList",
+        "method": "POST",
+        "path": "/v1/taobao/refund/list"
+      },
+      {
+        "fn": "taobaoTradeRefundAddRemark",
+        "method": "POST",
+        "path": "/v1/trade/refund/record/add"
+      },
+      {
+        "fn": "taobaoTradeRefundSync",
+        "method": "POST",
+        "path": "/v1/trade/refund/sync"
+      },
+      {
+        "fn": "taobaoTradeRefundListCount",
+        "method": "POST",
+        "path": "/v1/trade/refund/count"
+      }
+    ],
+    "settings": [
+      {
+        "fn": "getXyAccountList",
+        "method": "GET",
+        "path": "/api/setting/xianyu/pager"
+      },
+      {
+        "fn": "getXyAccountCount",
+        "method": "GET",
+        "path": "/api/setting/xianyu/count"
+      },
+      {
+        "fn": "deleteXyAccount",
+        "method": "POST",
+        "path": "/v1/user/authorize/delete"
+      },
+      {
+        "fn": "getXtSystemList",
+        "method": "GET",
+        "path": "/api/setting/system/pager"
+      },
+      {
+        "fn": "getXtSystemCount",
+        "method": "GET",
+        "path": "/api/setting/system/count"
+      },
+      {
+        "fn": "deleteXtSystem",
+        "method": "POST",
+        "path": "/api/setting/system/delete"
+      },
+      {
+        "fn": "saveXtSystem",
+        "method": "POST",
+        "path": "/api/setting/system/save"
+      },
+      {
+        "fn": "addXtSystem",
+        "method": "POST",
+        "path": "/api/setting/system/create"
+      },
+      {
+        "fn": "getXtInfo",
+        "method": "GET",
+        "path": "/api/setting/system/getInfo"
+      },
+      {
+        "fn": "getBjmovelist",
+        "method": "GET",
+        "path": "/api/setting/move/pager"
+      },
+      {
+        "fn": "getRecycleWarrantylist",
+        "method": "GET",
+        "path": "/api/setting/recycle/list"
+      },
+      {
+        "fn": "getBjmovecount",
+        "method": "GET",
+        "path": "/api/setting/move/count"
+      },
+      {
+        "fn": "deleteBjmove",
+        "method": "POST",
+        "path": "/api/setting/move/delete"
+      },
+      {
+        "fn": "deleteRecyclemove",
+        "method": "POST",
+        "path": "/api/setting/recycle/delete"
+      },
+      {
+        "fn": "getAddressList",
+        "method": "GET",
+        "path": "/api/setting/address/pager"
+      },
+      {
+        "fn": "getAddressCount",
+        "method": "GET",
+        "path": "/api/setting/address/count"
+      },
+      {
+        "fn": "deleteAddress",
+        "method": "POST",
+        "path": "/api/setting/address/delete"
+      },
+      {
+        "fn": "getAddressInfo",
+        "method": "GET",
+        "path": "/api/setting/address/getInfo"
+      },
+      {
+        "fn": "saveAddressInfo",
+        "method": "POST",
+        "path": "/api/setting/address/save"
+      },
+      {
+        "fn": "getHistory",
+        "method": "GET",
+        "path": "/api/setting/recruit/pager"
+      },
+      {
+        "fn": "savenickName",
+        "method": "POST",
+        "path": "/api/setting/xianyu/saveUserNick"
+      },
+      {
+        "fn": "getHistoryInfo",
+        "method": "GET",
+        "path": "/api/setting/recruit/info"
+      },
+      {
+        "fn": "updateAliInfo",
+        "method": "POST",
+        "path": "/api/setting/recruit/update"
+      },
+      {
+        "fn": "getUserSettledList",
+        "method": "POST",
+        "path": "/v1/user/recruit/List"
+      },
+      {
+        "fn": "getUserSettledInfo",
+        "method": "POST",
+        "path": "/v1/user/recruit/info"
+      },
+      {
+        "fn": "userAddressDelete",
+        "method": "POST",
+        "path": "/v1/user/address/delete"
+      },
+      {
+        "fn": "userAddressInfo",
+        "method": "POST",
+        "path": "/v1/user/address/info"
+      },
+      {
+        "fn": "userAddressList",
+        "method": "POST",
+        "path": "/v1/user/address/list"
+      },
+      {
+        "fn": "userAddressSave",
+        "method": "POST",
+        "path": "/v1/user/address/save"
+      },
+      {
+        "fn": "getUserMessageTemplate",
+        "method": "GET",
+        "path": "/api/seller/user/message/template/list"
+      },
+      {
+        "fn": "postUserMessageTemplateSave",
+        "method": "POST",
+        "path": "/api/seller/user/message/template/save"
+      },
+      {
+        "fn": "getUserMessageTemplateSettings",
+        "method": "GET",
+        "path": "/api/seller/user/message/template/settings"
+      },
+      {
+        "fn": "getSellerUserSettings",
+        "method": "GET",
+        "path": "/api/seller/user/settings"
+      },
+      {
+        "fn": "postSellerUserSettingsSave",
+        "method": "POST",
+        "path": "/api/seller/user/settings/save"
+      },
+      {
+        "fn": "getLoggerExportList",
+        "method": "GET",
+        "path": "/api/seller/logger/data/export/list"
+      },
+      {
+        "fn": "postLoggerExportDownload",
+        "method": "POST",
+        "path": "/v1/logger/export/download"
+      },
+      {
+        "fn": "postLoggerDeleteExport",
+        "method": "POST",
+        "path": "/api/seller/logger/delete/export"
+      },
+      {
+        "fn": "getUserTemplateList",
+        "method": "GET",
+        "path": "/api/seller/user/template/list"
+      },
+      {
+        "fn": "getUserTemplateDetail",
+        "method": "GET",
+        "path": "/api/seller/user/template/detail"
+      },
+      {
+        "fn": "getUserTemplateProduct",
+        "method": "GET",
+        "path": "/api/seller/user/template/product"
+      },
+      {
+        "fn": "getUserRegionPostage",
+        "method": "GET",
+        "path": "/api/seller/base/region/postage"
+      },
+      {
+        "fn": "postUserTemplateModify",
+        "method": "POST",
+        "path": "/api/seller/user/template/modify"
+      },
+      {
+        "fn": "postUserTemplateSave",
+        "method": "POST",
+        "path": "/api/seller/user/template/save"
+      },
+      {
+        "fn": "postUserTemplateCreate",
+        "method": "POST",
+        "path": "/api/seller/user/template/create"
+      },
+      {
+        "fn": "postUserFreightTemplate",
+        "method": "POST",
+        "path": "/api/seller/product/modify/freightTemplate"
+      },
+      {
+        "fn": "getLoggeImportList",
+        "method": "POST",
+        "path": "/v1/logger/import/data/list"
+      },
+      {
+        "fn": "postLoggerImportExport",
+        "method": "EXPORTPOST",
+        "path": "/v1/logger/import/detail/export"
+      },
+      {
+        "fn": "postAvatarEdit",
+        "method": "POST",
+        "path": "/v1/user/seller/role/avatar/edit"
+      },
+      {
+        "fn": "getSetWechatNoticeInfo",
+        "method": "POST",
+        "path": "/v1/user/settings/wechat/notice/info"
+      },
+      {
+        "fn": "saveWechatNotice",
+        "method": "POST",
+        "path": "/v1/user/settings/wechat/notice/save"
+      },
+      {
+        "fn": "postWechatBindCheck",
+        "method": "POST",
+        "path": "/v1/user/settings/wechat/bind/check"
+      },
+      {
+        "fn": "postWechatUnBind",
+        "method": "POST",
+        "path": "/v1/user/settings/wechat/unbind"
+      },
+      {
+        "fn": "getTradeOrderAddressModifyList",
+        "method": "POST",
+        "path": "/v1/trade/order/address/modify/list"
+      },
+      {
+        "fn": "getTradeOrderAddressModifyStats",
+        "method": "POST",
+        "path": "/v1/trade/order/address/modify/stats"
+      },
+      {
+        "fn": "deleteTradeOrderAddressModify",
+        "method": "POST",
+        "path": "/v1/trade/order/address/modify/delete"
+      },
+      {
+        "fn": "getTradeOrderAddressModifyDetail",
+        "method": "POST",
+        "path": "/v1/trade/order/address/modify/detail"
+      },
+      {
+        "fn": "tradeOrderAddressModifySync",
+        "method": "POST",
+        "path": "/v1/trade/order/address/modify/sync"
+      },
+      {
+        "fn": "saveTradeMarketingConfig",
+        "method": "POST",
+        "path": "/v1/trade/marketing/config/save"
+      },
+      {
+        "fn": "operateTradeOrderAddressModifyBatch",
+        "method": "POST",
+        "path": "/v1/trade/order/address/modify/batch/operate"
+      },
+      {
+        "fn": "getTradeMarketingConfigInfo",
+        "method": "POST",
+        "path": "/v1/trade/marketing/config/info"
+      }
+    ],
+    "shop": [
+      {
+        "fn": "getshopDetail",
+        "method": "GET",
+        "path": "/api/seller/shop/detail"
+      },
+      {
+        "fn": "getApplyDetail",
+        "method": "GET",
+        "path": "/api/seller/shop/apply/detail"
+      },
+      {
+        "fn": "getSellerShopApplyList",
+        "method": "GET",
+        "path": "/api/seller/shop/apply/list"
+      },
+      {
+        "fn": "getSellerShopSave",
+        "method": "POST",
+        "path": "/api/seller/shop/save"
+      },
+      {
+        "fn": "getSellerShopLabelList",
+        "method": "GET",
+        "path": "/api/seller/shop/label/list"
+      },
+      {
+        "fn": "getPrdtotal",
+        "method": "GET",
+        "path": "/api/seller/shop/prd/total"
+      },
+      {
+        "fn": "modifySellerShop",
+        "method": "POST",
+        "path": "/api/seller/shop/modify"
+      },
+      {
+        "fn": "modifySellerArticleList",
+        "method": "POST",
+        "path": "/api/seller/cms/article/list"
+      },
+      {
+        "fn": "modifySellerArticleDetail",
+        "method": "POST",
+        "path": "/api/seller/cms/article/detail"
+      },
+      {
+        "fn": "modifySellerCmsQaConfList",
+        "method": "GET",
+        "path": "/api/seller/cms/qa/conf/list"
+      },
+      {
+        "fn": "userPayItemList",
+        "method": "GET",
+        "path": "/api/seller/user/pay/item/list"
+      },
+      {
+        "fn": "getUpgradePlatinumInfo",
+        "method": "POSTJSON",
+        "path": "/api/seller/pay/upgrade/info"
+      },
+      {
+        "fn": "createUpgradeSubscription",
+        "method": "POSTJSON",
+        "path": "/api/seller/pay/upgrade/create"
+      },
+      {
+        "fn": "userViolationList",
+        "method": "POST",
+        "path": "/v1/user/violation/list"
+      },
+      {
+        "fn": "userViolationInfo",
+        "method": "POST",
+        "path": "/v1/user/violation/info"
+      },
+      {
+        "fn": "userViolationSync",
+        "method": "POST",
+        "path": "/v1/user/violation/sync"
+      }
+    ],
+    "storage": [
+      {
+        "fn": "getCategoryOpt",
+        "method": "POST",
+        "path": "/v1/kami/category/list"
+      },
+      {
+        "fn": "getKAMList",
+        "method": "POST",
+        "path": "/v1/kami/kind/list"
+      },
+      {
+        "fn": "getKAMInfo",
+        "method": "POST",
+        "path": "/v1/kami/kind/info"
+      },
+      {
+        "fn": "postKamiDelete",
+        "method": "POST",
+        "path": "/v1/kami/kind/delete"
+      },
+      {
+        "fn": "postKamiCreate",
+        "method": "POST",
+        "path": "/v1/kami/storage/create"
+      },
+      {
+        "fn": "postKamiSoldList",
+        "method": "POST",
+        "path": "/v1/kami/storage/sold/list"
+      },
+      {
+        "fn": "postKamiStockList",
+        "method": "POST",
+        "path": "/v1/kami/storage/stock/list"
+      },
+      {
+        "fn": "postKamiCheckMd5",
+        "method": "POST",
+        "path": "/v1/kami/storage/check"
+      },
+      {
+        "fn": "postKamiStorageTake",
+        "method": "POST",
+        "path": "/v1/kami/storage/take"
+      },
+      {
+        "fn": "postKamiStorageStatus",
+        "method": "POST",
+        "path": "/v1/kami/storage/take/status"
+      },
+      {
+        "fn": "postKamiStorageChangePriority",
+        "method": "POST",
+        "path": "/v1/kami/storage/update/priority"
+      },
+      {
+        "fn": "postKamiTransfer",
+        "method": "POST",
+        "path": "/v1/kami/storage/copy"
+      },
+      {
+        "fn": "postKamiPurchaseList",
+        "method": "POST",
+        "path": "/v1/kami/purchase/list"
+      },
+      {
+        "fn": "postKamiPurchaseDetail",
+        "method": "POST",
+        "path": "/v1/kami/purchase/detail"
+      },
+      {
+        "fn": "postKamiTemplateList",
+        "method": "POST",
+        "path": "/v1/kami/template/list"
+      },
+      {
+        "fn": "postKamiTemplateInfo",
+        "method": "POST",
+        "path": "/v1/kami/template/info"
+      },
+      {
+        "fn": "postKamiTemplateExample",
+        "method": "POST",
+        "path": "/v1/kami/template/example"
+      },
+      {
+        "fn": "postKamiTemplateCopy",
+        "method": "POST",
+        "path": "/v1/kami/template/copy"
+      },
+      {
+        "fn": "postKamiTemplateDelete",
+        "method": "POST",
+        "path": "/v1/kami/template/delete"
+      },
+      {
+        "fn": "postKamiTemplateSave",
+        "method": "POST",
+        "path": "/v1/kami/template/save"
+      },
+      {
+        "fn": "postKamiTemplateChangeStatus",
+        "method": "POST",
+        "path": "/v1/kami/template/update/status"
+      },
+      {
+        "fn": "getBuyerRishList",
+        "method": "POST",
+        "path": "/v1/trade/buyer/risk/list"
+      },
+      {
+        "fn": "postBuyerRishCreate",
+        "method": "POST",
+        "path": "/v1/trade/buyer/risk/create"
+      },
+      {
+        "fn": "postBuyerRishDelete",
+        "method": "POST",
+        "path": "/v1/trade/buyer/risk/delete"
+      },
+      {
+        "fn": "postBuyerRishUpdate",
+        "method": "POST",
+        "path": "/v1/trade/buyer/risk/update"
+      },
+      {
+        "fn": "getKamiOrderDetail",
+        "method": "POST",
+        "path": "/v1/kami/order/detail"
+      },
+      {
+        "fn": "saveKAMCategoryDetail",
+        "method": "POST",
+        "path": "/v1/kami/category/save"
+      },
+      {
+        "fn": "deleteKAMCategory",
+        "method": "POST",
+        "path": "/v1/kami/category/delete"
+      },
+      {
+        "fn": "getKamiStockCost",
+        "method": "POST",
+        "path": "/v1/kami/kind/stockCost"
+      },
+      {
+        "fn": "saveKAM",
+        "method": "POST",
+        "path": "/v1/kami/kind/save"
+      },
+      {
+        "fn": "getLinkList",
+        "method": "POST",
+        "path": "/v1/kami/order/link/list"
+      },
+      {
+        "fn": "getLinkUpdateStatus",
+        "method": "POST",
+        "path": "/v1/kami/order/link/update/status"
+      },
+      {
+        "fn": "getRecycledBinList",
+        "method": "GET",
+        "path": "/api/kam/recycled/pager"
+      },
+      {
+        "fn": "getManageRecycleList",
+        "method": "GET",
+        "path": "/api/kam/storage/pager"
+      },
+      {
+        "fn": "getManageRecycleCount",
+        "method": "GET",
+        "path": "/api/kam/storage/count"
+      },
+      {
+        "fn": "deleteKamStorage",
+        "method": "POST",
+        "path": "/v1/kami/storage/delete"
+      },
+      {
+        "fn": "postStockExport",
+        "method": "EXPORTPOST",
+        "path": "/v1/kami/storage/stock/export"
+      },
+      {
+        "fn": "postSoldExport",
+        "method": "EXPORTPOST",
+        "path": "/v1/kami/storage/sold/export"
+      },
+      {
+        "fn": "addKamStorage",
+        "method": "POST",
+        "path": "/api/kam/storage/add"
+      },
+      {
+        "fn": "postKamiImport",
+        "method": "POST",
+        "path": "/v1/kami/storage/import"
+      },
+      {
+        "fn": "setStorageSolded",
+        "method": "POST",
+        "path": "/api/kam/storage/sold"
+      },
+      {
+        "fn": "setStorageUnsold",
+        "method": "POST",
+        "path": "/api/kam/storage/unsold"
+      },
+      {
+        "fn": "setStorageExtract",
+        "method": "POST",
+        "path": "/api/kam/storage/extract"
+      },
+      {
+        "fn": "setStoragePriority",
+        "method": "POST",
+        "path": "/api/kam/storage/priority"
+      },
+      {
+        "fn": "setStorageSoldStatus",
+        "method": "POST",
+        "path": "/api/kam/storage/stockOut"
+      },
+      {
+        "fn": "getRecycledBinCount",
+        "method": "GET",
+        "path": "/api/kam/recycled/count"
+      },
+      {
+        "fn": "changeRecycleBinStatus",
+        "method": "POST",
+        "path": "/v1/kami/kind/restore"
+      },
+      {
+        "fn": "changeRecycleCardSort",
+        "method": "POST",
+        "path": "/v1/kami/kind/update/sort"
+      },
+      {
+        "fn": "getCardKindOpt",
+        "method": "GET",
+        "path": "/api/kam/kind/list"
+      },
+      {
+        "fn": "deleteConsign",
+        "method": "POST",
+        "path": "/api/kam/consign/delete"
+      },
+      {
+        "fn": "getStatementDetail",
+        "method": "POST",
+        "path": "/v1/kami/statement/info"
+      },
+      {
+        "fn": "saveStatementDetail",
+        "method": "POST",
+        "path": "/v1/kami/statement/save"
+      },
+      {
+        "fn": "getIntDistList",
+        "method": "GET",
+        "path": "/api/storage/product/pager"
+      },
+      {
+        "fn": "getIntDistListCount",
+        "method": "GET",
+        "path": "/api/storage/product/count"
+      },
+      {
+        "fn": "getIntDistInfo",
+        "method": "GET",
+        "path": "/api/storage/product/info"
+      },
+      {
+        "fn": "getKamGroupList",
+        "method": "POST",
+        "path": "/v1/kami/group/list"
+      },
+      {
+        "fn": "getKamGroupInfo",
+        "method": "POST",
+        "path": "/v1/kami/group/info"
+      },
+      {
+        "fn": "changeKamStatus",
+        "method": "POST",
+        "path": "/v1/kami/group/update/status"
+      },
+      {
+        "fn": "deleteKamGroup",
+        "method": "POST",
+        "path": "/v1/kami/group/delete"
+      },
+      {
+        "fn": "saveKamGroup",
+        "method": "POST",
+        "path": "/v1/kami/group/save"
+      },
+      {
+        "fn": "getConsignList",
+        "method": "POST",
+        "path": "/v1/kami/consign/list"
+      },
+      {
+        "fn": "exportKamiConsign",
+        "method": "POST",
+        "path": "/v1/kami/consign/export"
+      },
+      {
+        "fn": "kamiConsignUpdateStatus",
+        "method": "POST",
+        "path": "/v1/kami/consign/update/status"
+      },
+      {
+        "fn": "kamiConsignDelete",
+        "method": "POST",
+        "path": "/v1/kami/consign/delete"
+      },
+      {
+        "fn": "kamiPostscriptSave",
+        "method": "POST",
+        "path": "/v1/kami/consign/postscript/save"
+      },
+      {
+        "fn": "kamiPostscriptCopy",
+        "method": "POST",
+        "path": "/v1/kami/consign/copy"
+      },
+      {
+        "fn": "kamiConsignInfo",
+        "method": "POST",
+        "path": "/v1/kami/consign/info"
+      },
+      {
+        "fn": "kamiConsignSave",
+        "method": "POST",
+        "path": "/v1/kami/consign/save"
+      },
+      {
+        "fn": "productsAdjustRecord",
+        "method": "POST",
+        "path": "/v1/products/adjust/record"
+      },
+      {
+        "fn": "postPurchaseExport",
+        "method": "EXPORTPOST",
+        "path": "/v1/kami/purchase/export"
+      },
+      {
+        "fn": "postLinkExport",
+        "method": "EXPORTPOST",
+        "path": "/v1/kami/order/link/export"
+      },
+      {
+        "fn": "postStorageSoldExport",
+        "method": "EXPORTPOST",
+        "path": "/v1/kami/storage/sold/export"
+      },
+      {
+        "fn": "postConsignBatchUpdateStatus",
+        "method": "POST",
+        "path": "/v1/kami/consign/batch/update/status"
+      },
+      {
+        "fn": "getCardList",
+        "method": "POST",
+        "path": "/v1/kami/order/list"
+      },
+      {
+        "fn": "exportLinkList",
+        "method": "EXPORTPOST",
+        "path": "/v1/kami/order/list/export"
+      },
+      {
+        "fn": "kamiConsignExchangeCheck",
+        "method": "POST",
+        "path": "/v1/kami/consign/exchange/check"
+      },
+      {
+        "fn": "sendKamiOrderMessage",
+        "method": "POST",
+        "path": "/v1/kami/order/send/message"
+      },
+      {
+        "fn": "getKamiTemplateGlobalInfo",
+        "method": "POST",
+        "path": "/v1/kami/template/global/info"
+      },
+      {
+        "fn": "modifySellerProductRechargeData",
+        "method": "POST",
+        "path": "/api/seller/product/modify/rechargeData"
+      }
+    ]
+  }
+}

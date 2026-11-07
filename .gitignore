@@ -1,0 +1,7 @@
+node_modules/
+platforms/windows/bin/
+platforms/windows/obj/
+platforms/android/apktool-src/build/
+platforms/android/apktool-src/dist/
+dist/state-Persistence.json
+.DS_Store

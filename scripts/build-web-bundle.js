@@ -1,0 +1,37 @@
+#!/usr/bin/env node
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+
+const root = path.resolve(__dirname, '..');
+const css = fs.readFileSync(path.join(root, 'src/web/styles.css'), 'utf8');
+const engineJs = fs.readFileSync(path.join(root, 'src/core/engine.js'), 'utf8');
+const appJs = fs.readFileSync(path.join(root, 'src/web/app.js'), 'utf8');
+
+const html = `<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>闲宝自动管家</title>
+  <style>
+${css}
+  </style>
+</head>
+<body>
+  <div id="app"></div>
+  <script>
+${engineJs}
+  </script>
+  <script>
+${appJs}
+  </script>
+</body>
+</html>
+`;
+
+const outDir = path.join(root, 'dist/web');
+fs.mkdirSync(outDir, { recursive: true });
+fs.writeFileSync(path.join(outDir, 'index.html'), html, 'utf8');
+console.log('Built dist/web/index.html (' + Buffer.byteLength(html) + ' bytes)');

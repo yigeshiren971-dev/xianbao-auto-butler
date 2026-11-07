@@ -1,0 +1,22 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 56;
+	objects = {
+		1A000001 /* Project object */ = {
+			isa = PBXProject;
+			buildConfigurationList = 1A000002;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = zh_CN;
+			hasScannedForEncodings = 0;
+			knownRegions = (en, zh_CN, Base);
+			mainGroup = 1A000003;
+			productRefGroup = 1A000003;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = ();
+		};
+	};
+	rootObject = 1A000001;
+}
