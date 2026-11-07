@@ -602,23 +602,14 @@
       };
     }
 
-    const fallbackT = String(Date.now());
-    const fallbackCk = md5Hex(`${cfg.id}:${fallbackT}`);
-    const fallbackUrl = cfg.id === 'taobao'
-      ? `https://login.m.taobao.com/qrcodeCheck.htm?lgToken=${fallbackCk}&tbScanOpenType=Notification`
-      : `https://passport.goofish.com/qrcodeCheck.htm?lgToken=${fallbackCk}_0000000&_from=havana`;
     return {
-      ok: true,
+      ok: false,
       platform: cfg.id,
       label: cfg.label,
-      t: fallbackT,
-      ck: fallbackCk,
-      lgToken: fallbackCk,
-      codeContent: fallbackUrl,
-      qrSvg: generateQrSvg(fallbackUrl, 216),
+      error: res.error || '无法连接官方扫码网关，请检查网络连接',
       oauthUrl: cfg.oauthUrl,
       cookies: '',
-      via: 'fallback',
+      via: res.via || 'failed',
       live: false
     };
   }
@@ -815,9 +806,9 @@
         remoteItems.push({
           platform,
           xianyuItemId: String(d.itemId || d.id),
-          title: String(d.title || '同步商品'),
-          price: Number(d.price || 19.9),
-          stock: Number(d.quantity || d.stock || 50),
+          title: String(d.title || ''),
+          price: Number(d.price || 0),
+          stock: Number(d.quantity || d.stock || 0),
           sales: Number(d.soldCount || 0)
         });
       }
@@ -831,8 +822,8 @@
         remoteOrders.push({
           platform,
           orderNo: String(d.orderId || d.bizOrderId || d.orderNo),
-          buyerNick: String(d.buyerNick || d.peerNick || '平台买家'),
-          amount: Number(d.actualFee || d.totalFee || d.amount || 19.9),
+          buyerNick: String(d.buyerNick || d.peerNick || ''),
+          amount: Number(d.actualFee || d.totalFee || d.amount || 0),
           quantity: Number(d.buyAmount || d.quantity || 1),
           itemTitle: String(d.itemTitle || ''),
           xianyuItemId: String(d.itemId || ''),
@@ -841,11 +832,59 @@
       }
     }
 
+    // Optional Open-API synchronization if merchant configured appKey & appSecret
+    if (shop && shop.appKey && shop.appSecret) {
+      const ts = Math.floor(Date.now() / 1000);
+      const bodyObj = { page_no: 1, page_size: 50 };
+      const bodyJson = JSON.stringify(bodyObj);
+      const sign = signOpenPlatform(shop.appKey, shop.appSecret, bodyJson, ts);
+      const prodApiRes = await requestRemote({
+        url: `https://api.goofish.pro/api/open/product/list?appid=${encodeURIComponent(shop.appKey)}&timestamp=${ts}&sign=${sign}`,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: bodyJson
+      });
+      if (prodApiRes.json && prodApiRes.json.data && Array.isArray(prodApiRes.json.data.list)) {
+        for (const p of prodApiRes.json.data.list) {
+          remoteItems.push({
+            platform,
+            xianyuItemId: String(p.product_id || p.item_id || ''),
+            title: String(p.title || ''),
+            price: Number(p.price ? p.price / 100 : 0),
+            stock: Number(p.stock || 0),
+            sales: Number(p.sales || 0)
+          });
+        }
+      }
+
+      const ordApiRes = await requestRemote({
+        url: `https://api.goofish.pro/api/open/order/list?appid=${encodeURIComponent(shop.appKey)}&timestamp=${ts}&sign=${sign}`,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: bodyJson
+      });
+      if (ordApiRes.json && ordApiRes.json.data && Array.isArray(ordApiRes.json.data.list)) {
+        for (const o of ordApiRes.json.data.list) {
+          remoteOrders.push({
+            platform,
+            orderNo: String(o.order_no || ''),
+            buyerNick: String(o.buyer_nick || ''),
+            amount: Number(o.pay_amount ? o.pay_amount / 100 : 0),
+            quantity: Number(o.buy_amount || 1),
+            itemTitle: String(o.product_title || ''),
+            xianyuItemId: String(o.product_id || ''),
+            status: o.order_status === 20 ? 'pending_ship' : 'shipped'
+          });
+        }
+      }
+    }
+
     return {
       ok: true,
       platform,
       cookies,
       remoteProfile,
+      profileAuthenticated: profileRes.ok || Boolean(cookieProfile.hasSession && (cookieProfile.nick || cookieProfile.userId)),
       remoteItems,
       remoteOrders
     };

@@ -3,10 +3,12 @@
 
   const Engine = window.XianBaoEngine;
   const Platform = window.XianBaoPlatform;
-  const STORAGE_KEY = 'xianbao_state_v1_1';
+  const STORAGE_KEY = 'xianbao_prod_v1_2';
 
   function loadState() {
     try {
+      localStorage.removeItem('xianbao_state_v1');
+      localStorage.removeItem('xianbao_state_v1_1');
       const raw = localStorage.getItem(STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
@@ -33,8 +35,8 @@
     platform: 'xianyu',
     mode: 'qr',
     shopId: '',
-    nick: '闲鱼优选数码店',
-    memberId: 'xy_pro_778',
+    nick: '',
+    memberId: '',
     cookies: '',
     appKey: '',
     appSecret: '',
@@ -63,8 +65,11 @@
       qrModalState.appKey = existingShop.appKey || '';
       qrModalState.appSecret = existingShop.appSecret || '';
     } else if (!qrModalState.shopId) {
-      qrModalState.nick = plat === 'taobao' ? '极客数码淘宝专营店' : '闲鱼优选数码店';
-      qrModalState.memberId = plat === 'taobao' ? `tb_shop_${100 + (state.meta.seq % 899)}` : `xy_shop_${100 + (state.meta.seq % 899)}`;
+      qrModalState.nick = '';
+      qrModalState.memberId = '';
+      qrModalState.cookies = '';
+      qrModalState.appKey = '';
+      qrModalState.appSecret = '';
     }
     qrModalState.statusText = `正在生成${plat === 'taobao' ? '手机淘宝' : '闲鱼 APP'}登录二维码...`;
     qrModalState.qrCodeStatus = 'NEW';
@@ -73,7 +78,9 @@
     if (!Platform) return;
     const session = await Platform.generatePlatformQr(plat);
     qrModalState.session = session;
-    qrModalState.statusText = `请使用${plat === 'taobao' ? '手机淘宝' : '闲鱼 APP'}扫码授权 (${session.live ? '官方网关在线' : '本地网关'})`;
+    qrModalState.statusText = session.live
+      ? `请使用${plat === 'taobao' ? '手机淘宝' : '闲鱼 APP'}扫码授权`
+      : (session.error || '认证网关连接失败，请检查网络或切换 Cookie/API 接入');
     render();
 
     qrPollTimer = setInterval(async () => {
@@ -106,7 +113,6 @@
 
   async function completeQrAuthorizationAndSync() {
     if (qrModalState.syncing) return;
-    qrModalState.syncing = true;
     const nickEl = document.getElementById('qr-shop-nick');
     const memberEl = document.getElementById('qr-shop-member');
     const cookieEl = document.getElementById('qr-shop-cookies');
@@ -118,6 +124,32 @@
     if (cookieEl && cookieEl.value.trim()) qrModalState.cookies = cookieEl.value.trim();
     if (appKeyEl && appKeyEl.value.trim()) qrModalState.appKey = appKeyEl.value.trim();
     if (appSecretEl && appSecretEl.value.trim()) qrModalState.appSecret = appSecretEl.value.trim();
+
+    if (qrModalState.mode === 'qr' && qrModalState.qrCodeStatus !== 'CONFIRMED') {
+      if (Platform && qrModalState.session && qrModalState.session.lgToken) {
+        const pollRes = await Platform.pollPlatformQr(qrModalState.session);
+        if (pollRes && pollRes.qrCodeStatus === 'CONFIRMED') {
+          qrModalState.qrCodeStatus = 'CONFIRMED';
+          if (pollRes.profile && pollRes.profile.nick) qrModalState.nick = pollRes.profile.nick;
+          if (pollRes.profile && pollRes.profile.userId) qrModalState.memberId = pollRes.profile.userId;
+          qrModalState.cookies = pollRes.cookies || qrModalState.cookies;
+        } else {
+          qrModalState.statusText = '尚未检测到手机端扫码确认，请先完成扫码或切换至 Cookie / API 密钥接入';
+          render();
+          return { ok: false, error: qrModalState.statusText };
+        }
+      } else {
+        qrModalState.statusText = '请先生成二维码并在手机端完成扫码确认，或切换至 Cookie / API 密钥接入';
+        render();
+        return { ok: false, error: qrModalState.statusText };
+      }
+    }
+
+    if (qrModalState.mode === 'cookie' && !qrModalState.cookies && !qrModalState.appKey && !qrModalState.nick) {
+      return { ok: false, error: '请填写店铺 Cookie 或卖家接口 AppKey / 店铺信息' };
+    }
+
+    qrModalState.syncing = true;
 
     if (qrModalState.cookies && Platform) {
       const prof = Platform.extractProfileFromCookies(qrModalState.cookies, qrModalState.platform);
@@ -135,6 +167,8 @@
           platform: qrModalState.platform,
           nick: qrModalState.nick,
           memberId: qrModalState.memberId,
+          appKey: qrModalState.appKey,
+          appSecret: qrModalState.appSecret,
           cookies: qrModalState.cookies || (qrModalState.session && qrModalState.session.cookies) || ''
         });
       } catch (_) {}
@@ -156,12 +190,11 @@
       mtopToken: (remote.remoteProfile && remote.remoteProfile.mtopToken) || '',
       remoteProfile: remote.remoteProfile,
       remoteItems: remote.remoteItems,
-      remoteOrders: remote.remoteOrders,
-      pullLatestOrder: true
+      remoteOrders: remote.remoteOrders
     });
   }
 
-  async function syncShopWithRemote(shopId, pullLatestOrder = true) {
+  async function syncShopWithRemote(shopId) {
     if (!shopId || shopId === 'ALL') {
       for (const s of state.sales.shops) {
         if (Platform) {
@@ -172,14 +205,13 @@
               cookies: rem.cookies,
               remoteProfile: rem.remoteProfile,
               remoteItems: rem.remoteItems,
-              remoteOrders: rem.remoteOrders,
-              pullLatestOrder
+              remoteOrders: rem.remoteOrders
             });
           } catch (_) {
-            Engine.dispatch(state, 'shop.sync', { id: s.id, pullLatestOrder });
+            Engine.dispatch(state, 'shop.sync', { id: s.id });
           }
         } else {
-          Engine.dispatch(state, 'shop.sync', { id: s.id, pullLatestOrder });
+          Engine.dispatch(state, 'shop.sync', { id: s.id });
         }
       }
       saveState();
@@ -200,8 +232,7 @@
       cookies: rem.cookies,
       remoteProfile: rem.remoteProfile,
       remoteItems: rem.remoteItems,
-      remoteOrders: rem.remoteOrders,
-      pullLatestOrder
+      remoteOrders: rem.remoteOrders
     });
   }
 
@@ -294,7 +325,7 @@
 
     if (v === 'overview') {
       btns.push(`<button class="btn" id="btn-open-qr-top" data-ax="open-qr-login">扫码绑定店铺</button>`);
-      btns.push(`<button class="btn btn-primary" data-modal="simulateOrder" data-ax="simulate-order">+ 模拟下单</button>`);
+      btns.push(`<button class="btn btn-primary" data-modal="newOrder" data-ax="create-order">+ 手动录单发卡</button>`);
     }
     if (v === 'shops') {
       btns.push(`<button class="btn" id="btn-sync-all-shops" data-ax="sync-all-shops">同步全部店铺</button>`);
@@ -307,7 +338,7 @@
     }
     if (v === 'orders') {
       btns.push(`<button class="btn" id="btn-sync-orders" data-ax="sync-orders">同步平台订单</button>`);
-      btns.push(`<button class="btn btn-primary" data-modal="simulateOrder" data-ax="simulate-order">+ 模拟下单</button>`);
+      btns.push(`<button class="btn btn-primary" data-modal="newOrder" data-ax="create-order">+ 手动录单发卡</button>`);
     }
     if (v === 'kinds') {
       btns.push(`<button class="btn btn-primary" data-modal="newKind">+ 新建卡种</button>`);
@@ -344,7 +375,7 @@
 
     if (v === 'overview') {
       const m = Engine.getOverviewMetrics(state);
-      const shopRows = state.sales.shops.map(s => `
+      const shopRows = state.sales.shops.length ? state.sales.shops.map(s => `
         <tr>
           <td><span class="plat-tag ${s.platform === 'taobao' ? 'plat-taobao' : 'plat-xianyu'}">${s.platform === 'taobao' ? '淘宝' : '闲鱼'}</span></td>
           <td>${esc(s.nick)}</td>
@@ -353,16 +384,16 @@
           <td class="mono">${s.todayOrders}</td>
           <td class="mono">¥${Number(s.todayRevenue).toFixed(2)}</td>
         </tr>
-      `).join('');
+      `).join('') : `<tr><td colspan="6" class="empty-cell">暂无已绑定店铺，请点击右上角「扫码绑定店铺」接入闲鱼或淘宝账号</td></tr>`;
 
-      const recentRecords = state.kami.records.slice(0, 6).map(r => `
+      const recentRecords = state.kami.records.length ? state.kami.records.slice(0, 6).map(r => `
         <tr>
           <td class="mono">${esc(r.orderNo)}</td>
           <td>${esc(r.buyerNick)}</td>
           <td class="mono">${esc(r.cardSummary)}</td>
           <td class="mono">${r.latencyMs}ms</td>
         </tr>
-      `).join('');
+      `).join('') : `<tr><td colspan="4" class="empty-cell">暂无出库流水</td></tr>`;
 
       return `
         <div class="kpi-grid">
@@ -412,7 +443,7 @@
               </tr>
             </thead>
             <tbody>
-              ${list.map(s => `
+              ${list.length ? list.map(s => `
                 <tr>
                   <td class="mono">${esc(s.id)}</td>
                   <td><span class="plat-tag ${s.platform === 'taobao' ? 'plat-taobao' : 'plat-xianyu'}">${s.platform === 'taobao' ? '淘宝' : '闲鱼'}</span></td>
@@ -436,7 +467,7 @@
                     <button class="btn btn-sm btn-danger" data-action="shop.delete" data-id="${esc(s.id)}">解绑</button>
                   </td>
                 </tr>
-              `).join('')}
+              `).join('') : `<tr><td colspan="11" class="empty-cell">暂无店铺，请点击「+ 扫码登录绑定」或「+ 创建店铺」接入真实店铺</td></tr>`}
             </tbody>
           </table>
         </div>
@@ -465,19 +496,19 @@
               </tr>
             </thead>
             <tbody>
-              ${list.map(p => {
+              ${list.length ? list.map(p => {
                 const shop = state.sales.shops.find(s => s.id === p.shopId);
                 const kind = state.kami.kinds.find(k => k.id === p.kindId);
                 const plat = p.platform || (shop && shop.platform) || 'xianyu';
                 return `
                   <tr>
                     <td><span class="plat-tag ${plat === 'taobao' ? 'plat-taobao' : 'plat-xianyu'}">${plat === 'taobao' ? '淘宝' : '闲鱼'}</span></td>
-                    <td class="mono">${esc(p.xianyuItemId)}</td>
+                    <td class="mono">${esc(p.xianyuItemId || '—')}</td>
                     <td>${esc(p.title)}</td>
-                    <td>${esc(shop ? shop.nick : p.shopId)}</td>
+                    <td>${esc(shop ? shop.nick : (p.shopId || '—'))}</td>
                     <td class="mono">¥${Number(p.price).toFixed(2)}</td>
                     <td class="mono">${p.stock}</td>
-                    <td>${esc(kind ? kind.name : p.kindId)}</td>
+                    <td>${esc(kind ? kind.name : (p.kindId || '未绑定'))}</td>
                     <td><button class="switch ${p.autoPolish ? 'on' : ''}" data-action="product.togglePolish" data-id="${esc(p.id)}"></button></td>
                     <td><button class="switch ${p.autoRestock ? 'on' : ''}" data-action="product.toggleRestock" data-id="${esc(p.id)}"></button></td>
                     <td><button class="switch ${p.online ? 'on' : ''}" data-action="product.toggleOnline" data-id="${esc(p.id)}"></button></td>
@@ -485,7 +516,7 @@
                     <td><button class="btn btn-sm btn-danger" data-action="product.delete" data-id="${esc(p.id)}">删除</button></td>
                   </tr>
                 `;
-              }).join('')}
+              }).join('') : `<tr><td colspan="12" class="empty-cell">暂无商品，绑定店铺后可点击「同步平台商品」或「+ 新建商品」</td></tr>`}
             </tbody>
           </table>
         </div>
@@ -519,7 +550,7 @@
               </tr>
             </thead>
             <tbody>
-              ${list.map(o => {
+              ${list.length ? list.map(o => {
                 const prod = state.sales.products.find(p => p.id === o.productId);
                 const shop = state.sales.shops.find(s => s.id === o.shopId);
                 const plat = o.platform || (shop && shop.platform) || (prod && prod.platform) || 'xianyu';
@@ -542,7 +573,7 @@
                     </td>
                   </tr>
                 `;
-              }).join('')}
+              }).join('') : `<tr><td colspan="10" class="empty-cell">暂无订单数据，可通过「同步平台订单」拉取或「+ 手动录单发卡」</td></tr>`}
             </tbody>
           </table>
         </div>
@@ -568,7 +599,7 @@
               </tr>
             </thead>
             <tbody>
-              ${list.map(r => `
+              ${list.length ? list.map(r => `
                 <tr>
                   <td class="mono">${esc(r.refundNo)}</td>
                   <td class="mono">${esc(r.orderNo)}</td>
@@ -590,7 +621,7 @@
                       : `<span class="mono">已闭环</span>`}
                   </td>
                 </tr>
-              `).join('')}
+              `).join('') : `<tr><td colspan="9" class="empty-cell">暂无售后申请</td></tr>`}
             </tbody>
           </table>
         </div>
@@ -616,7 +647,7 @@
               </tr>
             </thead>
             <tbody>
-              ${list.map(k => {
+              ${list.length ? list.map(k => {
                 const st = Engine.computeKindStats(state, k.id);
                 return `
                   <tr>
@@ -632,7 +663,7 @@
                     </td>
                   </tr>
                 `;
-              }).join('')}
+              `).join('') : `<tr><td colspan="8" class="empty-cell">暂无卡种，请点击右上角「+ 新建卡种」</td></tr>`}
             </tbody>
           </table>
         </div>
@@ -658,7 +689,7 @@
               </tr>
             </thead>
             <tbody>
-              ${list.map(s => {
+              ${list.length ? list.map(s => {
                 const kind = state.kami.kinds.find(k => k.id === s.kindId);
                 return `
                   <tr>
@@ -678,7 +709,7 @@
                     <td><button class="btn btn-sm btn-danger" data-action="kami.stock.recycle" data-id="${esc(s.id)}">回收站</button></td>
                   </tr>
                 `;
-              }).join('')}
+              }).join('') : `<tr><td colspan="9" class="empty-cell">暂无卡密库存，请先创建卡种后点击「+ 批量导卡」</td></tr>`}
             </tbody>
           </table>
         </div>
@@ -705,7 +736,7 @@
               </tr>
             </thead>
             <tbody>
-              ${list.map(r => {
+              ${list.length ? list.map(r => {
                 const prod = state.sales.products.find(p => p.id === r.productId);
                 const target = r.targetType === 'group'
                   ? state.kami.groups.find(g => g.id === r.targetId)
@@ -725,7 +756,7 @@
                     <td><button class="btn btn-sm btn-danger" data-action="kami.consign.delete" data-id="${esc(r.id)}">删除</button></td>
                   </tr>
                 `;
-              }).join('')}
+              }).join('') : `<tr><td colspan="10" class="empty-cell">暂无自动发货规则，请点击「+ 新建发货规则」</td></tr>`}
             </tbody>
           </table>
         </div>
@@ -748,7 +779,7 @@
               </tr>
             </thead>
             <tbody>
-              ${list.map(g => {
+              ${list.length ? list.map(g => {
                 const summary = g.items.map(it => {
                   const k = state.kami.kinds.find(x => x.id === it.kindId);
                   return `${k ? k.name : it.kindId} ×${it.count}`;
@@ -763,7 +794,7 @@
                     <td><button class="btn btn-sm btn-danger" data-action="kami.group.delete" data-id="${esc(g.id)}">删除</button></td>
                   </tr>
                 `;
-              }).join('')}
+              }).join('') : `<tr><td colspan="6" class="empty-cell">暂无组合卡种</td></tr>`}
             </tbody>
           </table>
         </div>
@@ -785,13 +816,13 @@
               </tr>
             </thead>
             <tbody>
-              ${list.map(t => {
+              ${list.length ? list.map(t => {
                 const preview = Engine.renderTemplate(t.content, {
-                  order_no: 'XY202611080001',
-                  item_title: 'Plus 会员月卡',
-                  card_no: 'PLUS-8801',
-                  card_pwd: 'K9M2-99A0',
-                  buyer_nick: '测试买家'
+                  order_no: '{订单号}',
+                  item_title: '{商品标题}',
+                  card_no: '{卡号}',
+                  card_pwd: '{卡密}',
+                  buyer_nick: '{买家昵称}'
                 });
                 return `
                   <tr>
@@ -802,7 +833,7 @@
                     <td><button class="btn btn-sm btn-danger" data-action="kami.template.delete" data-id="${esc(t.id)}">删除</button></td>
                   </tr>
                 `;
-              }).join('')}
+              }).join('') : `<tr><td colspan="5" class="empty-cell">暂无消息模板</td></tr>`}
             </tbody>
           </table>
         </div>
@@ -828,7 +859,7 @@
               </tr>
             </thead>
             <tbody>
-              ${list.map(r => `
+              ${list.length ? list.map(r => `
                 <tr>
                   <td class="mono">${esc(r.id)}</td>
                   <td class="mono">${esc(r.orderNo)}</td>
@@ -840,7 +871,7 @@
                   <td class="mono">${r.latencyMs}ms</td>
                   <td class="mono">${esc(r.createdAt)}</td>
                 </tr>
-              `).join('')}
+              `).join('') : `<tr><td colspan="9" class="empty-cell">暂无发卡记录</td></tr>`}
             </tbody>
           </table>
         </div>
@@ -864,7 +895,7 @@
               </tr>
             </thead>
             <tbody>
-              ${list.map(r => {
+              ${list.length ? list.map(r => {
                 const kind = state.kami.kinds.find(k => k.id === r.kindId);
                 return `
                   <tr>
@@ -880,7 +911,7 @@
                     </td>
                   </tr>
                 `;
-              }).join('')}
+              }).join('') : `<tr><td colspan="7" class="empty-cell">回收站为空</td></tr>`}
             </tbody>
           </table>
         </div>
@@ -915,7 +946,7 @@
               </tr>
             </thead>
             <tbody>
-              ${list.map(r => `
+              ${list.length ? list.map(r => `
                 <tr>
                   <td class="mono">${esc(r.id)}</td>
                   <td class="mono">${esc(r.keyword)}</td>
@@ -926,7 +957,7 @@
                   <td><button class="switch ${r.enabled ? 'on' : ''}" data-action="common.autoreply.toggle" data-id="${esc(r.id)}"></button></td>
                   <td><button class="btn btn-sm btn-danger" data-action="common.autoreply.delete" data-id="${esc(r.id)}">删除</button></td>
                 </tr>
-              `).join('')}
+              `).join('') : `<tr><td colspan="8" class="empty-cell">暂无自动回复规则</td></tr>`}
             </tbody>
           </table>
         </div>
@@ -950,7 +981,7 @@
               </tr>
             </thead>
             <tbody>
-              ${list.map(b => {
+              ${list.length ? list.map(b => {
                 const prod = state.sales.products.find(p => p.id === b.productId);
                 return `
                   <tr>
@@ -963,7 +994,7 @@
                     <td><button class="btn btn-sm btn-danger" data-action="common.buylimit.delete" data-id="${esc(b.id)}">删除</button></td>
                   </tr>
                 `;
-              }).join('')}
+              }).join('') : `<tr><td colspan="7" class="empty-cell">暂无商品限购规则</td></tr>`}
             </tbody>
           </table>
         </div>
@@ -986,7 +1017,7 @@
               </tr>
             </thead>
             <tbody>
-              ${list.map(b => `
+              ${list.length ? list.map(b => `
                 <tr>
                   <td class="mono">${esc(b.id)}</td>
                   <td class="mono">${esc(b.buyerNick)}</td>
@@ -995,7 +1026,7 @@
                   <td class="mono">${esc(b.createdAt)}</td>
                   <td><button class="btn btn-sm btn-danger" data-action="common.blacklist.delete" data-id="${esc(b.id)}">移除</button></td>
                 </tr>
-              `).join('')}
+              `).join('') : `<tr><td colspan="6" class="empty-cell">暂无黑名单记录</td></tr>`}
             </tbody>
           </table>
         </div>
@@ -1056,7 +1087,7 @@
           </div>
           <div class="setting-row">
             <span class="setting-name">AX 核心状态机自检</span>
-            <span class="status-cell mono"><span class="dot ${selfTest.passed ? 'dot-ok' : 'dot-err'}"></span>${selfTest.passed ? '7/7 通过' : '异常'}</span>
+            <span class="status-cell mono"><span class="dot ${selfTest.passed ? 'dot-ok' : 'dot-err'}"></span>${selfTest.passed ? `${Object.keys(selfTest.checks).length}/${Object.keys(selfTest.checks).length} 通过` : '异常'}</span>
           </div>
         </div>
       `;
@@ -1072,8 +1103,8 @@
       const commands = [
         { label: '扫码登录绑定：闲鱼店铺 (passport.goofish.com)', act: () => { activeModal = 'qrLogin'; qrModalState.shopId = ''; initQrSession('xianyu'); } },
         { label: '扫码登录绑定：淘宝店铺 (login.taobao.com)', act: () => { activeModal = 'qrLogin'; qrModalState.shopId = ''; initQrSession('taobao'); } },
-        { label: '同步全部闲鱼与淘宝店铺商品/订单', act: () => { activeModal = null; syncShopWithRemote('ALL', true); } },
-        { label: '模拟闲鱼新订单 (自动发货闭环)', act: () => { activeModal = 'simulateOrder'; render(); } },
+        { label: '同步全部闲鱼与淘宝店铺商品/订单', act: () => { activeModal = null; syncShopWithRemote('ALL'); } },
+        { label: '手动录单并触发自动发货', act: () => { activeModal = 'newOrder'; render(); } },
         { label: '批量导入卡密 (MD5自动去重)', act: () => { activeModal = 'importStock'; render(); } },
         { label: '跳转：销售管理 -> 订单', act: () => { execDispatch('nav.set', { section: 'sales', view: 'orders' }); activeModal = null; render(); } },
         { label: '跳转：卡密仓库 -> 库存', act: () => { execDispatch('nav.set', { section: 'kami', view: 'stock' }); activeModal = null; render(); } },
@@ -1094,11 +1125,11 @@
       `;
     }
 
-    if (activeModal === 'simulateOrder') {
+    if (activeModal === 'newOrder') {
       return `
         <div class="modal-backdrop" id="modal-backdrop">
           <div class="modal-card">
-            <div class="modal-header"><span>模拟闲鱼买家下单</span><button class="btn btn-sm" id="modal-close">关闭</button></div>
+            <div class="modal-header"><span>手动录单并发货</span><button class="btn btn-sm" id="modal-close">关闭</button></div>
             <div class="modal-body">
               <div class="field-row">
                 <span class="field-label">选购商品</span>
@@ -1107,8 +1138,12 @@
                 </select>
               </div>
               <div class="field-row">
+                <span class="field-label">平台订单号</span>
+                <input id="m-orderNo" class="input-inline" placeholder="选填：如留空则生成流水单号" value="" />
+              </div>
+              <div class="field-row">
                 <span class="field-label">买家昵称</span>
-                <input id="m-buyerNick" class="input-inline" value="闲鱼买家_${100 + (state.meta.seq % 899)}" />
+                <input id="m-buyerNick" class="input-inline" placeholder="输入买家闲鱼/淘宝昵称" value="" />
               </div>
               <div class="field-row">
                 <span class="field-label">购买数量</span>
@@ -1116,7 +1151,7 @@
               </div>
             </div>
             <div class="modal-footer">
-              <button class="btn btn-primary" id="modal-submit-order">立即拍下并触发自动发货</button>
+              <button class="btn btn-primary" id="modal-submit-order">创建订单并执行发卡</button>
             </div>
           </div>
         </div>
@@ -1135,9 +1170,7 @@
                   ${state.kami.kinds.map(k => `<option value="${esc(k.id)}">${esc(k.name)}</option>`).join('')}
                 </select>
               </div>
-              <textarea id="m-rawText" class="textarea-block" placeholder="每行一张：卡号 卡密">PLUS-2026-9001 PASS-9001
-PLUS-2026-9002 PASS-9002
-PLUS-2026-9003 PASS-9003</textarea>
+              <textarea id="m-rawText" class="textarea-block" placeholder="每行一张：卡号 卡密（或单行激活码/网盘链接）"></textarea>
             </div>
             <div class="modal-footer">
               <button class="btn btn-primary" id="modal-submit-import">校验去重并入库</button>
@@ -1160,9 +1193,9 @@ PLUS-2026-9003 PASS-9003</textarea>
                   <option value="taobao">淘宝 (Taobao)</option>
                 </select>
               </div>
-              <div class="field-row"><span class="field-label">店铺名称</span><input id="m-nick" class="input-inline" value="闲鱼优选数码店" /></div>
-              <div class="field-row"><span class="field-label">卖家账号</span><input id="m-memberId" class="input-inline" value="xy_pro_778" /></div>
-              <div class="field-row"><span class="field-label">卖家UID</span><input id="m-sellerId" class="input-inline" value="22159088778" /></div>
+              <div class="field-row"><span class="field-label">店铺名称</span><input id="m-nick" class="input-inline" placeholder="输入真实店铺名称（或从Cookie提取）" value="" /></div>
+              <div class="field-row"><span class="field-label">卖家账号</span><input id="m-memberId" class="input-inline" placeholder="输入卖家会员名 / 账号" value="" /></div>
+              <div class="field-row"><span class="field-label">卖家UID</span><input id="m-sellerId" class="input-inline" placeholder="选填：卖家数字ID (unb)" value="" /></div>
               <div class="field-row"><span class="field-label">Cookie凭证</span><input id="m-cookies" class="input-inline" placeholder="选填：cookie2=...; _m_h5_tk=..." /></div>
             </div>
             <div class="modal-footer">
@@ -1262,8 +1295,9 @@ PLUS-2026-9003 PASS-9003</textarea>
           <div class="modal-card">
             <div class="modal-header"><span>新建商品</span><button class="btn btn-sm" id="modal-close">关闭</button></div>
             <div class="modal-body">
-              <div class="field-row"><span class="field-label">商品标题</span><input id="m-title" class="input-inline" value="年度大会员直充秒发" /></div>
-              <div class="field-row"><span class="field-label">售价</span><input id="m-price" type="number" class="input-inline" value="39.9" /></div>
+              <div class="field-row"><span class="field-label">商品标题</span><input id="m-title" class="input-inline" placeholder="输入商品标题" value="" /></div>
+              <div class="field-row"><span class="field-label">平台宝贝ID</span><input id="m-xianyuItemId" class="input-inline" placeholder="选填：闲鱼或淘宝 itemId" value="" /></div>
+              <div class="field-row"><span class="field-label">售价</span><input id="m-price" type="number" class="input-inline" placeholder="0.00" value="" /></div>
               <div class="field-row">
                 <span class="field-label">所属店铺</span>
                 <select id="m-shopId" class="select-inline">${state.sales.shops.map(s => `<option value="${esc(s.id)}">${esc(s.nick)}</option>`).join('')}</select>
@@ -1285,7 +1319,7 @@ PLUS-2026-9003 PASS-9003</textarea>
           <div class="modal-card">
             <div class="modal-header"><span>新建卡种</span><button class="btn btn-sm" id="modal-close">关闭</button></div>
             <div class="modal-body">
-              <div class="field-row"><span class="field-label">卡种名称</span><input id="m-name" class="input-inline" value="季卡兑换码" /></div>
+              <div class="field-row"><span class="field-label">卡种名称</span><input id="m-name" class="input-inline" placeholder="输入卡种名称" value="" /></div>
               <div class="field-row">
                 <span class="field-label">类型</span>
                 <select id="m-type" class="select-inline">
@@ -1294,8 +1328,8 @@ PLUS-2026-9003 PASS-9003</textarea>
                   <option value="api">API直充</option>
                 </select>
               </div>
-              <div class="field-row"><span class="field-label">分类</span><input id="m-category" class="input-inline" value="会员订阅" /></div>
-              <div class="field-row"><span class="field-label">成本</span><input id="m-cost" type="number" class="input-inline" value="15.0" /></div>
+              <div class="field-row"><span class="field-label">分类</span><input id="m-category" class="input-inline" placeholder="选填：如 激活码 / 会员" value="" /></div>
+              <div class="field-row"><span class="field-label">成本</span><input id="m-cost" type="number" class="input-inline" placeholder="0.00" value="" /></div>
             </div>
             <div class="modal-footer"><button class="btn btn-primary" id="modal-submit-kind">保存</button></div>
           </div>
@@ -1309,7 +1343,7 @@ PLUS-2026-9003 PASS-9003</textarea>
           <div class="modal-card">
             <div class="modal-header"><span>新建自动发货规则</span><button class="btn btn-sm" id="modal-close">关闭</button></div>
             <div class="modal-body">
-              <div class="field-row"><span class="field-label">规则名称</span><input id="m-name" class="input-inline" value="新商品付款秒发" /></div>
+              <div class="field-row"><span class="field-label">规则名称</span><input id="m-name" class="input-inline" placeholder="输入发货规则名称" value="" /></div>
               <div class="field-row">
                 <span class="field-label">绑定商品</span>
                 <select id="m-productId" class="select-inline">${state.sales.products.map(p => `<option value="${esc(p.id)}">${esc(p.title)}</option>`).join('')}</select>
@@ -1318,7 +1352,7 @@ PLUS-2026-9003 PASS-9003</textarea>
                 <span class="field-label">绑定卡种</span>
                 <select id="m-targetId" class="select-inline">${state.kami.kinds.map(k => `<option value="${esc(k.id)}">${esc(k.name)}</option>`).join('')}</select>
               </div>
-              <div class="field-row"><span class="field-label">附言</span><input id="m-postscript" class="input-inline" value="自动发货" /></div>
+              <div class="field-row"><span class="field-label">附言</span><input id="m-postscript" class="input-inline" placeholder="选填：发货附言" value="" /></div>
             </div>
             <div class="modal-footer"><button class="btn btn-primary" id="modal-submit-consign">保存</button></div>
           </div>
@@ -1332,7 +1366,7 @@ PLUS-2026-9003 PASS-9003</textarea>
           <div class="modal-card">
             <div class="modal-header"><span>新建组合卡种</span><button class="btn btn-sm" id="modal-close">关闭</button></div>
             <div class="modal-body">
-              <div class="field-row"><span class="field-label">组合名称</span><input id="m-name" class="input-inline" value="主卡+赠品双发包" /></div>
+              <div class="field-row"><span class="field-label">组合名称</span><input id="m-name" class="input-inline" placeholder="输入组合卡种名称" value="" /></div>
             </div>
             <div class="modal-footer"><button class="btn btn-primary" id="modal-submit-group">保存</button></div>
           </div>
@@ -1346,7 +1380,7 @@ PLUS-2026-9003 PASS-9003</textarea>
           <div class="modal-card">
             <div class="modal-header"><span>新建消息模板</span><button class="btn btn-sm" id="modal-close">关闭</button></div>
             <div class="modal-body">
-              <div class="field-row"><span class="field-label">模板名称</span><input id="m-name" class="input-inline" value="极简发卡模板" /></div>
+              <div class="field-row"><span class="field-label">模板名称</span><input id="m-name" class="input-inline" placeholder="输入模板名称" value="" /></div>
               <textarea id="m-content" class="textarea-block">订单 {order_no}｜{item_title}｜卡号：{card_no}｜卡密：{card_pwd}</textarea>
             </div>
             <div class="modal-footer"><button class="btn btn-primary" id="modal-submit-template">保存</button></div>
@@ -1361,8 +1395,8 @@ PLUS-2026-9003 PASS-9003</textarea>
           <div class="modal-card">
             <div class="modal-header"><span>新建自动回复</span><button class="btn btn-sm" id="modal-close">关闭</button></div>
             <div class="modal-body">
-              <div class="field-row"><span class="field-label">触发关键词</span><input id="m-keyword" class="input-inline" value="售后|质保" /></div>
-              <div class="field-row"><span class="field-label">回复内容</span><input id="m-reply" class="input-inline" value="质保期内包换，请发送订单号。" /></div>
+              <div class="field-row"><span class="field-label">触发关键词</span><input id="m-keyword" class="input-inline" placeholder="多个关键词用 | 分隔" value="" /></div>
+              <div class="field-row"><span class="field-label">回复内容</span><input id="m-reply" class="input-inline" placeholder="输入自动回复内容" value="" /></div>
             </div>
             <div class="modal-footer"><button class="btn btn-primary" id="modal-submit-autoreply">保存</button></div>
           </div>
@@ -1395,8 +1429,8 @@ PLUS-2026-9003 PASS-9003</textarea>
           <div class="modal-card">
             <div class="modal-header"><span>添加黑名单买家</span><button class="btn btn-sm" id="modal-close">关闭</button></div>
             <div class="modal-body">
-              <div class="field-row"><span class="field-label">买家昵称</span><input id="m-buyerNick" class="input-inline" value="异常账号_88" /></div>
-              <div class="field-row"><span class="field-label">风控原因</span><input id="m-reason" class="input-inline" value="欺诈退单" /></div>
+              <div class="field-row"><span class="field-label">买家昵称</span><input id="m-buyerNick" class="input-inline" placeholder="输入需拦截的买家昵称" value="" /></div>
+              <div class="field-row"><span class="field-label">风控原因</span><input id="m-reason" class="input-inline" placeholder="输入拉黑原因" value="" /></div>
             </div>
             <div class="modal-footer"><button class="btn btn-primary" id="modal-submit-blacklist">保存</button></div>
           </div>
@@ -1557,10 +1591,12 @@ PLUS-2026-9003 PASS-9003</textarea>
     if (subOrder) {
       subOrder.onclick = () => {
         const productId = document.getElementById('m-productId').value;
+        const orderNoEl = document.getElementById('m-orderNo');
+        const orderNo = orderNoEl ? orderNoEl.value.trim() : '';
         const buyerNick = document.getElementById('m-buyerNick').value;
         const quantity = Number(document.getElementById('m-quantity').value || 1);
         activeModal = null;
-        execDispatch('order.simulate', { productId, buyerNick, quantity });
+        execDispatch('order.create', { productId, orderNo, buyerNick, quantity });
       };
     }
 
@@ -1601,22 +1637,8 @@ PLUS-2026-9003 PASS-9003</textarea>
           mtopToken: (remote.remoteProfile && remote.remoteProfile.mtopToken) || '',
           remoteProfile: remote.remoteProfile,
           remoteItems: remote.remoteItems,
-          remoteOrders: remote.remoteOrders,
-          pullLatestOrder: true
+          remoteOrders: remote.remoteOrders
         });
-      };
-    }
-
-    const platSelect = document.getElementById('m-platform');
-    if (platSelect) {
-      platSelect.onchange = e => {
-        const isTb = e.target.value === 'taobao';
-        const nickEl = document.getElementById('m-nick');
-        const memEl = document.getElementById('m-memberId');
-        const uidEl = document.getElementById('m-sellerId');
-        if (nickEl) nickEl.value = isTb ? '极客数码淘宝专营店' : '闲鱼优选数码店';
-        if (memEl) memEl.value = isTb ? 'tb_pro_889' : 'xy_pro_778';
-        if (uidEl) uidEl.value = isTb ? '3891024889' : '22159088778';
       };
     }
 
@@ -1655,28 +1677,28 @@ PLUS-2026-9003 PASS-9003</textarea>
     document.querySelectorAll('[data-sync-shop]').forEach(btn => {
       btn.onclick = async () => {
         const shopId = btn.getAttribute('data-sync-shop');
-        await syncShopWithRemote(shopId, true);
+        await syncShopWithRemote(shopId);
       };
     });
 
     const btnSyncAllShops = document.getElementById('btn-sync-all-shops');
     if (btnSyncAllShops) {
       btnSyncAllShops.onclick = async () => {
-        await syncShopWithRemote('ALL', true);
+        await syncShopWithRemote('ALL');
       };
     }
 
     const btnSyncProducts = document.getElementById('btn-sync-products');
     if (btnSyncProducts) {
       btnSyncProducts.onclick = async () => {
-        await syncShopWithRemote('ALL', false);
+        await syncShopWithRemote('ALL');
       };
     }
 
     const btnSyncOrders = document.getElementById('btn-sync-orders');
     if (btnSyncOrders) {
       btnSyncOrders.onclick = async () => {
-        await syncShopWithRemote('ALL', true);
+        await syncShopWithRemote('ALL');
       };
     }
 
@@ -1724,11 +1746,13 @@ PLUS-2026-9003 PASS-9003</textarea>
     if (subProd) {
       subProd.onclick = () => {
         const title = document.getElementById('m-title').value;
-        const price = Number(document.getElementById('m-price').value || 19.9);
+        const xianyuItemIdEl = document.getElementById('m-xianyuItemId');
+        const xianyuItemId = xianyuItemIdEl ? xianyuItemIdEl.value.trim() : '';
+        const price = Number(document.getElementById('m-price').value || 0);
         const shopId = document.getElementById('m-shopId').value;
         const kindId = document.getElementById('m-kindId').value;
         activeModal = null;
-        execDispatch('product.create', { title, price, shopId, kindId });
+        execDispatch('product.create', { title, xianyuItemId, price, shopId, kindId });
       };
     }
 
@@ -1871,9 +1895,9 @@ PLUS-2026-9003 PASS-9003</textarea>
     navigate: (section, view) => execDispatch('nav.set', { section, view }),
     createShop: opts => execDispatch('shop.create', opts || {}),
     authorizeShopQr: opts => execDispatch('shop.authorizeQr', opts || {}),
-    syncShop: (shopId, pullLatestOrder = true) => syncShopWithRemote(shopId || 'ALL', pullLatestOrder),
+    syncShop: shopId => syncShopWithRemote(shopId || 'ALL'),
     generateQr: platform => Platform ? Platform.generatePlatformQr(platform || 'xianyu') : null,
-    simulateOrder: opts => execDispatch('order.simulate', opts || {}),
+    createOrder: opts => execDispatch('order.create', opts || {}),
     importCards: (kindId, rawText) => execDispatch('kami.stock.import', { kindId, rawText }),
     matchAutoReply: (message, shopId) => execDispatch('common.autoreply.match', { message, shopId }),
     runSelfTest: () => Engine.runSelfTest(),

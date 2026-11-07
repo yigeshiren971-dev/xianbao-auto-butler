@@ -649,6 +649,12 @@ table.data-table tbody tr:hover {
   gap: 10px;
 }
 
+.empty-cell {
+  text-align: center;
+  color: var(--text-muted);
+  padding: 28px 14px !important;
+}
+
 /* Responsive mobile adaptation (Android / iOS) */
 @media (max-width: 820px) {
   .app-shell {

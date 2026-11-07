@@ -129,8 +129,7 @@ const server = http.createServer((req, res) => {
         cookies: remote.cookies,
         remoteProfile: remote.remoteProfile,
         remoteItems: remote.remoteItems,
-        remoteOrders: remote.remoteOrders,
-        pullLatestOrder: Boolean(parsed.pullLatestOrder)
+        remoteOrders: remote.remoteOrders
       });
       persistState();
       return sendJson(res, 200, { ...out, remote });

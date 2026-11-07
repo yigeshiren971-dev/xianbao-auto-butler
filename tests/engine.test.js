@@ -8,41 +8,121 @@ const Engine = require('../src/core/engine');
 const Platform = require('../src/core/platform-connector');
 
 (async () => {
-  // 1. Self-test suite (7/7 checks including Xianyu & Taobao QR auth + sync)
+  // 1. Self-test suite (8/8 checks including clean zero-mock initial state + Xianyu & Taobao QR auth + sync)
   const selfTest = Engine.runSelfTest();
   assert.strictEqual(selfTest.passed, true, 'Engine.runSelfTest() must pass');
 
-  // 2. Combo group auto-delivery test (PD-104 -> GP-01: 1x KD-01 + 1x KD-04)
+  // 2. Verify initial state is 100% clean (no mock/simulated shops, products, orders, cards, rules)
   const st = Engine.createInitialState();
-  const comboOrder = Engine.dispatch(st, 'order.simulate', {
-    productId: 'PD-104',
-    buyerNick: '组合包买家_01',
+  assert.strictEqual(st.sales.shops.length, 0, 'Initial shops must be empty');
+  assert.strictEqual(st.sales.products.length, 0, 'Initial products must be empty');
+  assert.strictEqual(st.sales.orders.length, 0, 'Initial orders must be empty');
+  assert.strictEqual(st.sales.refunds.length, 0, 'Initial refunds must be empty');
+  assert.strictEqual(st.kami.kinds.length, 0, 'Initial kinds must be empty');
+  assert.strictEqual(st.kami.stock.length, 0, 'Initial stock must be empty');
+  assert.strictEqual(st.kami.consignRules.length, 0, 'Initial consignRules must be empty');
+  assert.strictEqual(st.kami.groups.length, 0, 'Initial groups must be empty');
+  assert.strictEqual(st.kami.records.length, 0, 'Initial records must be empty');
+  assert.strictEqual(st.kami.recycle.length, 0, 'Initial recycle must be empty');
+  assert.strictEqual(st.common.autoReplies.length, 0, 'Initial autoReplies must be empty');
+  assert.strictEqual(st.common.buyLimits.length, 0, 'Initial buyLimits must be empty');
+  assert.strictEqual(st.common.blacklist.length, 0, 'Initial blacklist must be empty');
+
+  // 3. Create real Xianyu & Taobao shops, kinds, stock, combo group, and test auto-delivery
+  const createdXy = Engine.dispatch(st, 'shop.create', {
+    platform: 'xianyu',
+    nick: '实测闲鱼店',
+    memberId: 'xy_real_001',
+    remoteItems: [
+      { itemId: 'XY_ITEM_1', title: '实测商品A', price: 19.9 },
+      { itemId: 'XY_ITEM_2', title: '实测组合包商品B', price: 29.9 }
+    ]
+  });
+  const createdTb = Engine.dispatch(st, 'shop.create', {
+    platform: 'taobao',
+    nick: '实测淘宝店',
+    memberId: 'tb_real_001',
+    remoteItems: [
+      { itemId: 'TB_ITEM_1', title: '淘宝实测商品C', price: 39.9 }
+    ]
+  });
+  assert.strictEqual(createdXy.ok, true);
+  assert.strictEqual(createdXy.shop.platform, 'xianyu');
+  assert.strictEqual(createdXy.sync.syncedProducts, 2);
+  assert.strictEqual(createdTb.ok, true);
+  assert.strictEqual(createdTb.shop.platform, 'taobao');
+  assert.strictEqual(createdTb.sync.syncedProducts, 1);
+
+  const k1 = Engine.dispatch(st, 'kami.kind.create', { name: '主卡种', type: 'fixed', category: '订阅', cost: 5 }).kind;
+  const k2 = Engine.dispatch(st, 'kami.kind.create', { name: '赠品卡种', type: 'cycle', category: '赠品', cost: 1 }).kind;
+  Engine.dispatch(st, 'kami.stock.import', {
+    kindId: k1.id,
+    rawText: 'MAIN-001 PWD-001\nMAIN-002 PWD-002\nMAIN-003 PWD-003'
+  });
+  Engine.dispatch(st, 'kami.stock.import', {
+    kindId: k2.id,
+    rawText: 'GIFT-001 GPWD-001'
+  });
+
+  const grp = Engine.dispatch(st, 'kami.group.create', {
+    name: '主卡+赠品组合',
+    items: [
+      { kindId: k1.id, count: 1 },
+      { kindId: k2.id, count: 1 }
+    ]
+  }).group;
+
+  const prodA = st.sales.products[0];
+  const prodB = st.sales.products[1];
+  Engine.dispatch(st, 'kami.consign.create', {
+    name: '组合发货规则',
+    productId: prodB.id,
+    targetType: 'group',
+    targetId: grp.id
+  });
+
+  const comboOrder = Engine.dispatch(st, 'order.create', {
+    productId: prodB.id,
+    buyerNick: '真实买家_01',
     quantity: 1
   });
   assert.strictEqual(comboOrder.ok, true);
   assert.strictEqual(comboOrder.autoDelivery.ok, true);
   assert.strictEqual(comboOrder.autoDelivery.allocatedCards.length, 2, 'Combo group must allocate 2 cards');
 
-  // 3. Buy-limit interception test (PD-102 max 2 per day)
-  const limitOrder = Engine.dispatch(st, 'order.simulate', {
-    productId: 'PD-102',
-    buyerNick: '限购测试买家',
+  // 4. Buy-limit interception test
+  Engine.dispatch(st, 'common.buylimit.create', {
+    productId: prodA.id,
+    periodDays: 1,
+    maxQuantity: 2
+  });
+  const limitOrder = Engine.dispatch(st, 'order.create', {
+    productId: prodA.id,
+    buyerNick: '限购买家_02',
     quantity: 3
   });
   assert.strictEqual(limitOrder.order.status, 'blocked', 'Exceeding buy limit must block order');
 
-  // 4. Recycle bin restore test
-  const restoreRes = Engine.dispatch(st, 'kami.recycle.restore', { id: 'RY-01' });
+  // 5. Recycle bin move & restore test
+  const unsoldCard = st.kami.stock.find(s => s.status === 'unsold');
+  Engine.dispatch(st, 'kami.stock.recycle', { id: unsoldCard.id });
+  assert.strictEqual(st.kami.recycle.length, 1);
+  const restoreRes = Engine.dispatch(st, 'kami.recycle.restore', { id: st.kami.recycle[0].id });
   assert.strictEqual(restoreRes.ok, true);
   assert.strictEqual(st.kami.recycle.length, 0);
 
-  // 5. Verify excluded bloated modules are completely absent from UI & Engine
+  // 6. Verify excluded bloated modules & mock strings are completely absent from UI & Engine
   const appJs = fs.readFileSync(path.join(__dirname, '../src/web/app.js'), 'utf8');
+  const engineJs = fs.readFileSync(path.join(__dirname, '../src/core/engine.js'), 'utf8');
   for (const forbidden of ['分销功能', '开放平台', '资金中心', '严选招募', '回收店铺', '第三方应用']) {
     assert.strictEqual(appJs.includes(forbidden), false, `Forbidden module "${forbidden}" must not appear in UI`);
   }
+  for (const mockStr of ['模拟', '闲鱼优选数码店', '极客数码淘宝专营店', 'xy_pro_778', 'PLUS-2026-9001']) {
+    assert.strictEqual(appJs.includes(mockStr), false, `Mock string "${mockStr}" must not appear in UI`);
+    assert.strictEqual(engineJs.includes(mockStr), false, `Mock string "${mockStr}" must not appear in Engine`);
+  }
 
-  // 6. Verify Platform Connector: MD5, QR SVG, Live Xianyu & Taobao QR + MTOP Sync
+  // 7. Verify Platform Connector: MD5, QR SVG, Live Xianyu & Taobao QR + MTOP Sync
   assert.strictEqual(Platform.md5Hex('abc'), '900150983cd24fb0d6963f7d28e17f72');
   const xyQr = await Platform.generatePlatformQr('xianyu');
   const tbQr = await Platform.generatePlatformQr('taobao');
@@ -56,25 +136,5 @@ const Platform = require('../src/core/platform-connector');
   assert.strictEqual(xyPoll.ok, true);
   assert.strictEqual(tbPoll.ok, true);
 
-  // 7. Create real Xianyu & Taobao shops and sync with remote MTOP gateway
-  const createdXy = Engine.dispatch(st, 'shop.create', {
-    platform: 'xianyu',
-    nick: '实测闲鱼自动发货店',
-    memberId: 'xy_real_001',
-    pullLatestOrder: true
-  });
-  const createdTb = Engine.dispatch(st, 'shop.create', {
-    platform: 'taobao',
-    nick: '实测淘宝自动发货店',
-    memberId: 'tb_real_001',
-    pullLatestOrder: true
-  });
-  assert.strictEqual(createdXy.ok, true);
-  assert.strictEqual(createdXy.shop.platform, 'xianyu');
-  assert.ok(createdXy.sync.syncedProducts >= 2);
-  assert.strictEqual(createdTb.ok, true);
-  assert.strictEqual(createdTb.shop.platform, 'taobao');
-  assert.ok(createdTb.sync.syncedProducts >= 2);
-
-  console.log('ALL TESTS PASSED (7/7 suites verified — Xianyu & Taobao QR + MTOP Sync ready)');
+  console.log('ALL TESTS PASSED (Production Zero-Mock v1.2.0 verified — Xianyu & Taobao QR + MTOP Sync ready)');
 })();

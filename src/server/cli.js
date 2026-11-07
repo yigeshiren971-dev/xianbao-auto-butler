@@ -14,29 +14,28 @@ switch (cmd) {
       metrics: Engine.getOverviewMetrics(state)
     }, null, 2));
     break;
-  case 'simulate-order':
-    console.log(JSON.stringify(Engine.dispatch(state, 'order.simulate', {
-      productId: arg1 || 'PD-101',
-      buyerNick: arg2 || 'CLI_Buyer_01'
+  case 'create-order':
+    console.log(JSON.stringify(Engine.dispatch(state, 'order.create', {
+      productId: arg1,
+      buyerNick: arg2
     }), null, 2));
     break;
   case 'import-cards':
     console.log(JSON.stringify(Engine.dispatch(state, 'kami.stock.import', {
-      kindId: arg1 || 'KD-01',
-      rawText: arg2 || 'CARD-CLI-01 PWD-01\nCARD-CLI-02 PWD-02'
+      kindId: arg1,
+      rawText: arg2 || ''
     }), null, 2));
     break;
   case 'match-reply':
     console.log(JSON.stringify(Engine.dispatch(state, 'common.autoreply.match', {
-      message: arg1 || '老板在吗，拍下秒发吗？'
+      message: arg1 || ''
     }), null, 2));
     break;
   case 'create-shop':
     console.log(JSON.stringify(Engine.dispatch(state, 'shop.create', {
       platform: arg1 || 'xianyu',
-      nick: arg2 || 'CLI新店铺',
-      memberId: arg3 || 'xy_cli_888',
-      pullLatestOrder: true
+      nick: arg2 || '',
+      memberId: arg3 || ''
     }), null, 2));
     break;
   case 'qr-generate':
@@ -52,15 +51,18 @@ switch (cmd) {
     });
     break;
   case 'sync-shop': {
-    const shop = state.sales.shops.find(s => s.id === (arg1 || 'SH-01')) || state.sales.shops[0];
+    const shop = state.sales.shops.find(s => s.id === arg1) || state.sales.shops[0];
+    if (!shop) {
+      console.log(JSON.stringify({ ok: false, error: '未找到已绑定店铺' }, null, 2));
+      break;
+    }
     Platform.fetchShopRemoteData(shop).then(rem => {
       const out = Engine.dispatch(state, 'shop.sync', {
         id: shop.id,
         cookies: rem.cookies,
         remoteProfile: rem.remoteProfile,
         remoteItems: rem.remoteItems,
-        remoteOrders: rem.remoteOrders,
-        pullLatestOrder: true
+        remoteOrders: rem.remoteOrders
       });
       console.log(JSON.stringify({ ...out, mtopToken: rem.remoteProfile.mtopToken }, null, 2));
     });
