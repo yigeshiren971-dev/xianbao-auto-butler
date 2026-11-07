@@ -5,6 +5,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const Engine = require('../core/engine');
+const Platform = require('../core/platform-connector');
 
 const PORT = Number(process.env.XIANBAO_PORT || 18990);
 const DATA_FILE = path.join(__dirname, '../../dist/state-Persistence.json');
@@ -31,13 +32,33 @@ function sendJson(res, status, obj) {
   const body = JSON.stringify(obj, null, 2);
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
-    'Access-Control-Allow-Origin': '*'
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type'
   });
   res.end(body);
 }
 
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    let raw = '';
+    req.on('data', chunk => { raw += chunk; });
+    req.on('end', () => {
+      try {
+        resolve(JSON.parse(raw || '{}'));
+      } catch (err) {
+        reject(err);
+      }
+    });
+  });
+}
+
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, `http://127.0.0.1:${PORT}`);
+
+  if (req.method === 'OPTIONS') {
+    return sendJson(res, 200, { ok: true });
+  }
 
   if (req.method === 'GET' && url.pathname === '/api/state') {
     return sendJson(res, 200, {
@@ -51,24 +72,83 @@ const server = http.createServer((req, res) => {
     return sendJson(res, 200, Engine.runSelfTest());
   }
 
-  if (req.method === 'POST' && (url.pathname === '/api/dispatch' || url.pathname === '/api/state')) {
-    let raw = '';
-    req.on('data', chunk => { raw += chunk; });
-    req.on('end', () => {
-      try {
-        const parsed = JSON.parse(raw || '{}');
-        if (url.pathname === '/api/state') {
-          state = parsed;
-          persistState();
-          return sendJson(res, 200, { ok: true });
-        }
-        const out = Engine.dispatch(state, parsed.action, parsed.payload || {});
-        persistState();
-        return sendJson(res, 200, out);
-      } catch (err) {
-        return sendJson(res, 400, { ok: false, error: err.message });
+  if (req.method === 'POST' && url.pathname === '/api/platform/proxy') {
+    readJsonBody(req).then(async parsed => {
+      const targetUrl = String(parsed.url || '');
+      if (!/^https:\/\/([a-z0-9.-]+\.)?(goofish\.com|taobao\.com|goofish\.pro|alibaba\.com)\//i.test(targetUrl)) {
+        return sendJson(res, 400, { ok: false, error: 'Unsupported target host' });
       }
-    });
+      const method = (parsed.method || 'GET').toUpperCase();
+      const headers = Object.assign({
+        'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'
+      }, parsed.headers || {});
+      const fetchOpts = { method, headers };
+      if (parsed.body && method !== 'GET' && method !== 'HEAD') {
+        fetchOpts.body = parsed.body;
+      }
+      const r = await fetch(targetUrl, fetchOpts);
+      const text = await r.text();
+      let json = null;
+      try { json = JSON.parse(text); } catch (_) {}
+      const setCookies = typeof r.headers.getSetCookie === 'function' ? r.headers.getSetCookie() : [];
+      return sendJson(res, 200, {
+        proxied: true,
+        ok: r.ok,
+        status: r.status,
+        setCookies,
+        text,
+        json
+      });
+    }).catch(err => sendJson(res, 500, { proxied: true, ok: false, error: err.message }));
+    return;
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/platform/qr/generate') {
+    readJsonBody(req).then(async parsed => {
+      const out = await Platform.generatePlatformQr(parsed.platform || 'xianyu');
+      return sendJson(res, 200, out);
+    }).catch(err => sendJson(res, 500, { ok: false, error: err.message }));
+    return;
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/platform/qr/poll') {
+    readJsonBody(req).then(async parsed => {
+      const out = await Platform.pollPlatformQr(parsed);
+      return sendJson(res, 200, out);
+    }).catch(err => sendJson(res, 500, { ok: false, error: err.message }));
+    return;
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/platform/shop/sync') {
+    readJsonBody(req).then(async parsed => {
+      const shop = state.sales.shops.find(s => s.id === parsed.id || s.id === parsed.shopId) || state.sales.shops[0];
+      if (!shop) return sendJson(res, 404, { ok: false, error: 'Shop not found' });
+      const remote = await Platform.fetchShopRemoteData(shop);
+      const out = Engine.dispatch(state, 'shop.sync', {
+        id: shop.id,
+        cookies: remote.cookies,
+        remoteProfile: remote.remoteProfile,
+        remoteItems: remote.remoteItems,
+        remoteOrders: remote.remoteOrders,
+        pullLatestOrder: Boolean(parsed.pullLatestOrder)
+      });
+      persistState();
+      return sendJson(res, 200, { ...out, remote });
+    }).catch(err => sendJson(res, 500, { ok: false, error: err.message }));
+    return;
+  }
+
+  if (req.method === 'POST' && (url.pathname === '/api/dispatch' || url.pathname === '/api/state')) {
+    readJsonBody(req).then(parsed => {
+      if (url.pathname === '/api/state') {
+        state = parsed;
+        persistState();
+        return sendJson(res, 200, { ok: true });
+      }
+      const out = Engine.dispatch(state, parsed.action, parsed.payload || {});
+      persistState();
+      return sendJson(res, 200, out);
+    }).catch(err => sendJson(res, 400, { ok: false, error: err.message }));
     return;
   }
 

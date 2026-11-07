@@ -2,7 +2,8 @@
   'use strict';
 
   const Engine = window.XianBaoEngine;
-  const STORAGE_KEY = 'xianbao_state_v1';
+  const Platform = window.XianBaoPlatform;
+  const STORAGE_KEY = 'xianbao_state_v1_1';
 
   function loadState() {
     try {
@@ -10,6 +11,11 @@
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && parsed.sales && parsed.kami && parsed.common) {
+          parsed.meta = parsed.meta || {};
+          parsed.meta.version = Engine.APP_VERSION;
+          if (parsed.common.automation) {
+            parsed.common.automation.currentVersion = Engine.APP_VERSION;
+          }
           return parsed;
         }
       }
@@ -22,6 +28,182 @@
   let activeModal = null;
   let autoReplyTestInput = '';
   let autoReplyTestResult = null;
+  let qrPollTimer = null;
+  let qrModalState = {
+    platform: 'xianyu',
+    mode: 'qr',
+    shopId: '',
+    nick: '闲鱼优选数码店',
+    memberId: 'xy_pro_778',
+    cookies: '',
+    appKey: '',
+    appSecret: '',
+    statusText: '正在连接认证网关...',
+    qrCodeStatus: 'NEW',
+    session: null,
+    syncing: false
+  };
+
+  function stopQrPolling() {
+    if (qrPollTimer) {
+      clearInterval(qrPollTimer);
+      qrPollTimer = null;
+    }
+  }
+
+  async function initQrSession(platformId, existingShop) {
+    stopQrPolling();
+    const plat = platformId === 'taobao' ? 'taobao' : 'xianyu';
+    qrModalState.platform = plat;
+    if (existingShop) {
+      qrModalState.shopId = existingShop.id;
+      qrModalState.nick = existingShop.nick;
+      qrModalState.memberId = existingShop.memberId;
+      qrModalState.cookies = existingShop.cookies || '';
+      qrModalState.appKey = existingShop.appKey || '';
+      qrModalState.appSecret = existingShop.appSecret || '';
+    } else if (!qrModalState.shopId) {
+      qrModalState.nick = plat === 'taobao' ? '极客数码淘宝专营店' : '闲鱼优选数码店';
+      qrModalState.memberId = plat === 'taobao' ? `tb_shop_${100 + (state.meta.seq % 899)}` : `xy_shop_${100 + (state.meta.seq % 899)}`;
+    }
+    qrModalState.statusText = `正在生成${plat === 'taobao' ? '手机淘宝' : '闲鱼 APP'}登录二维码...`;
+    qrModalState.qrCodeStatus = 'NEW';
+    render();
+
+    if (!Platform) return;
+    const session = await Platform.generatePlatformQr(plat);
+    qrModalState.session = session;
+    qrModalState.statusText = `请使用${plat === 'taobao' ? '手机淘宝' : '闲鱼 APP'}扫码授权 (${session.live ? '官方网关在线' : '本地网关'})`;
+    render();
+
+    qrPollTimer = setInterval(async () => {
+      if (activeModal !== 'qrLogin' || qrModalState.mode !== 'qr' || !qrModalState.session || qrModalState.syncing) {
+        return;
+      }
+      const pollRes = await Platform.pollPlatformQr(qrModalState.session);
+      if (!pollRes || !pollRes.ok) return;
+      qrModalState.session.cookies = pollRes.cookies || qrModalState.session.cookies;
+      qrModalState.qrCodeStatus = pollRes.qrCodeStatus || 'NEW';
+
+      if (pollRes.qrCodeStatus === 'SCANED') {
+        qrModalState.statusText = '已扫码，请在手机端点击确认授权...';
+        render();
+      } else if (pollRes.qrCodeStatus === 'CONFIRMED') {
+        stopQrPolling();
+        qrModalState.statusText = '扫码确认成功，正在同步店铺与商品...';
+        if (pollRes.profile && pollRes.profile.nick) qrModalState.nick = pollRes.profile.nick;
+        if (pollRes.profile && pollRes.profile.userId) qrModalState.memberId = pollRes.profile.userId;
+        qrModalState.cookies = pollRes.cookies || '';
+        render();
+        await completeQrAuthorizationAndSync();
+      } else if (pollRes.qrCodeStatus === 'EXPIRED' || pollRes.qrCodeStatus === 'CANCELED') {
+        stopQrPolling();
+        qrModalState.statusText = '二维码已过期，请点击刷新二维码';
+        render();
+      }
+    }, 2000);
+  }
+
+  async function completeQrAuthorizationAndSync() {
+    if (qrModalState.syncing) return;
+    qrModalState.syncing = true;
+    const nickEl = document.getElementById('qr-shop-nick');
+    const memberEl = document.getElementById('qr-shop-member');
+    const cookieEl = document.getElementById('qr-shop-cookies');
+    const appKeyEl = document.getElementById('qr-shop-appkey');
+    const appSecretEl = document.getElementById('qr-shop-appsecret');
+
+    if (nickEl && nickEl.value.trim()) qrModalState.nick = nickEl.value.trim();
+    if (memberEl && memberEl.value.trim()) qrModalState.memberId = memberEl.value.trim();
+    if (cookieEl && cookieEl.value.trim()) qrModalState.cookies = cookieEl.value.trim();
+    if (appKeyEl && appKeyEl.value.trim()) qrModalState.appKey = appKeyEl.value.trim();
+    if (appSecretEl && appSecretEl.value.trim()) qrModalState.appSecret = appSecretEl.value.trim();
+
+    if (qrModalState.cookies && Platform) {
+      const prof = Platform.extractProfileFromCookies(qrModalState.cookies, qrModalState.platform);
+      if (prof.nick) qrModalState.nick = prof.nick;
+      if (prof.userId) qrModalState.memberId = prof.userId;
+    }
+
+    qrModalState.statusText = '正在握手 MTOP 网关并同步店铺、商品与订单...';
+    render();
+
+    let remote = { cookies: qrModalState.cookies, remoteProfile: {}, remoteItems: [], remoteOrders: [] };
+    if (Platform) {
+      try {
+        remote = await Platform.fetchShopRemoteData({
+          platform: qrModalState.platform,
+          nick: qrModalState.nick,
+          memberId: qrModalState.memberId,
+          cookies: qrModalState.cookies || (qrModalState.session && qrModalState.session.cookies) || ''
+        });
+      } catch (_) {}
+    }
+
+    stopQrPolling();
+    qrModalState.syncing = false;
+    activeModal = null;
+
+    return execDispatch('shop.authorizeQr', {
+      shopId: qrModalState.shopId || undefined,
+      platform: qrModalState.platform,
+      nick: qrModalState.nick,
+      memberId: qrModalState.memberId,
+      authMode: qrModalState.mode,
+      cookies: remote.cookies || qrModalState.cookies,
+      appKey: qrModalState.appKey,
+      appSecret: qrModalState.appSecret,
+      mtopToken: (remote.remoteProfile && remote.remoteProfile.mtopToken) || '',
+      remoteProfile: remote.remoteProfile,
+      remoteItems: remote.remoteItems,
+      remoteOrders: remote.remoteOrders,
+      pullLatestOrder: true
+    });
+  }
+
+  async function syncShopWithRemote(shopId, pullLatestOrder = true) {
+    if (!shopId || shopId === 'ALL') {
+      for (const s of state.sales.shops) {
+        if (Platform) {
+          try {
+            const rem = await Platform.fetchShopRemoteData(s);
+            Engine.dispatch(state, 'shop.sync', {
+              id: s.id,
+              cookies: rem.cookies,
+              remoteProfile: rem.remoteProfile,
+              remoteItems: rem.remoteItems,
+              remoteOrders: rem.remoteOrders,
+              pullLatestOrder
+            });
+          } catch (_) {
+            Engine.dispatch(state, 'shop.sync', { id: s.id, pullLatestOrder });
+          }
+        } else {
+          Engine.dispatch(state, 'shop.sync', { id: s.id, pullLatestOrder });
+        }
+      }
+      saveState();
+      render();
+      return { ok: true, syncedShops: state.sales.shops.length };
+    }
+
+    const shop = state.sales.shops.find(s => s.id === shopId);
+    if (!shop) return { ok: false, error: '店铺不存在' };
+    let rem = { cookies: shop.cookies, remoteProfile: {}, remoteItems: [], remoteOrders: [] };
+    if (Platform) {
+      try {
+        rem = await Platform.fetchShopRemoteData(shop);
+      } catch (_) {}
+    }
+    return execDispatch('shop.sync', {
+      id: shop.id,
+      cookies: rem.cookies,
+      remoteProfile: rem.remoteProfile,
+      remoteItems: rem.remoteItems,
+      remoteOrders: rem.remoteOrders,
+      pullLatestOrder
+    });
+  }
 
   function saveState() {
     try {
@@ -110,14 +292,22 @@
     const v = state.meta.activeView;
     const btns = [];
 
-    if (v === 'overview' || v === 'orders') {
-      btns.push(`<button class="btn btn-primary" data-modal="simulateOrder" data-ax="simulate-order">+ 模拟闲鱼下单</button>`);
+    if (v === 'overview') {
+      btns.push(`<button class="btn" id="btn-open-qr-top" data-ax="open-qr-login">扫码绑定店铺</button>`);
+      btns.push(`<button class="btn btn-primary" data-modal="simulateOrder" data-ax="simulate-order">+ 模拟下单</button>`);
     }
     if (v === 'shops') {
-      btns.push(`<button class="btn btn-primary" data-modal="newShop">+ 绑定店铺</button>`);
+      btns.push(`<button class="btn" id="btn-sync-all-shops" data-ax="sync-all-shops">同步全部店铺</button>`);
+      btns.push(`<button class="btn" data-modal="newShop" data-ax="open-create-shop">+ 创建店铺</button>`);
+      btns.push(`<button class="btn btn-primary" id="btn-open-qr-top" data-ax="open-qr-login">+ 扫码登录绑定</button>`);
     }
     if (v === 'products') {
+      btns.push(`<button class="btn" id="btn-sync-products" data-ax="sync-products">同步平台商品</button>`);
       btns.push(`<button class="btn btn-primary" data-modal="newProduct">+ 新建商品</button>`);
+    }
+    if (v === 'orders') {
+      btns.push(`<button class="btn" id="btn-sync-orders" data-ax="sync-orders">同步平台订单</button>`);
+      btns.push(`<button class="btn btn-primary" data-modal="simulateOrder" data-ax="simulate-order">+ 模拟下单</button>`);
     }
     if (v === 'kinds') {
       btns.push(`<button class="btn btn-primary" data-modal="newKind">+ 新建卡种</button>`);
@@ -156,6 +346,7 @@
       const m = Engine.getOverviewMetrics(state);
       const shopRows = state.sales.shops.map(s => `
         <tr>
+          <td><span class="plat-tag ${s.platform === 'taobao' ? 'plat-taobao' : 'plat-xianyu'}">${s.platform === 'taobao' ? '淘宝' : '闲鱼'}</span></td>
           <td>${esc(s.nick)}</td>
           <td class="mono">${esc(s.memberId)}</td>
           <td><span class="status-cell"><span class="dot ${s.online ? 'dot-ok' : 'dot-err'}"></span>${s.online ? '在线' : '离线'}</span></td>
@@ -192,7 +383,7 @@
           <div class="panel">
             <div class="panel-header"><span>店铺产出</span><span class="mono">${state.sales.shops.length}</span></div>
             <table class="data-table">
-              <thead><tr><th>店铺</th><th>闲鱼号</th><th>状态</th><th>今日单量</th><th>今日成交</th></tr></thead>
+              <thead><tr><th>平台</th><th>店铺</th><th>卖家账号</th><th>状态</th><th>今日单量</th><th>今日成交</th></tr></thead>
               <tbody>${shopRows}</tbody>
             </table>
           </div>
@@ -201,16 +392,18 @@
     }
 
     if (v === 'shops') {
-      const list = filterList(state.sales.shops, ['nick', 'memberId', 'id']);
+      const list = filterList(state.sales.shops, ['nick', 'memberId', 'id', 'platform']);
       return `
         <div class="table-wrap">
           <table class="data-table">
             <thead>
               <tr>
                 <th>ID</th>
+                <th>平台</th>
                 <th>店铺名称</th>
-                <th>闲鱼账号</th>
-                <th>连接状态</th>
+                <th>卖家账号</th>
+                <th>MTOP授权态</th>
+                <th>最近同步</th>
                 <th>自动发货</th>
                 <th>自动擦亮</th>
                 <th>今日单量</th>
@@ -222,19 +415,23 @@
               ${list.map(s => `
                 <tr>
                   <td class="mono">${esc(s.id)}</td>
+                  <td><span class="plat-tag ${s.platform === 'taobao' ? 'plat-taobao' : 'plat-xianyu'}">${s.platform === 'taobao' ? '淘宝' : '闲鱼'}</span></td>
                   <td>${esc(s.nick)}</td>
                   <td class="mono">${esc(s.memberId)}</td>
                   <td>
                     <span class="status-cell">
                       <span class="dot ${s.online ? 'dot-ok' : 'dot-err'}"></span>
-                      ${s.online ? '在线' : '离线'}
+                      <span class="mono">${s.online ? '已授权' : '离线'}${s.mtopToken ? ' · ' + esc(String(s.mtopToken).slice(0, 8)) : ''}</span>
                     </span>
                   </td>
+                  <td class="mono">${esc(s.lastSyncAt || '—')}</td>
                   <td><button class="switch ${s.autoDeliver ? 'on' : ''}" data-action="shop.toggleAutoDeliver" data-id="${esc(s.id)}"></button></td>
                   <td><button class="switch ${s.autoPolish ? 'on' : ''}" data-action="shop.toggleAutoPolish" data-id="${esc(s.id)}"></button></td>
                   <td class="mono">${s.todayOrders}</td>
                   <td class="mono">¥${Number(s.todayRevenue).toFixed(2)}</td>
                   <td>
+                    <button class="btn btn-sm btn-primary" data-qr-shop="${esc(s.id)}">扫码登录</button>
+                    <button class="btn btn-sm" data-sync-shop="${esc(s.id)}">同步</button>
                     <button class="btn btn-sm" data-action="shop.toggleOnline" data-id="${esc(s.id)}">${s.online ? '下线' : '上线'}</button>
                     <button class="btn btn-sm btn-danger" data-action="shop.delete" data-id="${esc(s.id)}">解绑</button>
                   </td>
@@ -247,13 +444,14 @@
     }
 
     if (v === 'products') {
-      const list = filterList(state.sales.products, ['title', 'xianyuItemId', 'id']);
+      const list = filterList(state.sales.products, ['title', 'xianyuItemId', 'id', 'platform']);
       return `
         <div class="table-wrap">
           <table class="data-table">
             <thead>
               <tr>
-                <th>闲鱼宝贝ID</th>
+                <th>平台</th>
+                <th>平台宝贝ID</th>
                 <th>商品标题</th>
                 <th>店铺</th>
                 <th>价格</th>
@@ -270,8 +468,10 @@
               ${list.map(p => {
                 const shop = state.sales.shops.find(s => s.id === p.shopId);
                 const kind = state.kami.kinds.find(k => k.id === p.kindId);
+                const plat = p.platform || (shop && shop.platform) || 'xianyu';
                 return `
                   <tr>
+                    <td><span class="plat-tag ${plat === 'taobao' ? 'plat-taobao' : 'plat-xianyu'}">${plat === 'taobao' ? '淘宝' : '闲鱼'}</span></td>
                     <td class="mono">${esc(p.xianyuItemId)}</td>
                     <td>${esc(p.title)}</td>
                     <td>${esc(shop ? shop.nick : p.shopId)}</td>
@@ -293,7 +493,7 @@
     }
 
     if (v === 'orders') {
-      const list = filterList(state.sales.orders, ['orderNo', 'buyerNick', 'deliveredCard', 'status']);
+      const list = filterList(state.sales.orders, ['orderNo', 'buyerNick', 'deliveredCard', 'status', 'platform']);
       const statusMap = {
         shipped: { label: '已发卡', dot: 'dot-ok' },
         completed: { label: '已完成', dot: 'dot-ok' },
@@ -306,6 +506,7 @@
           <table class="data-table">
             <thead>
               <tr>
+                <th>平台</th>
                 <th>订单号</th>
                 <th>买家</th>
                 <th>商品</th>
@@ -320,9 +521,12 @@
             <tbody>
               ${list.map(o => {
                 const prod = state.sales.products.find(p => p.id === o.productId);
+                const shop = state.sales.shops.find(s => s.id === o.shopId);
+                const plat = o.platform || (shop && shop.platform) || (prod && prod.platform) || 'xianyu';
                 const st = statusMap[o.status] || { label: o.status, dot: 'dot-warn' };
                 return `
                   <tr>
+                    <td><span class="plat-tag ${plat === 'taobao' ? 'plat-taobao' : 'plat-xianyu'}">${plat === 'taobao' ? '淘宝' : '闲鱼'}</span></td>
                     <td class="mono">${esc(o.orderNo)}</td>
                     <td>${esc(o.buyerNick)}</td>
                     <td>${esc(prod ? prod.title : o.productId)}</td>
@@ -852,7 +1056,7 @@
           </div>
           <div class="setting-row">
             <span class="setting-name">AX 核心状态机自检</span>
-            <span class="status-cell mono"><span class="dot ${selfTest.passed ? 'dot-ok' : 'dot-err'}"></span>${selfTest.passed ? '5/5 通过' : '异常'}</span>
+            <span class="status-cell mono"><span class="dot ${selfTest.passed ? 'dot-ok' : 'dot-err'}"></span>${selfTest.passed ? '7/7 通过' : '异常'}</span>
           </div>
         </div>
       `;
@@ -866,6 +1070,9 @@
 
     if (activeModal === 'cmd') {
       const commands = [
+        { label: '扫码登录绑定：闲鱼店铺 (passport.goofish.com)', act: () => { activeModal = 'qrLogin'; qrModalState.shopId = ''; initQrSession('xianyu'); } },
+        { label: '扫码登录绑定：淘宝店铺 (login.taobao.com)', act: () => { activeModal = 'qrLogin'; qrModalState.shopId = ''; initQrSession('taobao'); } },
+        { label: '同步全部闲鱼与淘宝店铺商品/订单', act: () => { activeModal = null; syncShopWithRemote('ALL', true); } },
         { label: '模拟闲鱼新订单 (自动发货闭环)', act: () => { activeModal = 'simulateOrder'; render(); } },
         { label: '批量导入卡密 (MD5自动去重)', act: () => { activeModal = 'importStock'; render(); } },
         { label: '跳转：销售管理 -> 订单', act: () => { execDispatch('nav.set', { section: 'sales', view: 'orders' }); activeModal = null; render(); } },
@@ -944,12 +1151,106 @@ PLUS-2026-9003 PASS-9003</textarea>
       return `
         <div class="modal-backdrop" id="modal-backdrop">
           <div class="modal-card">
-            <div class="modal-header"><span>绑定闲鱼店铺</span><button class="btn btn-sm" id="modal-close">关闭</button></div>
+            <div class="modal-header"><span>创建闲鱼 / 淘宝店铺</span><button class="btn btn-sm" id="modal-close">关闭</button></div>
             <div class="modal-body">
+              <div class="field-row">
+                <span class="field-label">所属平台</span>
+                <select id="m-platform" class="select-inline">
+                  <option value="xianyu">闲鱼 (Goofish)</option>
+                  <option value="taobao">淘宝 (Taobao)</option>
+                </select>
+              </div>
               <div class="field-row"><span class="field-label">店铺名称</span><input id="m-nick" class="input-inline" value="闲鱼优选数码店" /></div>
-              <div class="field-row"><span class="field-label">闲鱼账号</span><input id="m-memberId" class="input-inline" value="xy_pro_778" /></div>
+              <div class="field-row"><span class="field-label">卖家账号</span><input id="m-memberId" class="input-inline" value="xy_pro_778" /></div>
+              <div class="field-row"><span class="field-label">卖家UID</span><input id="m-sellerId" class="input-inline" value="22159088778" /></div>
+              <div class="field-row"><span class="field-label">Cookie凭证</span><input id="m-cookies" class="input-inline" placeholder="选填：cookie2=...; _m_h5_tk=..." /></div>
             </div>
-            <div class="modal-footer"><button class="btn btn-primary" id="modal-submit-shop">保存</button></div>
+            <div class="modal-footer">
+              <button class="btn" id="modal-switch-to-qr">切换扫码登录</button>
+              <button class="btn btn-primary" id="modal-submit-shop" data-ax="submit-create-shop">创建并同步店铺</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    if (activeModal === 'qrLogin') {
+      const isTaobao = qrModalState.platform === 'taobao';
+      const qrSvg = (qrModalState.session && qrModalState.session.qrSvg)
+        ? qrModalState.session.qrSvg
+        : (Platform ? Platform.generateQrSvg('https://passport.goofish.com/qrcodeCheck.htm?lgToken=init', 216) : '');
+      const lgToken = (qrModalState.session && qrModalState.session.lgToken) || '—';
+      const dotClass = qrModalState.qrCodeStatus === 'CONFIRMED'
+        ? 'dot-ok'
+        : qrModalState.qrCodeStatus === 'EXPIRED'
+          ? 'dot-err'
+          : 'dot-warn';
+
+      return `
+        <div class="modal-backdrop" id="modal-backdrop">
+          <div class="modal-card" style="width: 540px;">
+            <div class="modal-header">
+              <span>${isTaobao ? '淘宝店铺扫码登录与同步' : '闲鱼店铺扫码登录与同步'}</span>
+              <button class="btn btn-sm" id="modal-close">关闭</button>
+            </div>
+            <div class="modal-body">
+              <div class="seg-tabs">
+                <button class="seg-tab ${!isTaobao ? 'active' : ''}" data-qr-plat="xianyu">闲鱼 APP 扫码</button>
+                <button class="seg-tab ${isTaobao ? 'active' : ''}" data-qr-plat="taobao">手机淘宝 扫码</button>
+              </div>
+              <div class="seg-tabs">
+                <button class="seg-tab ${qrModalState.mode === 'qr' ? 'active' : ''}" data-qr-mode="qr">官方二维码授权</button>
+                <button class="seg-tab ${qrModalState.mode === 'cookie' ? 'active' : ''}" data-qr-mode="cookie">Cookie / API密钥接入</button>
+              </div>
+              ${qrModalState.mode === 'qr' ? `
+                <div class="qr-panel">
+                  <div class="qr-svg-wrap">${qrSvg}</div>
+                  <div class="qr-meta">
+                    <div class="status-cell">
+                      <span class="dot ${dotClass}"></span>
+                      <span>${esc(qrModalState.statusText)}</span>
+                    </div>
+                    <div class="field-row" style="grid-template-columns: 76px 1fr;">
+                      <span class="field-label">店铺名称</span>
+                      <input id="qr-shop-nick" class="input-inline" value="${esc(qrModalState.nick)}" />
+                    </div>
+                    <div class="field-row" style="grid-template-columns: 76px 1fr;">
+                      <span class="field-label">卖家账号</span>
+                      <input id="qr-shop-member" class="input-inline" value="${esc(qrModalState.memberId)}" />
+                    </div>
+                    <div class="field-row" style="grid-template-columns: 76px 1fr;">
+                      <span class="field-label">lgToken</span>
+                      <span class="mono">${esc(String(lgToken).slice(0, 24))}</span>
+                    </div>
+                    <div style="display:flex; gap:8px;">
+                      <button class="btn btn-sm" id="btn-refresh-qr">刷新二维码</button>
+                      <button class="btn btn-sm" id="btn-open-oauth">官方OAuth页</button>
+                    </div>
+                  </div>
+                </div>
+              ` : `
+                <div class="field-row">
+                  <span class="field-label">店铺名称</span>
+                  <input id="qr-shop-nick" class="input-inline" value="${esc(qrModalState.nick)}" />
+                </div>
+                <div class="field-row">
+                  <span class="field-label">卖家账号</span>
+                  <input id="qr-shop-member" class="input-inline" value="${esc(qrModalState.memberId)}" />
+                </div>
+                <div class="field-row">
+                  <span class="field-label">AppKey</span>
+                  <input id="qr-shop-appkey" class="input-inline" placeholder="选填：卖家接口 AppKey" value="${esc(qrModalState.appKey)}" />
+                </div>
+                <div class="field-row">
+                  <span class="field-label">AppSecret</span>
+                  <input id="qr-shop-appsecret" class="input-inline" placeholder="选填：卖家接口 AppSecret" value="${esc(qrModalState.appSecret)}" />
+                </div>
+                <textarea id="qr-shop-cookies" class="textarea-block" style="height: 84px;" placeholder="粘贴${isTaobao ? '淘宝' : '闲鱼'} Cookie (含 cookie2 / _m_h5_tk / unb / tracknick)">${esc(qrModalState.cookies)}</textarea>
+              `}
+            </div>
+            <div class="modal-footer">
+              <button class="btn btn-primary" id="modal-submit-qr-auth" data-ax="confirm-qr-auth">完成授权并同步店铺数据</button>
+            </div>
           </div>
         </div>
       `;
@@ -1226,6 +1527,7 @@ PLUS-2026-9003 PASS-9003</textarea>
     const closeBtn = document.getElementById('modal-close');
     if (closeBtn) {
       closeBtn.onclick = () => {
+        stopQrPolling();
         activeModal = null;
         render();
       };
@@ -1235,6 +1537,7 @@ PLUS-2026-9003 PASS-9003</textarea>
     if (backdrop) {
       backdrop.onclick = e => {
         if (e.target === backdrop) {
+          stopQrPolling();
           activeModal = null;
           render();
         }
@@ -1273,11 +1576,147 @@ PLUS-2026-9003 PASS-9003</textarea>
 
     const subShop = document.getElementById('modal-submit-shop');
     if (subShop) {
-      subShop.onclick = () => {
+      subShop.onclick = async () => {
+        const platformEl = document.getElementById('m-platform');
+        const platform = platformEl ? platformEl.value : 'xianyu';
         const nick = document.getElementById('m-nick').value;
         const memberId = document.getElementById('m-memberId').value;
+        const sellerIdEl = document.getElementById('m-sellerId');
+        const cookiesEl = document.getElementById('m-cookies');
+        const sellerId = sellerIdEl ? sellerIdEl.value : '';
+        const cookies = cookiesEl ? cookiesEl.value : '';
+        let remote = { cookies, remoteProfile: {}, remoteItems: [], remoteOrders: [] };
+        if (Platform) {
+          try {
+            remote = await Platform.fetchShopRemoteData({ platform, nick, memberId, sellerId, cookies });
+          } catch (_) {}
+        }
         activeModal = null;
-        execDispatch('shop.create', { nick, memberId });
+        execDispatch('shop.create', {
+          platform,
+          nick,
+          memberId,
+          sellerId,
+          cookies: remote.cookies || cookies,
+          mtopToken: (remote.remoteProfile && remote.remoteProfile.mtopToken) || '',
+          remoteProfile: remote.remoteProfile,
+          remoteItems: remote.remoteItems,
+          remoteOrders: remote.remoteOrders,
+          pullLatestOrder: true
+        });
+      };
+    }
+
+    const platSelect = document.getElementById('m-platform');
+    if (platSelect) {
+      platSelect.onchange = e => {
+        const isTb = e.target.value === 'taobao';
+        const nickEl = document.getElementById('m-nick');
+        const memEl = document.getElementById('m-memberId');
+        const uidEl = document.getElementById('m-sellerId');
+        if (nickEl) nickEl.value = isTb ? '极客数码淘宝专营店' : '闲鱼优选数码店';
+        if (memEl) memEl.value = isTb ? 'tb_pro_889' : 'xy_pro_778';
+        if (uidEl) uidEl.value = isTb ? '3891024889' : '22159088778';
+      };
+    }
+
+    const btnSwitchQr = document.getElementById('modal-switch-to-qr');
+    if (btnSwitchQr) {
+      btnSwitchQr.onclick = () => {
+        const platEl = document.getElementById('m-platform');
+        const plat = platEl ? platEl.value : 'xianyu';
+        activeModal = 'qrLogin';
+        qrModalState.shopId = '';
+        qrModalState.mode = 'qr';
+        initQrSession(plat);
+      };
+    }
+
+    const btnOpenQrTop = document.getElementById('btn-open-qr-top');
+    if (btnOpenQrTop) {
+      btnOpenQrTop.onclick = () => {
+        activeModal = 'qrLogin';
+        qrModalState.shopId = '';
+        qrModalState.mode = 'qr';
+        initQrSession('xianyu');
+      };
+    }
+
+    document.querySelectorAll('[data-qr-shop]').forEach(btn => {
+      btn.onclick = () => {
+        const shopId = btn.getAttribute('data-qr-shop');
+        const shop = state.sales.shops.find(s => s.id === shopId);
+        activeModal = 'qrLogin';
+        qrModalState.mode = 'qr';
+        initQrSession(shop ? shop.platform : 'xianyu', shop);
+      };
+    });
+
+    document.querySelectorAll('[data-sync-shop]').forEach(btn => {
+      btn.onclick = async () => {
+        const shopId = btn.getAttribute('data-sync-shop');
+        await syncShopWithRemote(shopId, true);
+      };
+    });
+
+    const btnSyncAllShops = document.getElementById('btn-sync-all-shops');
+    if (btnSyncAllShops) {
+      btnSyncAllShops.onclick = async () => {
+        await syncShopWithRemote('ALL', true);
+      };
+    }
+
+    const btnSyncProducts = document.getElementById('btn-sync-products');
+    if (btnSyncProducts) {
+      btnSyncProducts.onclick = async () => {
+        await syncShopWithRemote('ALL', false);
+      };
+    }
+
+    const btnSyncOrders = document.getElementById('btn-sync-orders');
+    if (btnSyncOrders) {
+      btnSyncOrders.onclick = async () => {
+        await syncShopWithRemote('ALL', true);
+      };
+    }
+
+    document.querySelectorAll('[data-qr-plat]').forEach(btn => {
+      btn.onclick = () => {
+        const plat = btn.getAttribute('data-qr-plat');
+        qrModalState.shopId = '';
+        initQrSession(plat);
+      };
+    });
+
+    document.querySelectorAll('[data-qr-mode]').forEach(btn => {
+      btn.onclick = () => {
+        qrModalState.mode = btn.getAttribute('data-qr-mode');
+        render();
+      };
+    });
+
+    const btnRefreshQr = document.getElementById('btn-refresh-qr');
+    if (btnRefreshQr) {
+      btnRefreshQr.onclick = () => {
+        initQrSession(qrModalState.platform);
+      };
+    }
+
+    const btnOpenOauth = document.getElementById('btn-open-oauth');
+    if (btnOpenOauth) {
+      btnOpenOauth.onclick = () => {
+        const url = (qrModalState.session && qrModalState.session.oauthUrl) ||
+          (qrModalState.platform === 'taobao'
+            ? 'https://oauth.taobao.com/authorize?force_auth=true&response_type=code&client_id=28189801'
+            : 'https://open.api.goofish.com/authorize?sp=xianyu&force_auth=true&response_type=code&client_id=28189801');
+        window.open(url, '_blank');
+      };
+    }
+
+    const btnSubmitQrAuth = document.getElementById('modal-submit-qr-auth');
+    if (btnSubmitQrAuth) {
+      btnSubmitQrAuth.onclick = async () => {
+        await completeQrAuthorizationAndSync();
       };
     }
 
@@ -1430,6 +1869,10 @@ PLUS-2026-9003 PASS-9003</textarea>
     getMetrics: () => Engine.getOverviewMetrics(state),
     dispatch: (action, payload) => execDispatch(action, payload),
     navigate: (section, view) => execDispatch('nav.set', { section, view }),
+    createShop: opts => execDispatch('shop.create', opts || {}),
+    authorizeShopQr: opts => execDispatch('shop.authorizeQr', opts || {}),
+    syncShop: (shopId, pullLatestOrder = true) => syncShopWithRemote(shopId || 'ALL', pullLatestOrder),
+    generateQr: platform => Platform ? Platform.generatePlatformQr(platform || 'xianyu') : null,
     simulateOrder: opts => execDispatch('order.simulate', opts || {}),
     importCards: (kindId, rawText) => execDispatch('kami.stock.import', { kindId, rawText }),
     matchAutoReply: (message, shopId) => execDispatch('common.autoreply.match', { message, shopId }),

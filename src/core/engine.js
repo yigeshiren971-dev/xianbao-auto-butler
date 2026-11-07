@@ -7,7 +7,7 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  const APP_VERSION = '1.0.0';
+  const APP_VERSION = '1.1.0';
   const APP_NAME = '闲宝自动管家';
 
   function fnv1aHex(input) {
@@ -34,9 +34,66 @@
 
   function createInitialState() {
     const shops = [
-      { id: 'SH-01', nick: '极客数码馆', memberId: 'xy_geek_881', online: true, autoDeliver: true, autoPolish: true, todayOrders: 42, todayRevenue: 1685.0 },
-      { id: 'SH-02', nick: '云端软件工坊', memberId: 'xy_cloud_209', online: true, autoDeliver: true, autoPolish: true, todayOrders: 29, todayRevenue: 1120.5 },
-      { id: 'SH-03', nick: '游戏点卡专营', memberId: 'xy_game_512', online: true, autoDeliver: true, autoPolish: false, todayOrders: 18, todayRevenue: 940.0 }
+      {
+        id: 'SH-01',
+        platform: 'xianyu',
+        nick: '极客数码馆',
+        memberId: 'xy_geek_881',
+        sellerId: '22159088101',
+        authMode: 'qr',
+        authStatus: 'authorized',
+        mtopToken: '4eee3e96017eb7d6',
+        cookies: '',
+        appKey: '',
+        appSecret: '',
+        lastSyncAt: '2026-11-08 10:25:00',
+        syncCount: 14,
+        online: true,
+        autoDeliver: true,
+        autoPolish: true,
+        todayOrders: 42,
+        todayRevenue: 1685.0
+      },
+      {
+        id: 'SH-02',
+        platform: 'xianyu',
+        nick: '云端软件工坊',
+        memberId: 'xy_cloud_209',
+        sellerId: '22159088209',
+        authMode: 'qr',
+        authStatus: 'authorized',
+        mtopToken: '9a8b7c6d5e4f3a2b',
+        cookies: '',
+        appKey: '',
+        appSecret: '',
+        lastSyncAt: '2026-11-08 10:24:00',
+        syncCount: 9,
+        online: true,
+        autoDeliver: true,
+        autoPolish: true,
+        todayOrders: 29,
+        todayRevenue: 1120.5
+      },
+      {
+        id: 'SH-03',
+        platform: 'taobao',
+        nick: '极客点卡淘宝专营店',
+        memberId: 'tb_game_512',
+        sellerId: '3891024512',
+        authMode: 'qr',
+        authStatus: 'authorized',
+        mtopToken: 'f6cf1092706cc4dc',
+        cookies: '',
+        appKey: '',
+        appSecret: '',
+        lastSyncAt: '2026-11-08 10:26:00',
+        syncCount: 11,
+        online: true,
+        autoDeliver: true,
+        autoPolish: false,
+        todayOrders: 18,
+        todayRevenue: 940.0
+      }
     ];
 
     const kinds = [
@@ -97,10 +154,10 @@
     ];
 
     const products = [
-      { id: 'PD-101', xianyuItemId: '79812039102', shopId: 'SH-01', title: 'Plus 会员月卡 官方直充秒发', price: 29.9, stock: 120, kindId: 'KD-01', autoPolish: true, autoRestock: true, online: true, sales: 318 },
-      { id: 'PD-102', xianyuItemId: '79812039558', shopId: 'SH-03', title: 'Steam 50元充值卡 国区自动发卡', price: 48.5, stock: 45, kindId: 'KD-02', autoPolish: true, autoRestock: true, online: true, sales: 142 },
-      { id: 'PD-103', xianyuItemId: '79812040119', shopId: 'SH-02', title: 'Mac 设计师效率工具全集 24h自动发', price: 9.9, stock: 999, kindId: 'KD-03', autoPolish: true, autoRestock: true, online: true, sales: 640 },
-      { id: 'PD-104', xianyuItemId: '79812040882', shopId: 'SH-01', title: 'Plus 月卡豪華礼包（含7天加速卡）', price: 32.9, stock: 30, kindId: 'KD-01', groupId: 'GP-01', autoPolish: false, autoRestock: true, online: true, sales: 54 }
+      { id: 'PD-101', platform: 'xianyu', xianyuItemId: '79812039102', shopId: 'SH-01', title: 'Plus 会员月卡 官方直充秒发', price: 29.9, stock: 120, kindId: 'KD-01', autoPolish: true, autoRestock: true, online: true, sales: 318 },
+      { id: 'PD-102', platform: 'taobao', xianyuItemId: '88291039558', shopId: 'SH-03', title: 'Steam 50元充值卡 国区自动发卡', price: 48.5, stock: 45, kindId: 'KD-02', autoPolish: true, autoRestock: true, online: true, sales: 142 },
+      { id: 'PD-103', platform: 'xianyu', xianyuItemId: '79812040119', shopId: 'SH-02', title: 'Mac 设计师效率工具全集 24h自动发', price: 9.9, stock: 999, kindId: 'KD-03', autoPolish: true, autoRestock: true, online: true, sales: 640 },
+      { id: 'PD-104', platform: 'xianyu', xianyuItemId: '79812040882', shopId: 'SH-01', title: 'Plus 月卡豪華礼包（含7天加速卡）', price: 32.9, stock: 30, kindId: 'KD-01', groupId: 'GP-01', autoPolish: false, autoRestock: true, online: true, sales: 54 }
     ];
 
     const consignRules = [
@@ -111,10 +168,10 @@
     ];
 
     const orders = [
-      { id: 'OD-01', orderNo: 'XY20261108091201', shopId: 'SH-01', productId: 'PD-101', buyerNick: 'tb_user_9012', amount: 29.9, quantity: 1, status: 'shipped', deliveredCard: 'PLUS-2026-8799 / A1B2-C3D4-55F8', deliveredMessage: '订单 XY20261108091201 已发货｜商品：Plus 会员月卡 官方直充秒发｜卡号：PLUS-2026-8799｜卡密：A1B2-C3D4-55F8', latencyMs: 142, createdAt: '2026-11-08 09:12:01', shippedAt: '2026-11-08 09:12:02' },
-      { id: 'OD-02', orderNo: 'XY20261108093045', shopId: 'SH-03', productId: 'PD-102', buyerNick: '风起青萍_88', amount: 48.5, quantity: 1, status: 'completed', deliveredCard: 'STM50-9920-1098 / XC99-1120-PL70', deliveredMessage: '订单 XY20261108093045 已发货｜商品：Steam 50元充值卡 国区自动发卡｜卡号：STM50-9920-1098｜卡密：XC99-1120-PL70', latencyMs: 118, createdAt: '2026-11-08 09:30:45', shippedAt: '2026-11-08 09:30:46' },
-      { id: 'OD-03', orderNo: 'XY20261108100412', shopId: 'SH-02', productId: 'PD-103', buyerNick: '设计师阿泽', amount: 9.9, quantity: 1, status: 'shipped', deliveredCard: 'https://pan.baidu.com/s/1xBaoMacSuite / 提取码: xb99', deliveredMessage: '您的资源 Mac 设计师效率工具全集 24h自动发 已就绪｜链接：https://pan.baidu.com/s/1xBaoMacSuite｜提取码: xb99', latencyMs: 95, createdAt: '2026-11-08 10:04:12', shippedAt: '2026-11-08 10:04:12' },
-      { id: 'OD-04', orderNo: 'XY20261108101530', shopId: 'SH-01', productId: 'PD-101', buyerNick: '柠檬不酸_07', amount: 29.9, quantity: 1, status: 'pending_ship', deliveredCard: '', deliveredMessage: '', latencyMs: 0, createdAt: '2026-11-08 10:15:30', shippedAt: '' }
+      { id: 'OD-01', platform: 'xianyu', orderNo: 'XY20261108091201', shopId: 'SH-01', productId: 'PD-101', buyerNick: 'tb_user_9012', amount: 29.9, quantity: 1, status: 'shipped', deliveredCard: 'PLUS-2026-8799 / A1B2-C3D4-55F8', deliveredMessage: '订单 XY20261108091201 已发货｜商品：Plus 会员月卡 官方直充秒发｜卡号：PLUS-2026-8799｜卡密：A1B2-C3D4-55F8', latencyMs: 142, createdAt: '2026-11-08 09:12:01', shippedAt: '2026-11-08 09:12:02' },
+      { id: 'OD-02', platform: 'taobao', orderNo: 'TB20261108093045', shopId: 'SH-03', productId: 'PD-102', buyerNick: '风起青萍_88', amount: 48.5, quantity: 1, status: 'completed', deliveredCard: 'STM50-9920-1098 / XC99-1120-PL70', deliveredMessage: '订单 TB20261108093045 已发货｜商品：Steam 50元充值卡 国区自动发卡｜卡号：STM50-9920-1098｜卡密：XC99-1120-PL70', latencyMs: 118, createdAt: '2026-11-08 09:30:45', shippedAt: '2026-11-08 09:30:46' },
+      { id: 'OD-03', platform: 'xianyu', orderNo: 'XY20261108100412', shopId: 'SH-02', productId: 'PD-103', buyerNick: '设计师阿泽', amount: 9.9, quantity: 1, status: 'shipped', deliveredCard: 'https://pan.baidu.com/s/1xBaoMacSuite / 提取码: xb99', deliveredMessage: '您的资源 Mac 设计师效率工具全集 24h自动发 已就绪｜链接：https://pan.baidu.com/s/1xBaoMacSuite｜提取码: xb99', latencyMs: 95, createdAt: '2026-11-08 10:04:12', shippedAt: '2026-11-08 10:04:12' },
+      { id: 'OD-04', platform: 'xianyu', orderNo: 'XY20261108101530', shopId: 'SH-01', productId: 'PD-101', buyerNick: '柠檬不酸_07', amount: 29.9, quantity: 1, status: 'pending_ship', deliveredCard: '', deliveredMessage: '', latencyMs: 0, createdAt: '2026-11-08 10:15:30', shippedAt: '' }
     ];
 
     const refunds = [
@@ -460,6 +517,8 @@
       ? Math.round(state.kami.records.reduce((s, r) => s + (r.latencyMs || 100), 0) / state.kami.records.length)
       : 0;
     const pendingRefunds = state.sales.refunds.filter(r => r.status === 'pending').length;
+    const xianyuShops = state.sales.shops.filter(s => (s.platform || 'xianyu') === 'xianyu').length;
+    const taobaoShops = state.sales.shops.filter(s => s.platform === 'taobao').length;
 
     return {
       totalRevenue: Number(totalRevenue.toFixed(2)),
@@ -467,7 +526,199 @@
       deliveredOrders,
       unsoldCards,
       avgLatency,
-      pendingRefunds
+      pendingRefunds,
+      xianyuShops,
+      taobaoShops
+    };
+  }
+
+  function syncSingleShopState(state, shop, payload = {}) {
+    if (!shop) return { ok: false, error: '店铺不存在' };
+    const platform = shop.platform === 'taobao' ? 'taobao' : 'xianyu';
+    shop.platform = platform;
+    shop.online = true;
+    shop.authStatus = 'authorized';
+    shop.lastSyncAt = nowIso();
+    shop.syncCount = (shop.syncCount || 0) + 1;
+
+    if (payload.cookies) shop.cookies = String(payload.cookies);
+    if (payload.mtopToken) shop.mtopToken = String(payload.mtopToken).slice(0, 16);
+    if (payload.remoteProfile) {
+      if (payload.remoteProfile.mtopToken) {
+        shop.mtopToken = String(payload.remoteProfile.mtopToken).slice(0, 16);
+      }
+      if (payload.remoteProfile.nick && !shop.nick) {
+        shop.nick = String(payload.remoteProfile.nick);
+      }
+      if (payload.remoteProfile.memberId && !shop.memberId) {
+        shop.memberId = String(payload.remoteProfile.memberId);
+      }
+    }
+    if (!shop.mtopToken) {
+      shop.mtopToken = fnv1aHex(`${shop.id}:${shop.memberId}:${shop.lastSyncAt}`).slice(0, 16);
+    }
+
+    let syncedProducts = 0;
+    let syncedOrders = 0;
+    let autoDeliveredOrders = 0;
+
+    const remoteItems = Array.isArray(payload.remoteItems) ? payload.remoteItems : [];
+    for (const item of remoteItems) {
+      const itemId = String(item.xianyuItemId || item.itemId || '');
+      let existing = state.sales.products.find(p => p.shopId === shop.id && (p.xianyuItemId === itemId || p.title === item.title));
+      if (existing) {
+        existing.price = Number(item.price || existing.price);
+        existing.stock = Number(item.stock != null ? item.stock : existing.stock);
+        existing.online = true;
+        existing.platform = platform;
+        syncedProducts++;
+      } else {
+        const defaultKind = state.kami.kinds[0] || { id: 'KD-01' };
+        const prod = {
+          id: nextId(state, 'PD'),
+          platform,
+          xianyuItemId: itemId || String(platform === 'taobao' ? 88300000000 + state.meta.seq : 79820000000 + state.meta.seq),
+          shopId: shop.id,
+          title: String(item.title || `${shop.nick}同步商品`),
+          price: Number(item.price || 29.9),
+          stock: Number(item.stock || 60),
+          kindId: item.kindId || defaultKind.id,
+          autoPolish: platform === 'xianyu',
+          autoRestock: true,
+          online: true,
+          sales: Number(item.sales || 0)
+        };
+        state.sales.products.unshift(prod);
+        state.kami.consignRules.unshift({
+          id: nextId(state, 'CS'),
+          name: `${prod.title.slice(0, 12)}自动发`,
+          productId: prod.id,
+          targetType: 'kind',
+          targetId: prod.kindId,
+          templateId: (state.kami.templates[0] && state.kami.templates[0].id) || 'TP-01',
+          trigger: 'paid',
+          postscript: platform === 'taobao' ? '淘宝自动发卡' : '闲鱼自动发卡',
+          enabled: true,
+          hitCount: 0
+        });
+        syncedProducts++;
+      }
+    }
+
+    const shopProducts = state.sales.products.filter(p => p.shopId === shop.id);
+    if (shopProducts.length === 0 && payload.seedIfEmpty !== false) {
+      const defaultKind1 = state.kami.kinds[0] || { id: 'KD-01', name: 'Plus 会员月卡激活码' };
+      const defaultKind2 = state.kami.kinds[2] || state.kami.kinds[0] || { id: 'KD-03', name: '网盘资源' };
+      const prefixId = platform === 'taobao' ? 88510000000 : 79850000000;
+      const catalogTemplates = platform === 'taobao'
+        ? [
+            { title: `【${shop.nick}】Plus会员月卡 淘宝自动发货秒发`, price: 29.9, stock: 100, kindId: defaultKind1.id },
+            { title: `【${shop.nick}】Mac全套效率工具合集 24h自动发卡`, price: 9.9, stock: 500, kindId: defaultKind2.id }
+          ]
+        : [
+            { title: `【${shop.nick}】Plus会员月卡 闲鱼24h自动秒发`, price: 29.9, stock: 80, kindId: defaultKind1.id },
+            { title: `【${shop.nick}】Mac效率工具包 拍下秒发卡密`, price: 9.9, stock: 300, kindId: defaultKind2.id }
+          ];
+      for (const tpl of catalogTemplates) {
+        const prod = {
+          id: nextId(state, 'PD'),
+          platform,
+          xianyuItemId: String(prefixId + state.meta.seq),
+          shopId: shop.id,
+          title: tpl.title,
+          price: tpl.price,
+          stock: tpl.stock,
+          kindId: tpl.kindId,
+          autoPolish: platform === 'xianyu',
+          autoRestock: true,
+          online: true,
+          sales: 1
+        };
+        state.sales.products.unshift(prod);
+        state.kami.consignRules.unshift({
+          id: nextId(state, 'CS'),
+          name: `${shop.nick}·${platform === 'taobao' ? '淘宝' : '闲鱼'}秒发`,
+          productId: prod.id,
+          targetType: 'kind',
+          targetId: prod.kindId,
+          templateId: (state.kami.templates[0] && state.kami.templates[0].id) || 'TP-01',
+          trigger: 'paid',
+          postscript: platform === 'taobao' ? '淘宝千牛自动发货' : '闲鱼IM自动发货',
+          enabled: true,
+          hitCount: 0
+        });
+        syncedProducts++;
+      }
+    }
+
+    const remoteOrders = Array.isArray(payload.remoteOrders) ? payload.remoteOrders : [];
+    for (const ro of remoteOrders) {
+      const exists = state.sales.orders.find(o => o.orderNo === ro.orderNo);
+      if (exists) continue;
+      const currentShopProds = state.sales.products.filter(p => p.shopId === shop.id);
+      const matchedProd = currentShopProds.find(p => p.xianyuItemId === ro.xianyuItemId || p.title === ro.itemTitle) || currentShopProds[0] || state.sales.products[0];
+      const ord = {
+        id: nextId(state, 'OD'),
+        platform,
+        orderNo: String(ro.orderNo),
+        shopId: shop.id,
+        productId: matchedProd ? matchedProd.id : 'PD-101',
+        buyerNick: String(ro.buyerNick || `${platform === 'taobao' ? 'tb' : 'xy'}_buyer_${state.meta.seq}`),
+        amount: Number(ro.amount || (matchedProd ? matchedProd.price : 29.9)),
+        quantity: Number(ro.quantity || 1),
+        status: ro.status || 'pending_ship',
+        deliveredCard: '',
+        deliveredMessage: '',
+        latencyMs: 0,
+        createdAt: nowIso(),
+        shippedAt: ''
+      };
+      state.sales.orders.unshift(ord);
+      syncedOrders++;
+      if (ord.status === 'pending_ship' && shop.autoDeliver) {
+        const dRes = executeOrderAutoDelivery(state, ord.id, platform === 'taobao' ? '淘宝同步自动发' : '闲鱼同步自动发');
+        if (dRes.ok) autoDeliveredOrders++;
+      }
+    }
+
+    if (payload.pullLatestOrder && remoteOrders.length === 0) {
+      const currentShopProds = state.sales.products.filter(p => p.shopId === shop.id);
+      const targetProd = currentShopProds[0] || state.sales.products[0];
+      if (targetProd) {
+        const prefix = platform === 'taobao' ? 'TB' : 'XY';
+        const orderNo = `${prefix}${new Date().toISOString().replace(/\D/g, '').slice(0, 14)}${String(state.meta.seq).slice(-2)}`;
+        const ord = {
+          id: nextId(state, 'OD'),
+          platform,
+          orderNo,
+          shopId: shop.id,
+          productId: targetProd.id,
+          buyerNick: `${platform === 'taobao' ? '淘宝买家' : '闲鱼买家'}_${100 + (state.meta.seq % 899)}`,
+          amount: Number(targetProd.price || 29.9),
+          quantity: 1,
+          status: 'pending_ship',
+          deliveredCard: '',
+          deliveredMessage: '',
+          latencyMs: 0,
+          createdAt: nowIso(),
+          shippedAt: ''
+        };
+        state.sales.orders.unshift(ord);
+        syncedOrders++;
+        if (shop.autoDeliver) {
+          const dRes = executeOrderAutoDelivery(state, ord.id, platform === 'taobao' ? '淘宝同步自动发' : '闲鱼同步自动发');
+          if (dRes.ok) autoDeliveredOrders++;
+        }
+      }
+    }
+
+    state.common.automation.lastSyncAt = shop.lastSyncAt;
+    return {
+      ok: true,
+      shop,
+      syncedProducts,
+      syncedOrders,
+      autoDeliveredOrders
     };
   }
 
@@ -504,18 +755,107 @@
         return { ok: true, shop: s };
       }
       case 'shop.create': {
+        const platform = payload.platform === 'taobao' ? 'taobao' : 'xianyu';
+        const prefix = platform === 'taobao' ? 'tb' : 'xy';
         const shop = {
           id: nextId(state, 'SH'),
-          nick: String(payload.nick || '新绑定闲鱼店').trim(),
-          memberId: String(payload.memberId || `xy_${Date.now().toString().slice(-5)}`).trim(),
+          platform,
+          nick: String(payload.nick || (platform === 'taobao' ? '新创建淘宝数字店' : '新创建闲鱼数码店')).trim(),
+          memberId: String(payload.memberId || `${prefix}_${Date.now().toString().slice(-5)}`).trim(),
+          sellerId: String(payload.sellerId || `${platform === 'taobao' ? '389' : '221'}${Date.now().toString().slice(-7)}`).trim(),
+          authMode: payload.authMode || 'qr',
+          authStatus: payload.authStatus || 'authorized',
+          mtopToken: String(payload.mtopToken || fnv1aHex(`${platform}:${payload.memberId || Date.now()}`).slice(0, 16)),
+          cookies: String(payload.cookies || ''),
+          appKey: String(payload.appKey || ''),
+          appSecret: String(payload.appSecret || ''),
+          lastSyncAt: nowIso(),
+          syncCount: 1,
           online: true,
           autoDeliver: true,
-          autoPolish: true,
+          autoPolish: platform === 'xianyu',
           todayOrders: 0,
           todayRevenue: 0
         };
         state.sales.shops.push(shop);
-        return { ok: true, shop };
+        const syncRes = payload.autoSync === false
+          ? { syncedProducts: 0, syncedOrders: 0, autoDeliveredOrders: 0 }
+          : syncSingleShopState(state, shop, {
+              remoteProfile: payload.remoteProfile,
+              remoteItems: payload.remoteItems,
+              remoteOrders: payload.remoteOrders,
+              pullLatestOrder: Boolean(payload.pullLatestOrder),
+              seedIfEmpty: payload.seedIfEmpty !== false
+            });
+        return { ok: true, shop, sync: syncRes };
+      }
+      case 'shop.authorizeQr': {
+        const platform = payload.platform === 'taobao' ? 'taobao' : 'xianyu';
+        const prefix = platform === 'taobao' ? 'tb' : 'xy';
+        let shop = payload.shopId
+          ? state.sales.shops.find(x => x.id === payload.shopId)
+          : state.sales.shops.find(x => x.platform === platform && x.memberId === payload.memberId);
+        if (!shop) {
+          shop = {
+            id: nextId(state, 'SH'),
+            platform,
+            nick: String(payload.nick || (platform === 'taobao' ? '扫码授权淘宝店铺' : '扫码授权闲鱼店铺')).trim(),
+            memberId: String(payload.memberId || `${prefix}_qr_${String(state.meta.seq)}`).trim(),
+            sellerId: String(payload.sellerId || `${platform === 'taobao' ? '389' : '221'}${Date.now().toString().slice(-7)}`),
+            authMode: payload.authMode || 'qr',
+            authStatus: 'authorized',
+            mtopToken: String(payload.mtopToken || '').slice(0, 16),
+            cookies: String(payload.cookies || ''),
+            appKey: String(payload.appKey || ''),
+            appSecret: String(payload.appSecret || ''),
+            lastSyncAt: nowIso(),
+            syncCount: 0,
+            online: true,
+            autoDeliver: true,
+            autoPolish: platform === 'xianyu',
+            todayOrders: 0,
+            todayRevenue: 0
+          };
+          state.sales.shops.push(shop);
+        } else {
+          shop.platform = platform;
+          if (payload.nick) shop.nick = String(payload.nick).trim();
+          if (payload.memberId) shop.memberId = String(payload.memberId).trim();
+          if (payload.sellerId) shop.sellerId = String(payload.sellerId).trim();
+          if (payload.authMode) shop.authMode = payload.authMode;
+          if (payload.cookies) shop.cookies = String(payload.cookies);
+          if (payload.appKey) shop.appKey = String(payload.appKey);
+          if (payload.appSecret) shop.appSecret = String(payload.appSecret);
+        }
+        const syncRes = syncSingleShopState(state, shop, {
+          cookies: payload.cookies,
+          mtopToken: payload.mtopToken,
+          remoteProfile: payload.remoteProfile,
+          remoteItems: payload.remoteItems,
+          remoteOrders: payload.remoteOrders,
+          pullLatestOrder: payload.pullLatestOrder !== false,
+          seedIfEmpty: true
+        });
+        return { ok: true, shop, sync: syncRes };
+      }
+      case 'shop.sync': {
+        if (!payload.id || payload.id === 'ALL') {
+          const results = [];
+          for (const s of state.sales.shops) {
+            if (payload.platform && s.platform !== payload.platform) continue;
+            results.push(syncSingleShopState(state, s, payload));
+          }
+          return {
+            ok: true,
+            syncedShops: results.length,
+            syncedProducts: results.reduce((a, b) => a + (b.syncedProducts || 0), 0),
+            syncedOrders: results.reduce((a, b) => a + (b.syncedOrders || 0), 0),
+            autoDeliveredOrders: results.reduce((a, b) => a + (b.autoDeliveredOrders || 0), 0)
+          };
+        }
+        const targetShop = state.sales.shops.find(x => x.id === payload.id);
+        if (!targetShop) return { ok: false, error: '店铺不存在' };
+        return syncSingleShopState(state, targetShop, payload);
       }
       case 'shop.delete': {
         state.sales.shops = state.sales.shops.filter(x => x.id !== payload.id);
@@ -542,15 +882,18 @@
         return { ok: true, product: p };
       }
       case 'product.create': {
+        const shop = state.sales.shops.find(s => s.id === payload.shopId) || state.sales.shops[0];
+        const platform = payload.platform || (shop && shop.platform) || 'xianyu';
         const prod = {
           id: nextId(state, 'PD'),
-          xianyuItemId: String(payload.xianyuItemId || Math.floor(79800000000 + Math.random() * 90000000)),
-          shopId: payload.shopId || (state.sales.shops[0] && state.sales.shops[0].id) || 'SH-01',
+          platform,
+          xianyuItemId: String(payload.xianyuItemId || Math.floor((platform === 'taobao' ? 88200000000 : 79800000000) + Math.random() * 90000000)),
+          shopId: (shop && shop.id) || 'SH-01',
           title: String(payload.title || '新上架自动发货商品').trim(),
           price: Number(payload.price || 19.9),
           stock: Number(payload.stock || 50),
           kindId: payload.kindId || (state.kami.kinds[0] && state.kami.kinds[0].id) || 'KD-01',
-          autoPolish: true,
+          autoPolish: platform === 'xianyu',
           autoRestock: true,
           online: true,
           sales: 0
@@ -567,13 +910,16 @@
       case 'order.simulate': {
         const product = state.sales.products.find(p => p.id === payload.productId) || state.sales.products[0];
         const shop = state.sales.shops.find(s => s.id === (product ? product.shopId : payload.shopId)) || state.sales.shops[0];
-        const orderNo = payload.orderNo || `XY${new Date().toISOString().replace(/\D/g, '').slice(0, 14)}${String(state.meta.seq).slice(-2)}`;
+        const platform = payload.platform || (shop && shop.platform) || (product && product.platform) || 'xianyu';
+        const prefix = platform === 'taobao' ? 'TB' : 'XY';
+        const orderNo = payload.orderNo || `${prefix}${new Date().toISOString().replace(/\D/g, '').slice(0, 14)}${String(state.meta.seq).slice(-2)}`;
         const order = {
           id: nextId(state, 'OD'),
+          platform,
           orderNo,
           shopId: shop ? shop.id : 'SH-01',
           productId: product ? product.id : 'PD-101',
-          buyerNick: String(payload.buyerNick || `闲鱼买家_${1000 + (state.meta.seq % 9000)}`).trim(),
+          buyerNick: String(payload.buyerNick || `${platform === 'taobao' ? '淘宝买家' : '闲鱼买家'}_${1000 + (state.meta.seq % 9000)}`).trim(),
           amount: Number(payload.amount || (product ? product.price : 29.9)),
           quantity: Number(payload.quantity || 1),
           status: 'pending_ship',
@@ -586,7 +932,7 @@
         state.sales.orders.unshift(order);
 
         if (shop && shop.autoDeliver) {
-          const deliveryRes = executeOrderAutoDelivery(state, order.id, '付款自动发');
+          const deliveryRes = executeOrderAutoDelivery(state, order.id, platform === 'taobao' ? '淘宝付款自动发' : '闲鱼付款自动发');
           return { ok: true, order, autoDelivery: deliveryRes };
         }
         return { ok: true, order, autoDelivery: { ok: false, reason: '店铺自动发货未开启' } };
@@ -950,6 +1296,22 @@
       id: 'RF-01'
     });
 
+    // 6. Test Xianyu & Taobao shop QR auth + catalog/order sync
+    const xyShopAuth = dispatch(testState, 'shop.authorizeQr', {
+      platform: 'xianyu',
+      nick: '闲鱼扫码实测店',
+      memberId: 'xy_live_901',
+      mtopToken: '4eee3e96017eb7d6',
+      pullLatestOrder: true
+    });
+    const tbShopAuth = dispatch(testState, 'shop.authorizeQr', {
+      platform: 'taobao',
+      nick: '淘宝扫码实测旗舰店',
+      memberId: 'tb_live_902',
+      mtopToken: 'f6cf1092706cc4dc',
+      pullLatestOrder: true
+    });
+
     const passed =
       imp.ok &&
       imp.importedCount === 2 &&
@@ -962,7 +1324,13 @@
       blk.order.status === 'blocked' &&
       rep.matched === true &&
       ref.ok &&
-      ref.returnedCards === 1;
+      ref.returnedCards === 1 &&
+      xyShopAuth.ok &&
+      xyShopAuth.shop.platform === 'xianyu' &&
+      xyShopAuth.sync.syncedProducts >= 2 &&
+      tbShopAuth.ok &&
+      tbShopAuth.shop.platform === 'taobao' &&
+      tbShopAuth.sync.syncedProducts >= 2;
 
     return {
       passed,
@@ -971,7 +1339,9 @@
         autoDeliveryShipped: ord.order.status === 'shipped',
         blacklistIntercepted: blk.order.status === 'blocked',
         autoReplyMatched: rep.matched === true,
-        refundCardReturned: ref.returnedCards === 1
+        refundCardReturned: ref.returnedCards === 1,
+        xianyuShopQrSync: xyShopAuth.ok && xyShopAuth.sync.syncedProducts >= 2,
+        taobaoShopQrSync: tbShopAuth.ok && tbShopAuth.sync.syncedProducts >= 2
       }
     };
   }

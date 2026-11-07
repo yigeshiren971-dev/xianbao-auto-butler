@@ -6,6 +6,7 @@ const path = require('path');
 
 const root = path.resolve(__dirname, '..');
 const css = fs.readFileSync(path.join(root, 'src/web/styles.css'), 'utf8');
+const platformJs = fs.readFileSync(path.join(root, 'src/core/platform-connector.js'), 'utf8');
 const engineJs = fs.readFileSync(path.join(root, 'src/core/engine.js'), 'utf8');
 const appJs = fs.readFileSync(path.join(root, 'src/web/app.js'), 'utf8');
 
@@ -21,6 +22,9 @@ ${css}
 </head>
 <body>
   <div id="app"></div>
+  <script>
+${platformJs}
+  </script>
   <script>
 ${engineJs}
   </script>

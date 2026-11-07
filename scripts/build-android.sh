@@ -8,6 +8,7 @@ UNSIGNED_APK="$OUT_DIR/unsigned.apk"
 KEYSTORE="$OUT_DIR/xianbao-release.jks"
 
 mkdir -p "$OUT_DIR"
+node -e "const fs=require('fs'); for(const f of ['$UNSIGNED_APK','$APK_OUT','$KEYSTORE']) fs.rmSync(f,{force:true});"
 
 node "$ROOT/scripts/build-web-bundle.js"
 cp "$ROOT/dist/web/index.html" "$ROOT/platforms/android/apktool-src/assets/index.html"

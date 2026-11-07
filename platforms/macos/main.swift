@@ -1,7 +1,7 @@
 import Cocoa
 import WebKit
 
-class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDelegate {
+class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDelegate, WKScriptMessageHandler {
     var window: NSWindow!
     var webView: WKWebView!
 
@@ -21,6 +21,27 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
 
         let config = WKWebViewConfiguration()
         config.preferences.setValue(true, forKey: "developerExtrasEnabled")
+        let contentController = WKUserContentController()
+        contentController.add(self, name: "xianbaoBridge")
+        let bridgeJs = """
+        window.__XIANBAO_PENDING_REQ__ = {};
+        window.__XIANBAO_NATIVE_FETCH__ = function(opts) {
+            return new Promise(function(resolve) {
+                var reqId = 'req_' + Date.now() + '_' + Math.random().toString(36).slice(2);
+                window.__XIANBAO_PENDING_REQ__[reqId] = resolve;
+                window.webkit.messageHandlers.xianbaoBridge.postMessage({
+                    reqId: reqId,
+                    url: opts.url || '',
+                    method: opts.method || 'GET',
+                    headers: opts.headers || {},
+                    body: opts.body || ''
+                });
+            });
+        };
+        """
+        let userScript = WKUserScript(source: bridgeJs, injectionTime: .atDocumentStart, forMainFrameOnly: false)
+        contentController.addUserScript(userScript)
+        config.userContentController = contentController
 
         webView = WKWebView(frame: rect, configuration: config)
         webView.uiDelegate = self
@@ -35,6 +56,57 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
             let url = URL(fileURLWithPath: htmlPath)
             webView.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
         }
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.name == "xianbaoBridge",
+              let dict = message.body as? [String: Any],
+              let reqId = dict["reqId"] as? String,
+              let urlStr = dict["url"] as? String,
+              let url = URL(string: urlStr) else {
+            return
+        }
+
+        let method = (dict["method"] as? String) ?? "GET"
+        let headers = (dict["headers"] as? [String: String]) ?? [:]
+        let bodyStr = (dict["body"] as? String) ?? ""
+
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.httpShouldHandleCookies = false
+        for (k, v) in headers {
+            request.setValue(v, forHTTPHeaderField: k)
+        }
+        if !bodyStr.isEmpty && method != "GET" && method != "HEAD" {
+            request.httpBody = bodyStr.data(using: .utf8)
+        }
+
+        URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
+            let httpResp = response as? HTTPURLResponse
+            let status = httpResp?.statusCode ?? 0
+            let text = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+            var setCookies: [String] = []
+            if let headerFields = httpResp?.allHeaderFields {
+                for (k, v) in headerFields {
+                    if String(describing: k).lowercased() == "set-cookie" {
+                        setCookies.append(String(describing: v))
+                    }
+                }
+            }
+            let payload: [String: Any] = [
+                "ok": (status >= 200 && status < 400 && error == nil),
+                "status": status,
+                "text": text,
+                "setCookies": setCookies
+            ]
+            if let jsonData = try? JSONSerialization.data(withJSONObject: payload),
+               let jsonStr = String(data: jsonData, encoding: .utf8) {
+                DispatchQueue.main.async {
+                    let js = "if(window.__XIANBAO_PENDING_REQ__ && window.__XIANBAO_PENDING_REQ__['\(reqId)']){window.__XIANBAO_PENDING_REQ__['\(reqId)'](\(jsonStr));delete window.__XIANBAO_PENDING_REQ__['\(reqId)'];}"
+                    self?.webView.evaluateJavaScript(js, completionHandler: nil)
+                }
+            }
+        }.resume()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {

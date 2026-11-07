@@ -7,6 +7,7 @@ STAGE_DIR="$OUT_DIR/stage"
 APP_DIR="$STAGE_DIR/Payload/XianBaoAutoButler.app"
 IPA_PATH="$OUT_DIR/XianBao-Auto-Butler-1.0.0-iOS.ipa"
 
+node -e "const fs=require('fs'); fs.rmSync('$OUT_DIR',{recursive:true,force:true});"
 mkdir -p "$APP_DIR"
 
 node "$ROOT/scripts/build-web-bundle.js"
