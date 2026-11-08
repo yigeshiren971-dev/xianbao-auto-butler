@@ -117,13 +117,35 @@ const Platform = require('../src/core/platform-connector');
   for (const forbidden of ['分销功能', '开放平台', '资金中心', '严选招募', '回收店铺', '第三方应用']) {
     assert.strictEqual(appJs.includes(forbidden), false, `Forbidden module "${forbidden}" must not appear in UI`);
   }
-  for (const mockStr of ['模拟', '闲鱼优选数码店', '极客数码淘宝专营店', 'xy_pro_778', 'PLUS-2026-9001']) {
+  for (const mockStr of ['模拟', 'order.simulate', '闲鱼优选数码店', '极客数码淘宝专营店', '闲宝严选数码旗舰', 'xy_pro_778', 'PLUS-2026-9001']) {
     assert.strictEqual(appJs.includes(mockStr), false, `Mock string "${mockStr}" must not appear in UI`);
     assert.strictEqual(engineJs.includes(mockStr), false, `Mock string "${mockStr}" must not appear in Engine`);
   }
 
+  // 6.5 Verify product operations on synced products (bindKind, update, polishOne) & shop.update
+  const bindRes = Engine.dispatch(st, 'product.bindKind', { id: prodA.id, kindId: k1.id });
+  assert.strictEqual(bindRes.ok, true);
+  assert.strictEqual(bindRes.product.kindId, k1.id);
+  const updProdRes = Engine.dispatch(st, 'product.update', { id: prodA.id, price: 25.5, stock: 88, title: '实测商品A-改价' });
+  assert.strictEqual(updProdRes.ok, true);
+  assert.strictEqual(updProdRes.product.price, 25.5);
+  assert.strictEqual(updProdRes.product.stock, 88);
+  const polRes = Engine.dispatch(st, 'product.polishOne', { id: prodA.id });
+  assert.strictEqual(polRes.ok, true);
+  const updShopRes = Engine.dispatch(st, 'shop.update', { id: createdXy.shop.id, nick: '实测闲鱼店-已更新' });
+  assert.strictEqual(updShopRes.ok, true);
+  assert.strictEqual(updShopRes.shop.nick, '实测闲鱼店-已更新');
+
   // 7. Verify Platform Connector: MD5, QR SVG, Live Xianyu & Taobao QR + MTOP Sync
   assert.strictEqual(Platform.md5Hex('abc'), '900150983cd24fb0d6963f7d28e17f72');
+  const mergedMulti = Platform.mergeCookies('', [
+    'XSRF-TOKEN=abc; Path=/; HttpOnly, cookie2=def123; Domain=.goofish.com; Path=/; HttpOnly, t=xyz; Expires=Sat, 06-Feb-2027 08:59:26 GMT; Path=/, unb=2200112233; Path=/, tracknick=real_seller; Path=/'
+  ]);
+  const parsedProfile = Platform.extractProfileFromCookies(mergedMulti, 'xianyu');
+  assert.strictEqual(parsedProfile.userId, '2200112233');
+  assert.strictEqual(parsedProfile.nick, 'real_seller');
+  assert.strictEqual(parsedProfile.hasSession, true);
+
   const xyQr = await Platform.generatePlatformQr('xianyu');
   const tbQr = await Platform.generatePlatformQr('taobao');
   assert.strictEqual(xyQr.ok, true);
@@ -136,5 +158,5 @@ const Platform = require('../src/core/platform-connector');
   assert.strictEqual(xyPoll.ok, true);
   assert.strictEqual(tbPoll.ok, true);
 
-  console.log('ALL TESTS PASSED (Production Zero-Mock v1.2.0 verified — Xianyu & Taobao QR + MTOP Sync ready)');
+  console.log('ALL TESTS PASSED (Production Final v2.0.0 verified — Zero-Mock + Xianyu/Taobao Scannable QR + Full Shop Sync & Operations ready)');
 })();

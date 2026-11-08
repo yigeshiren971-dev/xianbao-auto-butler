@@ -74,23 +74,40 @@ const server = http.createServer((req, res) => {
 
   if (req.method === 'POST' && url.pathname === '/api/platform/proxy') {
     readJsonBody(req).then(async parsed => {
-      const targetUrl = String(parsed.url || '');
+      let targetUrl = String(parsed.url || '');
       if (!/^https:\/\/([a-z0-9.-]+\.)?(goofish\.com|taobao\.com|goofish\.pro|alibaba\.com)\//i.test(targetUrl)) {
         return sendJson(res, 400, { ok: false, error: 'Unsupported target host' });
       }
-      const method = (parsed.method || 'GET').toUpperCase();
+      let method = (parsed.method || 'GET').toUpperCase();
       const headers = Object.assign({
         'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'
       }, parsed.headers || {});
-      const fetchOpts = { method, headers };
-      if (parsed.body && method !== 'GET' && method !== 'HEAD') {
-        fetchOpts.body = parsed.body;
+      let body = parsed.body;
+      const setCookies = [];
+      let r = null;
+      for (let hop = 0; hop < 5; hop++) {
+        const fetchOpts = { method, headers, redirect: 'manual' };
+        if (body && method !== 'GET' && method !== 'HEAD') {
+          fetchOpts.body = body;
+        }
+        r = await fetch(targetUrl, fetchOpts);
+        const hopCookies = typeof r.headers.getSetCookie === 'function' ? r.headers.getSetCookie() : [];
+        if (hopCookies.length) {
+          setCookies.push(...hopCookies);
+          headers.Cookie = Platform.mergeCookies(headers.Cookie || '', hopCookies);
+        }
+        const loc = r.headers.get('location');
+        if ([301, 302, 303, 307, 308].includes(r.status) && loc) {
+          targetUrl = new URL(loc, targetUrl).toString();
+          method = 'GET';
+          body = null;
+          continue;
+        }
+        break;
       }
-      const r = await fetch(targetUrl, fetchOpts);
       const text = await r.text();
       let json = null;
       try { json = JSON.parse(text); } catch (_) {}
-      const setCookies = typeof r.headers.getSetCookie === 'function' ? r.headers.getSetCookie() : [];
       return sendJson(res, 200, {
         proxied: true,
         ok: r.ok,

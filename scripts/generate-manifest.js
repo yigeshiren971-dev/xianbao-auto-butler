@@ -26,11 +26,11 @@ const manifest = {
   publishedAt: new Date().toISOString(),
   repository: 'https://github.com/yigeshiren971-dev/xianbao-auto-butler',
   packages: {
-    macos: sha256File('dist/releases/macos/XianBao-Auto-Butler-1.0.0-macOS-arm64.dmg'),
-    windowsSetup: sha256File('dist/releases/windows/XianBao-Auto-Butler-1.0.0-Windows-x64-Setup.exe'),
-    windowsPortable: sha256File('dist/releases/windows/XianBao-Auto-Butler-1.0.0-Windows-x64-Portable.zip'),
-    androidApk: sha256File('dist/releases/android/XianBao-Auto-Butler-1.0.0-Android.apk'),
-    iosIpa: sha256File('dist/releases/ios/XianBao-Auto-Butler-1.0.0-iOS.ipa')
+    macos: sha256File('dist/releases/macos/XianBao-Auto-Butler-2.0.0-macOS-arm64.dmg'),
+    windowsSetup: sha256File('dist/releases/windows/XianBao-Auto-Butler-2.0.0-Windows-x64-Setup.exe'),
+    windowsPortable: sha256File('dist/releases/windows/XianBao-Auto-Butler-2.0.0-Windows-x64-Portable.zip'),
+    androidApk: sha256File('dist/releases/android/XianBao-Auto-Butler-2.0.0-Android.apk'),
+    iosIpa: sha256File('dist/releases/ios/XianBao-Auto-Butler-2.0.0-iOS.ipa')
   }
 };
 

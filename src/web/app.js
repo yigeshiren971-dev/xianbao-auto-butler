@@ -3,12 +3,13 @@
 
   const Engine = window.XianBaoEngine;
   const Platform = window.XianBaoPlatform;
-  const STORAGE_KEY = 'xianbao_prod_v1_2';
+  const STORAGE_KEY = 'xianbao_prod_v2_0';
 
   function loadState() {
     try {
       localStorage.removeItem('xianbao_state_v1');
       localStorage.removeItem('xianbao_state_v1_1');
+      localStorage.removeItem('xianbao_prod_v1_2');
       const raw = localStorage.getItem(STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
@@ -28,6 +29,9 @@
   let state = loadState();
   let searchQuery = '';
   let activeModal = null;
+  let editingShopId = '';
+  let editingProductId = '';
+  let statusNotice = '就绪';
   let autoReplyTestInput = '';
   let autoReplyTestResult = null;
   let qrPollTimer = null;
@@ -178,7 +182,7 @@
     qrModalState.syncing = false;
     activeModal = null;
 
-    return execDispatch('shop.authorizeQr', {
+    const authOut = execDispatch('shop.authorizeQr', {
       shopId: qrModalState.shopId || undefined,
       platform: qrModalState.platform,
       nick: qrModalState.nick,
@@ -190,23 +194,51 @@
       mtopToken: (remote.remoteProfile && remote.remoteProfile.mtopToken) || '',
       remoteProfile: remote.remoteProfile,
       remoteItems: remote.remoteItems,
-      remoteOrders: remote.remoteOrders
+      remoteOrders: remote.remoteOrders,
+      remoteRefunds: remote.remoteRefunds
     });
+
+    if (authOut && authOut.ok && authOut.sync) {
+      await pushAutoDeliveredOrders(authOut.shop, authOut.sync.autoDeliveredList);
+      statusNotice = `已授权并同步 [${authOut.shop.nick}] · 商品 ${authOut.sync.syncedProducts || 0} · 订单 ${authOut.sync.syncedOrders || 0}`;
+      render();
+    }
+    return authOut;
+  }
+
+  async function pushAutoDeliveredOrders(shop, autoDeliveredList) {
+    if (!Platform || !shop || !Array.isArray(autoDeliveredList) || !autoDeliveredList.length) return;
+    for (const item of autoDeliveredList) {
+      const ord = state.sales.orders.find(o => o.id === item.orderId || o.orderNo === item.orderNo);
+      if (ord) {
+        try {
+          await Platform.deliverRemoteOrder(shop, ord, item.message);
+        } catch (_) {}
+      }
+    }
   }
 
   async function syncShopWithRemote(shopId) {
+    statusNotice = '正在同步平台店铺数据...';
+    render();
     if (!shopId || shopId === 'ALL') {
+      let totalProds = 0;
+      let totalOrds = 0;
       for (const s of state.sales.shops) {
         if (Platform) {
           try {
             const rem = await Platform.fetchShopRemoteData(s);
-            Engine.dispatch(state, 'shop.sync', {
+            const sOut = Engine.dispatch(state, 'shop.sync', {
               id: s.id,
               cookies: rem.cookies,
               remoteProfile: rem.remoteProfile,
               remoteItems: rem.remoteItems,
-              remoteOrders: rem.remoteOrders
+              remoteOrders: rem.remoteOrders,
+              remoteRefunds: rem.remoteRefunds
             });
+            totalProds += (sOut.syncedProducts || 0);
+            totalOrds += (sOut.syncedOrders || 0);
+            await pushAutoDeliveredOrders(s, sOut.autoDeliveredList);
           } catch (_) {
             Engine.dispatch(state, 'shop.sync', { id: s.id });
           }
@@ -214,6 +246,7 @@
           Engine.dispatch(state, 'shop.sync', { id: s.id });
         }
       }
+      statusNotice = `已同步 ${state.sales.shops.length} 家店铺 · 商品 ${totalProds} · 订单 ${totalOrds}`;
       saveState();
       render();
       return { ok: true, syncedShops: state.sales.shops.length };
@@ -221,19 +254,26 @@
 
     const shop = state.sales.shops.find(s => s.id === shopId);
     if (!shop) return { ok: false, error: '店铺不存在' };
-    let rem = { cookies: shop.cookies, remoteProfile: {}, remoteItems: [], remoteOrders: [] };
+    let rem = { cookies: shop.cookies, remoteProfile: {}, remoteItems: [], remoteOrders: [], remoteRefunds: [] };
     if (Platform) {
       try {
         rem = await Platform.fetchShopRemoteData(shop);
       } catch (_) {}
     }
-    return execDispatch('shop.sync', {
+    const out = execDispatch('shop.sync', {
       id: shop.id,
       cookies: rem.cookies,
       remoteProfile: rem.remoteProfile,
       remoteItems: rem.remoteItems,
-      remoteOrders: rem.remoteOrders
+      remoteOrders: rem.remoteOrders,
+      remoteRefunds: rem.remoteRefunds
     });
+    if (out && out.ok) {
+      await pushAutoDeliveredOrders(shop, out.autoDeliveredList);
+      statusNotice = `已同步 [${shop.nick}] · 商品 ${out.syncedProducts || 0} · 订单 ${out.syncedOrders || 0}`;
+      render();
+    }
+    return out;
   }
 
   function saveState() {
@@ -339,6 +379,9 @@
     if (v === 'orders') {
       btns.push(`<button class="btn" id="btn-sync-orders" data-ax="sync-orders">同步平台订单</button>`);
       btns.push(`<button class="btn btn-primary" data-modal="newOrder" data-ax="create-order">+ 手动录单发卡</button>`);
+    }
+    if (v === 'refunds') {
+      btns.push(`<button class="btn" id="btn-sync-refunds" data-ax="sync-refunds">同步平台售后</button>`);
     }
     if (v === 'kinds') {
       btns.push(`<button class="btn btn-primary" data-modal="newKind">+ 新建卡种</button>`);
@@ -463,6 +506,7 @@
                   <td>
                     <button class="btn btn-sm btn-primary" data-qr-shop="${esc(s.id)}">扫码登录</button>
                     <button class="btn btn-sm" data-sync-shop="${esc(s.id)}">同步</button>
+                    <button class="btn btn-sm" data-edit-shop="${esc(s.id)}">配置</button>
                     <button class="btn btn-sm" data-action="shop.toggleOnline" data-id="${esc(s.id)}">${s.online ? '下线' : '上线'}</button>
                     <button class="btn btn-sm btn-danger" data-action="shop.delete" data-id="${esc(s.id)}">解绑</button>
                   </td>
@@ -498,8 +542,10 @@
             <tbody>
               ${list.length ? list.map(p => {
                 const shop = state.sales.shops.find(s => s.id === p.shopId);
-                const kind = state.kami.kinds.find(k => k.id === p.kindId);
                 const plat = p.platform || (shop && shop.platform) || 'xianyu';
+                const kindOptions = `<option value="">未绑定卡种</option>` + state.kami.kinds.map(k =>
+                  `<option value="${esc(k.id)}" ${p.kindId === k.id ? 'selected' : ''}>${esc(k.name)}</option>`
+                ).join('');
                 return `
                   <tr>
                     <td><span class="plat-tag ${plat === 'taobao' ? 'plat-taobao' : 'plat-xianyu'}">${plat === 'taobao' ? '淘宝' : '闲鱼'}</span></td>
@@ -508,12 +554,16 @@
                     <td>${esc(shop ? shop.nick : (p.shopId || '—'))}</td>
                     <td class="mono">¥${Number(p.price).toFixed(2)}</td>
                     <td class="mono">${p.stock}</td>
-                    <td>${esc(kind ? kind.name : (p.kindId || '未绑定'))}</td>
+                    <td><select class="select-inline" style="height:24px; width:142px;" data-bind-kind-prod="${esc(p.id)}">${kindOptions}</select></td>
                     <td><button class="switch ${p.autoPolish ? 'on' : ''}" data-action="product.togglePolish" data-id="${esc(p.id)}"></button></td>
                     <td><button class="switch ${p.autoRestock ? 'on' : ''}" data-action="product.toggleRestock" data-id="${esc(p.id)}"></button></td>
                     <td><button class="switch ${p.online ? 'on' : ''}" data-action="product.toggleOnline" data-id="${esc(p.id)}"></button></td>
                     <td class="mono">${p.sales}</td>
-                    <td><button class="btn btn-sm btn-danger" data-action="product.delete" data-id="${esc(p.id)}">删除</button></td>
+                    <td>
+                      <button class="btn btn-sm" data-polish-prod="${esc(p.id)}">擦亮</button>
+                      <button class="btn btn-sm" data-edit-prod="${esc(p.id)}">编辑</button>
+                      <button class="btn btn-sm btn-danger" data-action="product.delete" data-id="${esc(p.id)}">删除</button>
+                    </td>
                   </tr>
                 `;
               }).join('') : `<tr><td colspan="12" class="empty-cell">暂无商品，绑定店铺后可点击「同步平台商品」或「+ 新建商品」</td></tr>`}
@@ -568,8 +618,9 @@
                     <td class="mono">${esc(o.createdAt)}</td>
                     <td>
                       ${o.status === 'pending_ship'
-                        ? `<button class="btn btn-sm btn-primary" data-action="order.deliverManual" data-id="${esc(o.id)}">立即发卡</button>`
-                        : `<button class="btn btn-sm" data-action="order.resendMessage" data-id="${esc(o.id)}">补发</button>`}
+                        ? `<button class="btn btn-sm btn-primary" data-deliver-order="${esc(o.id)}">立即发卡</button>`
+                        : `<button class="btn btn-sm" data-resend-order="${esc(o.id)}">补发</button>
+                           <button class="btn btn-sm" data-copy-order="${esc(o.id)}">复制</button>`}
                     </td>
                   </tr>
                 `;
@@ -616,7 +667,7 @@
                   <td class="mono">${esc(r.createdAt)}</td>
                   <td>
                     ${r.status === 'pending'
-                      ? `<button class="btn btn-sm btn-primary" data-action="refund.agreeAndReturnCard" data-id="${esc(r.id)}">同意并退卡回库</button>
+                      ? `<button class="btn btn-sm btn-primary" data-agree-refund="${esc(r.id)}">同意并退卡回库</button>
                          <button class="btn btn-sm btn-danger" data-action="refund.reject" data-id="${esc(r.id)}">拒绝</button>`
                       : `<span class="mono">已闭环</span>`}
                   </td>
@@ -1257,6 +1308,7 @@
                     </div>
                     <div style="display:flex; gap:8px;">
                       <button class="btn btn-sm" id="btn-refresh-qr">刷新二维码</button>
+                      <button class="btn btn-sm btn-primary" id="btn-native-auth-win">安全登录窗</button>
                       <button class="btn btn-sm" id="btn-open-oauth">官方OAuth页</button>
                     </div>
                   </div>
@@ -1298,16 +1350,81 @@
               <div class="field-row"><span class="field-label">商品标题</span><input id="m-title" class="input-inline" placeholder="输入商品标题" value="" /></div>
               <div class="field-row"><span class="field-label">平台宝贝ID</span><input id="m-xianyuItemId" class="input-inline" placeholder="选填：闲鱼或淘宝 itemId" value="" /></div>
               <div class="field-row"><span class="field-label">售价</span><input id="m-price" type="number" class="input-inline" placeholder="0.00" value="" /></div>
+              <div class="field-row"><span class="field-label">库存</span><input id="m-stock" type="number" class="input-inline" placeholder="100" value="100" /></div>
               <div class="field-row">
                 <span class="field-label">所属店铺</span>
                 <select id="m-shopId" class="select-inline">${state.sales.shops.map(s => `<option value="${esc(s.id)}">${esc(s.nick)}</option>`).join('')}</select>
               </div>
               <div class="field-row">
                 <span class="field-label">绑定卡种</span>
-                <select id="m-kindId" class="select-inline">${state.kami.kinds.map(k => `<option value="${esc(k.id)}">${esc(k.name)}</option>`).join('')}</select>
+                <select id="m-kindId" class="select-inline"><option value="">未绑定</option>${state.kami.kinds.map(k => `<option value="${esc(k.id)}">${esc(k.name)}</option>`).join('')}</select>
               </div>
             </div>
             <div class="modal-footer"><button class="btn btn-primary" id="modal-submit-product">保存</button></div>
+          </div>
+        </div>
+      `;
+    }
+
+    if (activeModal === 'editShop') {
+      const shop = state.sales.shops.find(s => s.id === editingShopId);
+      if (!shop) return '';
+      return `
+        <div class="modal-backdrop" id="modal-backdrop">
+          <div class="modal-card">
+            <div class="modal-header"><span>店铺配置 · ${esc(shop.nick)}</span><button class="btn btn-sm" id="modal-close">关闭</button></div>
+            <div class="modal-body">
+              <div class="field-row">
+                <span class="field-label">所属平台</span>
+                <select id="m-edit-platform" class="select-inline">
+                  <option value="xianyu" ${shop.platform !== 'taobao' ? 'selected' : ''}>闲鱼 (Goofish)</option>
+                  <option value="taobao" ${shop.platform === 'taobao' ? 'selected' : ''}>淘宝 (Taobao)</option>
+                </select>
+              </div>
+              <div class="field-row"><span class="field-label">店铺名称</span><input id="m-edit-nick" class="input-inline" value="${esc(shop.nick)}" /></div>
+              <div class="field-row"><span class="field-label">卖家账号</span><input id="m-edit-memberId" class="input-inline" value="${esc(shop.memberId)}" /></div>
+              <div class="field-row"><span class="field-label">卖家UID</span><input id="m-edit-sellerId" class="input-inline" value="${esc(shop.sellerId || '')}" /></div>
+              <div class="field-row"><span class="field-label">AppKey</span><input id="m-edit-appKey" class="input-inline" value="${esc(shop.appKey || '')}" placeholder="选填：卖家接口 AppKey" /></div>
+              <div class="field-row"><span class="field-label">AppSecret</span><input id="m-edit-appSecret" class="input-inline" value="${esc(shop.appSecret || '')}" placeholder="选填：卖家接口 AppSecret" /></div>
+              <textarea id="m-edit-cookies" class="textarea-block" style="height: 80px;" placeholder="店铺登录 Cookie 凭证">${esc(shop.cookies || '')}</textarea>
+            </div>
+            <div class="modal-footer">
+              <button class="btn btn-primary" id="modal-submit-edit-shop">保存并同步店铺</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    if (activeModal === 'editProduct') {
+      const prod = state.sales.products.find(p => p.id === editingProductId);
+      if (!prod) return '';
+      return `
+        <div class="modal-backdrop" id="modal-backdrop">
+          <div class="modal-card">
+            <div class="modal-header"><span>编辑商品 · ${esc(prod.id)}</span><button class="btn btn-sm" id="modal-close">关闭</button></div>
+            <div class="modal-body">
+              <div class="field-row"><span class="field-label">商品标题</span><input id="m-edit-prod-title" class="input-inline" value="${esc(prod.title)}" /></div>
+              <div class="field-row"><span class="field-label">平台宝贝ID</span><input id="m-edit-prod-itemId" class="input-inline" value="${esc(prod.xianyuItemId || '')}" /></div>
+              <div class="field-row"><span class="field-label">售价</span><input id="m-edit-prod-price" type="number" class="input-inline" value="${Number(prod.price || 0)}" /></div>
+              <div class="field-row"><span class="field-label">库存</span><input id="m-edit-prod-stock" type="number" class="input-inline" value="${Number(prod.stock || 0)}" /></div>
+              <div class="field-row">
+                <span class="field-label">所属店铺</span>
+                <select id="m-edit-prod-shopId" class="select-inline">
+                  ${state.sales.shops.map(s => `<option value="${esc(s.id)}" ${prod.shopId === s.id ? 'selected' : ''}>${esc(s.nick)}</option>`).join('')}
+                </select>
+              </div>
+              <div class="field-row">
+                <span class="field-label">绑定卡种</span>
+                <select id="m-edit-prod-kindId" class="select-inline">
+                  <option value="">未绑定</option>
+                  ${state.kami.kinds.map(k => `<option value="${esc(k.id)}" ${prod.kindId === k.id ? 'selected' : ''}>${esc(k.name)}</option>`).join('')}
+                </select>
+              </div>
+            </div>
+            <div class="modal-footer">
+              <button class="btn btn-primary" id="modal-submit-edit-prod">保存并同步至平台</button>
+            </div>
           </div>
         </div>
       `;
@@ -1476,7 +1593,7 @@
           ${sidebarHtml}
           <div class="sidebar-footer">
             <span class="mono">v${esc(state.meta.version)}</span>
-            <span class="status-cell"><span class="dot dot-ok"></span>就绪</span>
+            <span class="status-cell" title="${esc(statusNotice)}"><span class="dot dot-ok"></span>${esc(statusNotice.slice(0, 14))}</span>
           </div>
         </aside>
         <main class="workspace">
@@ -1589,14 +1706,20 @@
 
     const subOrder = document.getElementById('modal-submit-order');
     if (subOrder) {
-      subOrder.onclick = () => {
+      subOrder.onclick = async () => {
         const productId = document.getElementById('m-productId').value;
         const orderNoEl = document.getElementById('m-orderNo');
         const orderNo = orderNoEl ? orderNoEl.value.trim() : '';
         const buyerNick = document.getElementById('m-buyerNick').value;
         const quantity = Number(document.getElementById('m-quantity').value || 1);
         activeModal = null;
-        execDispatch('order.create', { productId, orderNo, buyerNick, quantity });
+        const out = execDispatch('order.create', { productId, orderNo, buyerNick, quantity });
+        if (out && out.ok && out.order && out.order.status === 'shipped' && Platform) {
+          const shop = state.sales.shops.find(s => s.id === out.order.shopId);
+          if (shop) {
+            try { await Platform.deliverRemoteOrder(shop, out.order, out.order.deliveredMessage); } catch (_) {}
+          }
+        }
       };
     }
 
@@ -1637,7 +1760,8 @@
           mtopToken: (remote.remoteProfile && remote.remoteProfile.mtopToken) || '',
           remoteProfile: remote.remoteProfile,
           remoteItems: remote.remoteItems,
-          remoteOrders: remote.remoteOrders
+          remoteOrders: remote.remoteOrders,
+          remoteRefunds: remote.remoteRefunds
         });
       };
     }
@@ -1681,6 +1805,149 @@
       };
     });
 
+    document.querySelectorAll('[data-edit-shop]').forEach(btn => {
+      btn.onclick = () => {
+        editingShopId = btn.getAttribute('data-edit-shop');
+        activeModal = 'editShop';
+        render();
+      };
+    });
+
+    const subEditShop = document.getElementById('modal-submit-edit-shop');
+    if (subEditShop) {
+      subEditShop.onclick = async () => {
+        const platform = document.getElementById('m-edit-platform').value;
+        const nick = document.getElementById('m-edit-nick').value;
+        const memberId = document.getElementById('m-edit-memberId').value;
+        const sellerId = document.getElementById('m-edit-sellerId').value;
+        const appKey = document.getElementById('m-edit-appKey').value;
+        const appSecret = document.getElementById('m-edit-appSecret').value;
+        const cookies = document.getElementById('m-edit-cookies').value;
+        const targetId = editingShopId;
+        activeModal = null;
+        execDispatch('shop.update', { id: targetId, platform, nick, memberId, sellerId, appKey, appSecret, cookies });
+        await syncShopWithRemote(targetId);
+      };
+    }
+
+    document.querySelectorAll('[data-bind-kind-prod]').forEach(sel => {
+      sel.onchange = e => {
+        const id = sel.getAttribute('data-bind-kind-prod');
+        const kindId = e.target.value;
+        execDispatch('product.bindKind', { id, kindId });
+        statusNotice = kindId ? '已绑定商品自动发卡规则' : '已解除商品卡种绑定';
+        render();
+      };
+    });
+
+    document.querySelectorAll('[data-polish-prod]').forEach(btn => {
+      btn.onclick = async () => {
+        const id = btn.getAttribute('data-polish-prod');
+        const prod = state.sales.products.find(p => p.id === id);
+        if (!prod) return;
+        const shop = state.sales.shops.find(s => s.id === prod.shopId);
+        if (Platform && shop) {
+          try { await Platform.polishRemoteProduct(shop, prod); } catch (_) {}
+        }
+        execDispatch('product.polishOne', { id });
+        statusNotice = `已擦亮商品：${prod.title.slice(0, 10)}`;
+        render();
+      };
+    });
+
+    document.querySelectorAll('[data-edit-prod]').forEach(btn => {
+      btn.onclick = () => {
+        editingProductId = btn.getAttribute('data-edit-prod');
+        activeModal = 'editProduct';
+        render();
+      };
+    });
+
+    const subEditProd = document.getElementById('modal-submit-edit-prod');
+    if (subEditProd) {
+      subEditProd.onclick = async () => {
+        const title = document.getElementById('m-edit-prod-title').value;
+        const xianyuItemId = document.getElementById('m-edit-prod-itemId').value;
+        const price = Number(document.getElementById('m-edit-prod-price').value || 0);
+        const stock = Number(document.getElementById('m-edit-prod-stock').value || 0);
+        const shopId = document.getElementById('m-edit-prod-shopId').value;
+        const kindId = document.getElementById('m-edit-prod-kindId').value;
+        const targetId = editingProductId;
+        activeModal = null;
+        const out = execDispatch('product.update', { id: targetId, title, xianyuItemId, price, stock, shopId, kindId });
+        if (out && out.ok && out.product && Platform) {
+          const shop = state.sales.shops.find(s => s.id === out.product.shopId);
+          if (shop) {
+            try { await Platform.updateRemoteProduct(shop, out.product); } catch (_) {}
+          }
+        }
+        statusNotice = '已更新商品配置并同步';
+        render();
+      };
+    }
+
+    document.querySelectorAll('[data-deliver-order]').forEach(btn => {
+      btn.onclick = async () => {
+        const id = btn.getAttribute('data-deliver-order');
+        const out = execDispatch('order.deliverManual', { id });
+        if (out && out.ok && out.order && Platform) {
+          const shop = state.sales.shops.find(s => s.id === out.order.shopId);
+          if (shop) {
+            try { await Platform.deliverRemoteOrder(shop, out.order, out.order.deliveredMessage); } catch (_) {}
+          }
+          statusNotice = `订单 ${out.order.orderNo} 已发货`;
+        } else if (out && out.reason) {
+          statusNotice = `发卡失败：${out.reason}`;
+        }
+        render();
+      };
+    });
+
+    document.querySelectorAll('[data-resend-order]').forEach(btn => {
+      btn.onclick = async () => {
+        const id = btn.getAttribute('data-resend-order');
+        const out = execDispatch('order.resendMessage', { id });
+        if (out && out.ok && out.order && Platform) {
+          const shop = state.sales.shops.find(s => s.id === out.order.shopId);
+          if (shop) {
+            try { await Platform.deliverRemoteOrder(shop, out.order, out.order.deliveredMessage); } catch (_) {}
+          }
+          statusNotice = `已重新推送卡密：${out.order.orderNo}`;
+          render();
+        }
+      };
+    });
+
+    document.querySelectorAll('[data-copy-order]').forEach(btn => {
+      btn.onclick = () => {
+        const id = btn.getAttribute('data-copy-order');
+        const ord = state.sales.orders.find(o => o.id === id);
+        if (ord && ord.deliveredMessage && navigator.clipboard) {
+          navigator.clipboard.writeText(ord.deliveredMessage).catch(() => {});
+          statusNotice = '已复制发货内容到剪贴板';
+          render();
+        }
+      };
+    });
+
+    document.querySelectorAll('[data-agree-refund]').forEach(btn => {
+      btn.onclick = async () => {
+        const id = btn.getAttribute('data-agree-refund');
+        const rf = state.sales.refunds.find(r => r.id === id);
+        if (rf && Platform) {
+          const shop = state.sales.shops.find(s => s.id === rf.shopId);
+          if (shop) {
+            try { await Platform.agreeRemoteRefund(shop, rf); } catch (_) {}
+          }
+        }
+        const out = execDispatch('refund.agreeAndReturnCard', { id });
+        if (out && out.ok) {
+          statusNotice = `已同意退款并退回 ${out.returnedCards || 0} 张卡密`;
+          render();
+        }
+      };
+    });
+
     const btnSyncAllShops = document.getElementById('btn-sync-all-shops');
     if (btnSyncAllShops) {
       btnSyncAllShops.onclick = async () => {
@@ -1702,6 +1969,13 @@
       };
     }
 
+    const btnSyncRefunds = document.getElementById('btn-sync-refunds');
+    if (btnSyncRefunds) {
+      btnSyncRefunds.onclick = async () => {
+        await syncShopWithRemote('ALL');
+      };
+    }
+
     document.querySelectorAll('[data-qr-plat]').forEach(btn => {
       btn.onclick = () => {
         const plat = btn.getAttribute('data-qr-plat');
@@ -1717,10 +1991,51 @@
       };
     });
 
+    const qrCookieInput = document.getElementById('qr-shop-cookies');
+    if (qrCookieInput && Platform) {
+      qrCookieInput.oninput = e => {
+        qrModalState.cookies = e.target.value;
+        const prof = Platform.extractProfileFromCookies(qrModalState.cookies, qrModalState.platform);
+        const nickEl = document.getElementById('qr-shop-nick');
+        const memberEl = document.getElementById('qr-shop-member');
+        if (prof.nick && nickEl && !nickEl.value.trim()) {
+          qrModalState.nick = prof.nick;
+          nickEl.value = prof.nick;
+        }
+        if (prof.userId && memberEl && !memberEl.value.trim()) {
+          qrModalState.memberId = prof.userId;
+          memberEl.value = prof.userId;
+        }
+      };
+    }
+
     const btnRefreshQr = document.getElementById('btn-refresh-qr');
     if (btnRefreshQr) {
       btnRefreshQr.onclick = () => {
         initQrSession(qrModalState.platform);
+      };
+    }
+
+    const btnNativeAuthWin = document.getElementById('btn-native-auth-win');
+    if (btnNativeAuthWin && Platform) {
+      btnNativeAuthWin.onclick = async () => {
+        qrModalState.statusText = '正在打开官方安全登录窗口...';
+        render();
+        const res = await Platform.openNativeAuthWindow(qrModalState.platform);
+        if (res && res.ok && res.cookies) {
+          qrModalState.qrCodeStatus = 'CONFIRMED';
+          qrModalState.cookies = res.cookies;
+          if (res.profile && res.profile.nick) qrModalState.nick = res.profile.nick;
+          if (res.profile && res.profile.userId) qrModalState.memberId = res.profile.userId;
+          await completeQrAuthorizationAndSync();
+        } else if (res && res.unsupported && res.url) {
+          window.open(res.url, '_blank');
+          qrModalState.mode = 'cookie';
+          render();
+        } else if (res && res.error) {
+          qrModalState.statusText = res.error;
+          render();
+        }
       };
     }
 
@@ -1749,10 +2064,12 @@
         const xianyuItemIdEl = document.getElementById('m-xianyuItemId');
         const xianyuItemId = xianyuItemIdEl ? xianyuItemIdEl.value.trim() : '';
         const price = Number(document.getElementById('m-price').value || 0);
+        const stockEl = document.getElementById('m-stock');
+        const stock = Number((stockEl && stockEl.value) || 100);
         const shopId = document.getElementById('m-shopId').value;
         const kindId = document.getElementById('m-kindId').value;
         activeModal = null;
-        execDispatch('product.create', { title, xianyuItemId, price, shopId, kindId });
+        execDispatch('product.create', { title, xianyuItemId, price, stock, shopId, kindId });
       };
     }
 

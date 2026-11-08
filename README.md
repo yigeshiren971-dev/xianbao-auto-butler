@@ -17,10 +17,10 @@
 
 ## 四端安装包路径
 
-- **macOS**：`dist/releases/macos/闲宝自动管家.app` 与 `dist/releases/macos/XianBao-Auto-Butler-1.0.0-macOS-arm64.dmg`
-- **Windows**：`dist/releases/windows/XianBao-Auto-Butler-1.0.0-Windows-x64-Setup.exe` 与 `XianBao-Auto-Butler-1.0.0-Windows-x64-Portable.zip`
-- **Android**：`dist/releases/android/XianBao-Auto-Butler-1.0.0-Android.apk`
-- **iOS**：`dist/releases/ios/XianBao-Auto-Butler-1.0.0-iOS.ipa` 与 `platforms/ios/XianBaoAutoButler.xcodeproj`
+- **macOS**：`dist/releases/macos/闲宝自动管家.app` 与 `dist/releases/macos/XianBao-Auto-Butler-2.0.0-macOS-arm64.dmg`
+- **Windows**：`dist/releases/windows/XianBao-Auto-Butler-2.0.0-Windows-x64-Setup.exe` 与 `XianBao-Auto-Butler-2.0.0-Windows-x64-Portable.zip`
+- **Android**：`dist/releases/android/XianBao-Auto-Butler-2.0.0-Android.apk`
+- **iOS**：`dist/releases/ios/XianBao-Auto-Butler-2.0.0-iOS.ipa` 与 `platforms/ios/XianBaoAutoButler.xcodeproj`
 
 ## 常用命令与同步升级
 

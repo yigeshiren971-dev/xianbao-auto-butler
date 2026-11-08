@@ -1,9 +1,65 @@
 import Cocoa
 import WebKit
 
-class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDelegate, WKScriptMessageHandler {
+class RedirectCookieCollector: NSObject, URLSessionTaskDelegate {
+    var collectedCookies: [String] = []
+    private let lock = NSLock()
+
+    func harvestCookies(from response: HTTPURLResponse?, url: URL?) {
+        guard let httpResp = response else { return }
+        let targetUrl = url ?? httpResp.url ?? URL(string: "https://passport.goofish.com/")!
+        var stringHeaders: [String: String] = [:]
+        for (k, v) in httpResp.allHeaderFields {
+            stringHeaders[String(describing: k)] = String(describing: v)
+        }
+        let parsed = HTTPCookie.cookies(withResponseHeaderFields: stringHeaders, for: targetUrl)
+        lock.lock()
+        if !parsed.isEmpty {
+            for c in parsed {
+                collectedCookies.append("\(c.name)=\(c.value)")
+            }
+        } else {
+            for (k, v) in httpResp.allHeaderFields {
+                if String(describing: k).lowercased() == "set-cookie" {
+                    collectedCookies.append(String(describing: v))
+                }
+            }
+        }
+        lock.unlock()
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        harvestCookies(from: response, url: task.originalRequest?.url)
+        var nextReq = request
+        nextReq.httpShouldHandleCookies = false
+        lock.lock()
+        let merged = collectedCookies.joined(separator: "; ")
+        lock.unlock()
+        if !merged.isEmpty {
+            if let existing = nextReq.value(forHTTPHeaderField: "Cookie"), !existing.isEmpty {
+                nextReq.setValue("\(existing); \(merged)", forHTTPHeaderField: "Cookie")
+            } else {
+                nextReq.setValue(merged, forHTTPHeaderField: "Cookie")
+            }
+        }
+        completionHandler(nextReq)
+    }
+}
+
+class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDelegate, WKScriptMessageHandler, NSWindowDelegate {
     var window: NSWindow!
     var webView: WKWebView!
+    var authWindow: NSWindow?
+    var authWebView: WKWebView?
+    var authTimer: Timer?
+    var pendingAuthReqId: String?
+    var pendingAuthPlatform: String = "xianyu"
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         setupMainMenu()
@@ -23,6 +79,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
         config.preferences.setValue(true, forKey: "developerExtrasEnabled")
         let contentController = WKUserContentController()
         contentController.add(self, name: "xianbaoBridge")
+        contentController.add(self, name: "xianbaoAuthWindow")
         let bridgeJs = """
         window.__XIANBAO_PENDING_REQ__ = {};
         window.__XIANBAO_NATIVE_FETCH__ = function(opts) {
@@ -35,6 +92,17 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
                     method: opts.method || 'GET',
                     headers: opts.headers || {},
                     body: opts.body || ''
+                });
+            });
+        };
+        window.__XIANBAO_OPEN_AUTH_WEBVIEW__ = function(opts) {
+            return new Promise(function(resolve) {
+                var reqId = 'auth_' + Date.now() + '_' + Math.random().toString(36).slice(2);
+                window.__XIANBAO_PENDING_REQ__[reqId] = resolve;
+                window.webkit.messageHandlers.xianbaoAuthWindow.postMessage({
+                    reqId: reqId,
+                    platform: (opts && opts.platform) || 'xianyu',
+                    url: (opts && opts.url) || 'https://passport.goofish.com/mini_login.htm?lang=zh_cn&appName=xianyu&fromSite=77'
                 });
             });
         };
@@ -59,6 +127,15 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        if message.name == "xianbaoAuthWindow",
+           let dict = message.body as? [String: Any],
+           let reqId = dict["reqId"] as? String {
+            let platform = (dict["platform"] as? String) ?? "xianyu"
+            let urlStr = (dict["url"] as? String) ?? "https://passport.goofish.com/mini_login.htm?lang=zh_cn&appName=xianyu&fromSite=77"
+            openAuthSheet(reqId: reqId, platform: platform, urlStr: urlStr)
+            return
+        }
+
         guard message.name == "xianbaoBridge",
               let dict = message.body as? [String: Any],
               let reqId = dict["reqId"] as? String,
@@ -81,23 +158,18 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
             request.httpBody = bodyStr.data(using: .utf8)
         }
 
-        URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
+        let collector = RedirectCookieCollector()
+        let session = URLSession(configuration: .ephemeral, delegate: collector, delegateQueue: nil)
+        session.dataTask(with: request) { [weak self] data, response, error in
             let httpResp = response as? HTTPURLResponse
+            collector.harvestCookies(from: httpResp, url: url)
             let status = httpResp?.statusCode ?? 0
             let text = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-            var setCookies: [String] = []
-            if let headerFields = httpResp?.allHeaderFields {
-                for (k, v) in headerFields {
-                    if String(describing: k).lowercased() == "set-cookie" {
-                        setCookies.append(String(describing: v))
-                    }
-                }
-            }
             let payload: [String: Any] = [
                 "ok": (status >= 200 && status < 400 && error == nil),
                 "status": status,
                 "text": text,
-                "setCookies": setCookies
+                "setCookies": collector.collectedCookies
             ]
             if let jsonData = try? JSONSerialization.data(withJSONObject: payload),
                let jsonStr = String(data: jsonData, encoding: .utf8) {
@@ -106,7 +178,97 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
                     self?.webView.evaluateJavaScript(js, completionHandler: nil)
                 }
             }
+            session.finishTasksAndInvalidate()
         }.resume()
+    }
+
+    private func openAuthSheet(reqId: String, platform: String, urlStr: String) {
+        authTimer?.invalidate()
+        authWindow?.close()
+        pendingAuthReqId = reqId
+        pendingAuthPlatform = platform
+
+        let rect = NSRect(x: 0, y: 0, width: 480, height: 580)
+        let win = NSWindow(
+            contentRect: rect,
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        win.title = platform == "taobao" ? "淘宝官方安全扫码登录" : "闲鱼官方安全扫码登录"
+        win.delegate = self
+        win.center()
+
+        let cfg = WKWebViewConfiguration()
+        cfg.websiteDataStore = .default()
+        let wv = WKWebView(frame: rect, configuration: cfg)
+        wv.autoresizingMask = [.width, .height]
+        win.contentView = wv
+        win.makeKeyAndOrderFront(nil)
+
+        if let u = URL(string: urlStr) {
+            wv.load(URLRequest(url: u))
+        }
+
+        authWindow = win
+        authWebView = wv
+
+        authTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            self?.checkAuthCookies()
+        }
+    }
+
+    private func checkAuthCookies() {
+        guard let reqId = pendingAuthReqId else { return }
+        let domainSuffix = pendingAuthPlatform == "taobao" ? "taobao.com" : "goofish.com"
+        WKWebsiteDataStore.default().httpCookieStore.getAllCookies { [weak self] cookies in
+            guard let self = self else { return }
+            let relevant = cookies.filter { $0.domain.contains(domainSuffix) || $0.domain.contains("taobao.com") }
+            var map: [String: String] = [:]
+            for c in relevant {
+                map[c.name] = c.value
+            }
+            let hasUser = (map["unb"] != nil && !map["unb"]!.isEmpty) ||
+                          (map["tracknick"] != nil && !map["tracknick"]!.isEmpty) ||
+                          (map["_nk_"] != nil && !map["_nk_"]!.isEmpty) ||
+                          (map["lgc"] != nil && !map["lgc"]!.isEmpty)
+            let hasSession = map["cookie2"] != nil || map["sgcookie"] != nil || map["_tb_token_"] != nil
+            if hasUser && hasSession {
+                self.authTimer?.invalidate()
+                self.authTimer = nil
+                self.pendingAuthReqId = nil
+                let cookieStr = map.map { "\($0.key)=\($0.value)" }.joined(separator: "; ")
+                let nick = map["tracknick"] ?? map["_nk_"] ?? map["lgc"] ?? ""
+                let uid = map["unb"] ?? ""
+                let payload: [String: Any] = [
+                    "ok": true,
+                    "platform": self.pendingAuthPlatform,
+                    "cookies": cookieStr,
+                    "nick": nick,
+                    "userId": uid
+                ]
+                if let jsonData = try? JSONSerialization.data(withJSONObject: payload),
+                   let jsonStr = String(data: jsonData, encoding: .utf8) {
+                    DispatchQueue.main.async {
+                        self.authWindow?.close()
+                        self.authWindow = nil
+                        let js = "if(window.__XIANBAO_PENDING_REQ__ && window.__XIANBAO_PENDING_REQ__['\(reqId)']){window.__XIANBAO_PENDING_REQ__['\(reqId)'](\(jsonStr));delete window.__XIANBAO_PENDING_REQ__['\(reqId)'];}"
+                        self.webView.evaluateJavaScript(js, completionHandler: nil)
+                    }
+                }
+            }
+        }
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        guard let closingWin = notification.object as? NSWindow, closingWin == authWindow else { return }
+        authTimer?.invalidate()
+        authTimer = nil
+        if let reqId = pendingAuthReqId {
+            pendingAuthReqId = nil
+            let js = "if(window.__XIANBAO_PENDING_REQ__ && window.__XIANBAO_PENDING_REQ__['\(reqId)']){window.__XIANBAO_PENDING_REQ__['\(reqId)']({ok:false,error:'窗口已关闭'});delete window.__XIANBAO_PENDING_REQ__['\(reqId)'];}"
+            webView.evaluateJavaScript(js, completionHandler: nil)
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {

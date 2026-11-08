@@ -4,8 +4,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT_DIR="$ROOT/dist/releases/macos"
 APP_BUNDLE="$OUT_DIR/闲宝自动管家.app"
-DMG_PATH="$OUT_DIR/XianBao-Auto-Butler-1.0.0-macOS-arm64.dmg"
+DMG_PATH="$OUT_DIR/XianBao-Auto-Butler-2.0.0-macOS-arm64.dmg"
 
+node -e "require('fs').rmSync('$OUT_DIR', { recursive: true, force: true });"
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 
 node "$ROOT/scripts/build-web-bundle.js"
@@ -27,9 +28,9 @@ cat << 'PLIST' > "$APP_BUNDLE/Contents/Info.plist"
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>1.0.0</string>
+  <string>2.0.0</string>
   <key>CFBundleVersion</key>
-  <string>100</string>
+  <string>200</string>
   <key>LSMinimumSystemVersion</key>
   <string>12.0</string>
   <key>NSHighResolutionCapable</key>
@@ -50,5 +51,21 @@ STAGE_DIR="$(mktemp -d)"
 cp -R "$APP_BUNDLE" "$STAGE_DIR/"
 ln -s /Applications "$STAGE_DIR/Applications"
 hdiutil create -volname "闲宝自动管家" -srcfolder "$STAGE_DIR" -ov -format UDZO "$DMG_PATH" >/dev/null
+node -e "require('fs').rmSync('$STAGE_DIR', { recursive: true, force: true });"
+
+# Sync to /Applications and clear legacy WebKit storage so local app opens cleanly
+node -e "
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+try {
+  fs.rmSync('/Applications/闲宝自动管家.app', { recursive: true, force: true });
+  fs.cpSync('$APP_BUNDLE', '/Applications/闲宝自动管家.app', { recursive: true });
+} catch (_) {}
+const h = os.homedir();
+for (const rel of ['Library/WebKit/pro.xianbao.butler', 'Library/Caches/pro.xianbao.butler', 'Library/HTTPStorages/pro.xianbao.butler']) {
+  try { fs.rmSync(path.join(h, rel), { recursive: true, force: true }); } catch (_) {}
+}
+"
 
 ls -lh "$OUT_DIR"

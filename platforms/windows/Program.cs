@@ -72,35 +72,66 @@ namespace XianBaoAutoButler
                 string method = root.TryGetProperty("method", out var mProp) ? (mProp.GetString() ?? "GET") : "GET";
                 string body = root.TryGetProperty("body", out var bProp) ? (bProp.GetString() ?? "") : "";
 
-                using var reqMsg = new HttpRequestMessage(new HttpMethod(method), targetUrl);
+                var cookies = new List<string>();
+                string currentUrl = targetUrl;
+                string currentMethod = method;
+                string currentBody = body;
+                string contentType = "application/x-www-form-urlencoded";
+                var customHeaders = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
                 if (root.TryGetProperty("headers", out var hProp) && hProp.ValueKind == JsonValueKind.Object)
                 {
                     foreach (var kv in hProp.EnumerateObject())
                     {
-                        if (!string.Equals(kv.Name, "Content-Type", StringComparison.OrdinalIgnoreCase))
+                        if (string.Equals(kv.Name, "Content-Type", StringComparison.OrdinalIgnoreCase))
                         {
-                            reqMsg.Headers.TryAddWithoutValidation(kv.Name, kv.Value.GetString() ?? "");
+                            contentType = kv.Value.GetString() ?? contentType;
+                        }
+                        else
+                        {
+                            customHeaders[kv.Name] = kv.Value.GetString() ?? "";
                         }
                     }
                 }
-                if (!string.IsNullOrEmpty(body) && method != "GET" && method != "HEAD")
-                {
-                    reqMsg.Content = new StringContent(body, Encoding.UTF8, "application/x-www-form-urlencoded");
-                }
 
-                var resp = ProxyClient.SendAsync(reqMsg).GetAwaiter().GetResult();
-                string respText = resp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
-                var cookies = new List<string>();
-                if (resp.Headers.TryGetValues("Set-Cookie", out var scVals))
+                HttpResponseMessage? resp = null;
+                string respText = "";
+                for (int hop = 0; hop < 5; hop++)
                 {
-                    cookies.AddRange(scVals);
+                    using var reqMsg = new HttpRequestMessage(new HttpMethod(currentMethod), currentUrl);
+                    foreach (var kv in customHeaders)
+                    {
+                        reqMsg.Headers.TryAddWithoutValidation(kv.Key, kv.Value);
+                    }
+                    if (!string.IsNullOrEmpty(currentBody) && currentMethod != "GET" && currentMethod != "HEAD")
+                    {
+                        reqMsg.Content = new StringContent(currentBody, Encoding.UTF8, contentType);
+                    }
+                    resp = ProxyClient.SendAsync(reqMsg).GetAwaiter().GetResult();
+                    if (resp.Headers.TryGetValues("Set-Cookie", out var scVals))
+                    {
+                        cookies.AddRange(scVals);
+                    }
+                    int code = (int)resp.StatusCode;
+                    if ((code == 301 || code == 302 || code == 303 || code == 307 || code == 308) && resp.Headers.Location != null)
+                    {
+                        var nextUri = resp.Headers.Location.IsAbsoluteUri
+                            ? resp.Headers.Location
+                            : new Uri(new Uri(currentUrl), resp.Headers.Location);
+                        currentUrl = nextUri.ToString();
+                        currentMethod = "GET";
+                        currentBody = "";
+                        continue;
+                    }
+                    respText = resp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+                    break;
                 }
 
                 string outJson = JsonSerializer.Serialize(new
                 {
                     proxied = true,
-                    ok = resp.IsSuccessStatusCode,
-                    status = (int)resp.StatusCode,
+                    ok = resp != null && resp.IsSuccessStatusCode,
+                    status = resp != null ? (int)resp.StatusCode : 0,
                     setCookies = cookies,
                     text = respText
                 });

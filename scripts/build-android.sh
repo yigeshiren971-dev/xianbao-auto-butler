@@ -3,12 +3,12 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT_DIR="$ROOT/dist/releases/android"
-APK_OUT="$OUT_DIR/XianBao-Auto-Butler-1.0.0-Android.apk"
+APK_OUT="$OUT_DIR/XianBao-Auto-Butler-2.0.0-Android.apk"
 UNSIGNED_APK="$OUT_DIR/unsigned.apk"
 KEYSTORE="$OUT_DIR/xianbao-release.jks"
 
+node -e "require('fs').rmSync('$OUT_DIR', { recursive: true, force: true });"
 mkdir -p "$OUT_DIR"
-node -e "const fs=require('fs'); for(const f of ['$UNSIGNED_APK','$APK_OUT','$KEYSTORE']) fs.rmSync(f,{force:true});"
 
 node "$ROOT/scripts/build-web-bundle.js"
 cp "$ROOT/dist/web/index.html" "$ROOT/platforms/android/apktool-src/assets/index.html"
@@ -36,4 +36,5 @@ jarsigner \
   xianbao >/dev/null
 
 jarsigner -verify "$APK_OUT"
+node -e "const fs=require('fs'); for(const f of ['$UNSIGNED_APK','$KEYSTORE']) fs.rmSync(f,{force:true});"
 ls -lh "$OUT_DIR"
