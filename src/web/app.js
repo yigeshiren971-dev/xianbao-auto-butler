@@ -714,7 +714,7 @@
                     </td>
                   </tr>
                 `;
-              `).join('') : `<tr><td colspan="8" class="empty-cell">暂无卡种，请点击右上角「+ 新建卡种」</td></tr>`}
+              }).join('') : `<tr><td colspan="8" class="empty-cell">暂无卡种，请点击右上角「+ 新建卡种」</td></tr>`}
             </tbody>
           </table>
         </div>

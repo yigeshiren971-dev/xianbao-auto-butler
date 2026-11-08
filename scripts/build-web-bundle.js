@@ -3,12 +3,18 @@
 
 const fs = require('fs');
 const path = require('path');
+const vm = require('vm');
 
 const root = path.resolve(__dirname, '..');
 const css = fs.readFileSync(path.join(root, 'src/web/styles.css'), 'utf8');
 const platformJs = fs.readFileSync(path.join(root, 'src/core/platform-connector.js'), 'utf8');
 const engineJs = fs.readFileSync(path.join(root, 'src/core/engine.js'), 'utf8');
 const appJs = fs.readFileSync(path.join(root, 'src/web/app.js'), 'utf8');
+
+// Compile-check all three scripts before bundling to guarantee zero syntax errors
+new vm.Script(platformJs, { filename: 'platform-connector.js' });
+new vm.Script(engineJs, { filename: 'engine.js' });
+new vm.Script(appJs, { filename: 'app.js' });
 
 const html = `<!DOCTYPE html>
 <html lang="zh-CN" data-theme="dark">

@@ -4,6 +4,7 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
+const vm = require('vm');
 const Engine = require('../src/core/engine');
 const Platform = require('../src/core/platform-connector');
 
@@ -114,6 +115,50 @@ const Platform = require('../src/core/platform-connector');
   // 6. Verify excluded bloated modules & mock strings are completely absent from UI & Engine
   const appJs = fs.readFileSync(path.join(__dirname, '../src/web/app.js'), 'utf8');
   const engineJs = fs.readFileSync(path.join(__dirname, '../src/core/engine.js'), 'utf8');
+  const platformJs = fs.readFileSync(path.join(__dirname, '../src/core/platform-connector.js'), 'utf8');
+
+  // Compile-check all scripts and execute app.js in a simulated DOM to ensure #app renders non-empty HTML across all views
+  new vm.Script(platformJs, { filename: 'platform-connector.js' });
+  new vm.Script(engineJs, { filename: 'engine.js' });
+  new vm.Script(appJs, { filename: 'app.js' });
+  const appRoot = { innerHTML: '' };
+  const sandbox = {
+    window: {
+      XianBaoEngine: Engine,
+      XianBaoPlatform: Platform,
+      addEventListener: () => {},
+      location: { protocol: 'file:' }
+    },
+    document: {
+      documentElement: { setAttribute: () => {} },
+      getElementById: id => (id === 'app' ? appRoot : null),
+      querySelectorAll: () => []
+    },
+    localStorage: {
+      getItem: () => null,
+      setItem: () => {},
+      removeItem: () => {}
+    },
+    navigator: { clipboard: { writeText: async () => {} } },
+    fetch: async () => ({ ok: false }),
+    setInterval,
+    clearInterval,
+    URL: { createObjectURL: () => '' },
+    Blob: function () {}
+  };
+  sandbox.self = sandbox.window;
+  vm.runInNewContext(appJs, sandbox, { filename: 'app.js' });
+  assert.ok(appRoot.innerHTML.includes('闲宝自动管家'), 'Initial render must populate #app');
+  assert.ok(appRoot.innerHTML.includes('今日成交额'), 'Overview KPI grid must render');
+  for (const [sec, vw] of [
+    ['sales', 'shops'], ['sales', 'products'], ['sales', 'orders'], ['sales', 'refunds'],
+    ['kami', 'kinds'], ['kami', 'stock'], ['kami', 'consign'], ['kami', 'groups'], ['kami', 'templates'], ['kami', 'records'], ['kami', 'recycle'],
+    ['common', 'autoreply'], ['common', 'buylimit'], ['common', 'blacklist'], ['common', 'automation'], ['common', 'portability']
+  ]) {
+    sandbox.window.__XIANBAO_AGENT__.navigate(sec, vw);
+    assert.ok(appRoot.innerHTML.includes('app-shell'), `View ${sec}/${vw} must render app-shell`);
+  }
+
   for (const forbidden of ['分销功能', '开放平台', '资金中心', '严选招募', '回收店铺', '第三方应用']) {
     assert.strictEqual(appJs.includes(forbidden), false, `Forbidden module "${forbidden}" must not appear in UI`);
   }
