@@ -17,10 +17,10 @@ dotnet publish "$ROOT/platforms/windows/XianBaoAutoButler.csproj" \
   -p:PublishSingleFile=true \
   -o "$STAGE_DIR"
 
-cp "$STAGE_DIR/XianBaoAutoButler.exe" "$OUT_DIR/XianBao-Auto-Butler-2.0.0-Windows-x64-Setup.exe"
+cp "$STAGE_DIR/XianBaoAutoButler.exe" "$OUT_DIR/XianBao-Auto-Butler-2.1.0-Windows-x64-Setup.exe"
 cp "$ROOT/dist/web/index.html" "$STAGE_DIR/index.html"
 
-(cd "$STAGE_DIR" && zip -qr "$OUT_DIR/XianBao-Auto-Butler-2.0.0-Windows-x64-Portable.zip" .)
+(cd "$STAGE_DIR" && zip -qr "$OUT_DIR/XianBao-Auto-Butler-2.1.0-Windows-x64-Portable.zip" .)
 node -e "require('fs').rmSync('$STAGE_DIR', { recursive: true, force: true });"
 
 ls -lh "$OUT_DIR"

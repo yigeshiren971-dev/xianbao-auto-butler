@@ -143,6 +143,8 @@ const Platform = require('../src/core/platform-connector');
     fetch: async () => ({ ok: false }),
     setInterval,
     clearInterval,
+    setTimeout,
+    clearTimeout,
     URL: { createObjectURL: () => '' },
     Blob: function () {}
   };
@@ -181,6 +183,31 @@ const Platform = require('../src/core/platform-connector');
   assert.strictEqual(updShopRes.ok, true);
   assert.strictEqual(updShopRes.shop.nick, '实测闲鱼店-已更新');
 
+  // 6.6 Verify upgraded v2.1.0 features (batch product action, manual card take, consign statement, preset auto-replies, multi-type templates)
+  const batchRes = Engine.dispatch(st, 'product.batchAction', { batchType: 'polish' });
+  assert.strictEqual(batchRes.ok, true);
+  assert.ok(batchRes.affected >= 1);
+
+  const takeRes = Engine.dispatch(st, 'kami.stock.take', { kindId: k1.id, count: 1, buyerNick: '客服提取', remark: '测试提卡' });
+  assert.strictEqual(takeRes.ok, true);
+  assert.strictEqual(takeRes.cards.length, 1);
+  assert.strictEqual(st.kami.records[0].trigger, '手动提卡');
+
+  const presetArRes = Engine.dispatch(st, 'common.autoreply.importPresets');
+  assert.strictEqual(presetArRes.ok, true);
+  assert.ok(presetArRes.addedCount >= 4);
+  const sceneMatch = Engine.dispatch(st, 'common.autoreply.match', { message: '老板在吗，拍下秒发吗', scene: 'consult' });
+  assert.strictEqual(sceneMatch.matched, true);
+
+  const tplCreate = Engine.dispatch(st, 'kami.template.create', {
+    type: 'description',
+    name: '自定义详情模板',
+    content: '24小时全自动发货',
+    isDefault: true
+  });
+  assert.strictEqual(tplCreate.ok, true);
+  assert.strictEqual(tplCreate.template.type, 'description');
+
   // 7. Verify Platform Connector: MD5, QR SVG, Live Xianyu & Taobao QR + MTOP Sync
   assert.strictEqual(Platform.md5Hex('abc'), '900150983cd24fb0d6963f7d28e17f72');
   const mergedMulti = Platform.mergeCookies('', [
@@ -203,5 +230,5 @@ const Platform = require('../src/core/platform-connector');
   assert.strictEqual(xyPoll.ok, true);
   assert.strictEqual(tbPoll.ok, true);
 
-  console.log('ALL TESTS PASSED (Production Final v2.0.0 verified — Zero-Mock + Xianyu/Taobao Scannable QR + Full Shop Sync & Operations ready)');
+  console.log('ALL TESTS PASSED (Production Final v2.1.0 verified — Zero-Mock + Xianyu/Taobao Scannable QR + Full Shop Sync & Operations ready)');
 })();

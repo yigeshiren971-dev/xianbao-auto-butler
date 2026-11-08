@@ -753,8 +753,16 @@
             const boot = await bootstrapMtopSession(cfg.id, cookies);
             cookies = boot.cookies;
             const profile = extractProfileFromCookies(cookies, cfg.id);
+            let asyncUid = '';
+            for (const u of asyncUrls) {
+              const mUid = String(u).match(/[?&](?:unb|taobao_user_id|user_num_id|uid)=([^&#]+)/i);
+              if (mUid && mUid[1]) {
+                try { asyncUid = decodeURIComponent(mUid[1]); } catch (_) { asyncUid = mUid[1]; }
+                break;
+              }
+            }
             const fallbackNick = nat.nick || data.nick || data.snsNick || data.loginId || '';
-            const fallbackUid = nat.userId || data.userId || data.havanaId || '';
+            const fallbackUid = nat.userId || data.userId || data.havanaId || asyncUid || '';
             if (fallbackNick && !profile.nick) profile.nick = String(fallbackNick);
             if (fallbackUid && !profile.userId) profile.userId = String(fallbackUid);
             return {
@@ -880,6 +888,37 @@
     return { ok: false, unsupported: true, url: cfg.webLoginUrl };
   }
 
+  async function harvestNativeCookies(platformId) {
+    const cfg = PLATFORMS[platformId === 'taobao' ? 'taobao' : 'xianyu'];
+    if (typeof window !== 'undefined' && typeof window.__XIANBAO_HARVEST_COOKIES__ === 'function') {
+      try {
+        const nat = await window.__XIANBAO_HARVEST_COOKIES__({ platform: cfg.id });
+        if (nat && nat.ok && nat.cookies) {
+          let cookies = String(nat.cookies || '');
+          const profile = extractProfileFromCookies(cookies, cfg.id);
+          if (nat.nick && !profile.nick) profile.nick = String(nat.nick);
+          if (nat.userId && !profile.userId) profile.userId = String(nat.userId);
+          if (profile.hasSession && (profile.userId || profile.nick)) {
+            const boot = await bootstrapMtopSession(cfg.id, cookies);
+            cookies = mergeCookies(cookies, boot.cookies ? [boot.cookies] : []);
+            const updatedProfile = extractProfileFromCookies(cookies, cfg.id);
+            if (!updatedProfile.nick && profile.nick) updatedProfile.nick = profile.nick;
+            if (!updatedProfile.userId && profile.userId) updatedProfile.userId = profile.userId;
+            return {
+              ok: true,
+              platform: cfg.id,
+              cookies,
+              profile: updatedProfile
+            };
+          }
+        }
+      } catch (err) {
+        return { ok: false, platform: cfg.id, error: err.message };
+      }
+    }
+    return { ok: false, platform: cfg.id };
+  }
+
   // ============================================================================
   // 6. Real MTOP Token Bootstrap & Signed Gateway Calls
   // ============================================================================
@@ -918,25 +957,41 @@
       mtopToken = boot.mtopToken;
     }
 
+    const method = (opts.method || 'GET').toUpperCase();
     const t = String(Date.now());
     const dataStr = typeof opts.data === 'string' ? opts.data : JSON.stringify(opts.data || {});
     const sign = signMtop(mtopToken, t, cfg.mtopAppKey, dataStr);
     const version = opts.version || '1.0';
-    const url = `${cfg.mtopHost}/h5/${opts.api}/${version}/?jsv=2.7.2&appKey=${cfg.mtopAppKey}&t=${t}&sign=${sign}&v=${version}&type=originaljson&dataType=json&data=${encodeURIComponent(dataStr)}`;
+    const baseQuery = `jsv=2.7.2&appKey=${cfg.mtopAppKey}&t=${t}&sign=${sign}&v=${version}&type=originaljson&dataType=json`;
+    const url = method === 'POST'
+      ? `${cfg.mtopHost}/h5/${opts.api}/${version}/?${baseQuery}`
+      : `${cfg.mtopHost}/h5/${opts.api}/${version}/?${baseQuery}&data=${encodeURIComponent(dataStr)}`;
 
     const res = await requestRemote({
       url,
-      method: opts.method || 'GET',
+      method,
       headers: {
         'Referer': cfg.id === 'taobao' ? 'https://myseller.taobao.com/' : 'https://www.goofish.com/',
+        ...(method === 'POST' ? { 'Content-Type': 'application/x-www-form-urlencoded' } : {}),
         ...(cookies ? { 'Cookie': cookies } : {})
-      }
+      },
+      ...(method === 'POST' ? { body: `data=${encodeURIComponent(dataStr)}` } : {})
     });
 
     cookies = mergeCookies(cookies, res.setCookies);
     const json = res.json || {};
     const ret = Array.isArray(json.ret) ? json.ret : [];
     const success = ret.some(r => String(r).startsWith('SUCCESS'));
+
+    if (!success && !opts._retried && ret.some(r => /TOKEN_EMPTY|TOKEN_EXOIRED|TOKEN_EXPIRED|ILLEGAL_ACCESS/i.test(String(r)))) {
+      const reBoot = await bootstrapMtopSession(cfg.id, cookies);
+      if (reBoot.mtopToken) {
+        return callMtopApi(Object.assign({}, opts, {
+          cookies: reBoot.cookies,
+          _retried: true
+        }));
+      }
+    }
 
     return {
       ok: success,
@@ -956,40 +1011,120 @@
     const platform = shop && shop.platform === 'taobao' ? 'taobao' : 'xianyu';
     let cookies = String((shop && shop.cookies) || '');
 
+    if (!cookies) {
+      const harvested = await harvestNativeCookies(platform);
+      if (harvested && harvested.ok && harvested.cookies) {
+        cookies = harvested.cookies;
+      }
+    }
+
     const boot = await bootstrapMtopSession(platform, cookies);
     cookies = boot.cookies;
+
+    const cookieProfile = extractProfileFromCookies(cookies, platform);
+    const initialUid = String(
+      cookieProfile.userId ||
+      (shop && shop.sellerId) ||
+      (shop && shop.memberId && /^\d+$/.test(String(shop.memberId)) ? shop.memberId : '') ||
+      ''
+    );
+
+    let headRes = { ok: false, data: {}, ret: [] };
+    if (platform === 'xianyu') {
+      headRes = await callMtopApi({
+        platform,
+        api: 'mtop.idle.web.user.page.head',
+        version: '1.0',
+        method: 'POST',
+        data: initialUid ? { self: false, userId: initialUid } : { self: true },
+        cookies
+      });
+      cookies = headRes.cookies || cookies;
+      if (!headRes.ok && initialUid) {
+        const selfHead = await callMtopApi({
+          platform,
+          api: 'mtop.idle.web.user.page.head',
+          version: '1.0',
+          method: 'POST',
+          data: { self: true },
+          cookies
+        });
+        if (selfHead.ok) {
+          headRes = selfHead;
+          cookies = selfHead.cookies || cookies;
+        }
+      }
+    }
 
     const profileApi = platform === 'taobao'
       ? 'mtop.user.getusersimple'
       : 'mtop.idle.web.user.page.nav';
-    const profileRes = await callMtopApi({
-      platform,
-      api: profileApi,
-      version: '1.0',
-      data: {},
-      cookies
-    });
-    cookies = profileRes.cookies;
+    const profileRes = (platform === 'xianyu' && headRes.ok)
+      ? headRes
+      : await callMtopApi({
+          platform,
+          api: profileApi,
+          version: '1.0',
+          method: 'POST',
+          data: {},
+          cookies
+        });
+    cookies = profileRes.cookies || cookies;
 
-    const cookieProfile = extractProfileFromCookies(cookies, platform);
+    const headModule = (headRes.data && headRes.data.module) || {};
+    const headBase = headModule.base || {};
+    const headShop = headModule.shop || {};
+    const headTabs = headModule.tabs || {};
+    const headSocial = headModule.social || {};
     const navBase = (profileRes.data && profileRes.data.module && profileRes.data.module.base) || {};
+
     const resolvedNick =
+      headBase.displayName ||
       navBase.nick ||
       navBase.userNick ||
+      navBase.displayName ||
       (profileRes.data && (profileRes.data.nick || profileRes.data.userNick || profileRes.data.displayName)) ||
       cookieProfile.nick ||
-      shop.nick ||
+      (shop && shop.nick) ||
+      '';
+    const resolvedAccountNick =
+      cookieProfile.nick ||
+      navBase.userNick ||
+      headBase.displayName ||
+      (shop && shop.memberId) ||
+      resolvedNick ||
       '';
     const resolvedUserId =
       String(
+        initialUid ||
+        headBase.userId ||
+        headBase.kcUserId ||
         navBase.userId ||
         navBase.kcUserId ||
         (profileRes.data && (profileRes.data.userId || profileRes.data.userNumId || profileRes.data.kcUserId)) ||
         cookieProfile.userId ||
-        shop.sellerId ||
-        shop.memberId ||
+        (shop && shop.sellerId) ||
+        (shop && shop.memberId) ||
         ''
       );
+    const resolvedAvatar = String(
+      (headBase.avatar && headBase.avatar.avatar) ||
+      navBase.avatar ||
+      (shop && shop.avatar) ||
+      ''
+    ).replace(/^http:\/\//i, 'https://');
+    const resolvedLocation = String(headBase.ipLocation || (shop && shop.ipLocation) || '');
+    const resolvedLevel = String(headShop.level || (shop && shop.shopLevel) || '');
+    const resolvedCredit = String(
+      (Array.isArray(headBase.ylzTags) && headBase.ylzTags[0] && headBase.ylzTags[0].text) ||
+      (headShop.Tip && headShop.Tip.title) ||
+      (shop && shop.creditText) ||
+      ''
+    );
+    const resolvedOnSaleCount = (headTabs.item && headTabs.item.number != null)
+      ? Number(headTabs.item.number)
+      : 0;
+    const resolvedFans = String(headSocial.fans || '');
 
     const itemApi = platform === 'taobao'
       ? 'mtop.taobao.sell.pc.manage.async'
@@ -998,18 +1133,34 @@
       platform,
       api: itemApi,
       version: '1.0',
-      data: { pageNumber: 1, pageSize: 50, userId: resolvedUserId },
+      method: 'POST',
+      data: { needGroupInfo: true, pageNumber: 1, pageSize: 20, userId: resolvedUserId },
       cookies
     });
     cookies = itemsRes.cookies;
 
     let selfItemsRes = { data: {} };
-    if (platform === 'xianyu') {
+    const primaryCardList = [...((itemsRes.data && (itemsRes.data.cardList || itemsRes.data.itemList || itemsRes.data.items)) || [])];
+    if (platform === 'xianyu' && itemsRes.data && itemsRes.data.nextPage) {
+      const page2Res = await callMtopApi({
+        platform,
+        api: itemApi,
+        version: '1.0',
+        method: 'POST',
+        data: { needGroupInfo: false, pageNumber: 2, pageSize: 20, userId: resolvedUserId },
+        cookies
+      });
+      cookies = page2Res.cookies || cookies;
+      const page2Cards = (page2Res.data && (page2Res.data.cardList || page2Res.data.itemList || page2Res.data.items)) || [];
+      primaryCardList.push(...page2Cards);
+    }
+    if (platform === 'xianyu' && primaryCardList.length === 0) {
       selfItemsRes = await callMtopApi({
         platform,
         api: 'mtop.idle.user.page.my.item.list',
         version: '1.0',
-        data: { pageNumber: 1, pageSize: 50, userId: resolvedUserId },
+        method: 'POST',
+        data: { pageNumber: 1, pageSize: 20, userId: resolvedUserId },
         cookies
       });
       cookies = selfItemsRes.cookies;
@@ -1039,8 +1190,15 @@
     const remoteProfile = {
       platform,
       nick: resolvedNick,
-      memberId: resolvedUserId || resolvedNick,
+      accountNick: resolvedAccountNick,
+      memberId: resolvedAccountNick || resolvedUserId || resolvedNick,
       sellerId: resolvedUserId,
+      avatar: resolvedAvatar,
+      ipLocation: resolvedLocation,
+      shopLevel: resolvedLevel,
+      creditText: resolvedCredit,
+      onSaleCount: resolvedOnSaleCount,
+      fansCount: resolvedFans,
       mtopToken: profileRes.mtopToken || cookieProfile.mtopToken || boot.mtopToken || '',
       mtopSigned: Boolean(profileRes.sign),
       lastSign: profileRes.sign || '',
@@ -1050,22 +1208,83 @@
     const remoteItems = [];
     const seenItemIds = new Set();
     const rawItemList = [
-      ...((itemsRes.data && (itemsRes.data.cardList || itemsRes.data.itemList || itemsRes.data.items)) || []),
+      ...primaryCardList,
       ...((selfItemsRes.data && (selfItemsRes.data.cardList || selfItemsRes.data.itemList || selfItemsRes.data.items)) || [])
     ];
     for (const it of rawItemList) {
       const d = it.cardData || it;
-      const itemId = String((d && (d.itemId || d.id || d.aucNumId)) || '');
+      if (!d) continue;
+      const detailParams = d.detailParams || {};
+      const priceInfo = d.priceInfo || {};
+      const picInfo = d.picInfo || {};
+      const itemId = String(d.itemId || d.id || detailParams.itemId || d.aucNumId || '');
       if (itemId && !seenItemIds.has(itemId)) {
         seenItemIds.add(itemId);
+        const rawPrice = priceInfo.price != null
+          ? priceInfo.price
+          : (detailParams.soldPrice != null ? detailParams.soldPrice : (d.price != null ? d.price : (d.SoldPrice || 0)));
+        const parsedPrice = Number(String(rawPrice).replace(/[^\d.]/g, '') || 0);
+        const labelUt = (d.itemLabelDataVO && d.itemLabelDataVO.serviceUtParams) || {};
+        const rawOriPrice = labelUt.oriPrice || d.originalPrice || 0;
+        const parsedOriginalPrice = Number(String(rawOriPrice).replace(/[^\d.]/g, '') || 0);
+        const tags = [];
+        if (Array.isArray(d.itemLabelExtList)) {
+          for (const lbl of d.itemLabelExtList) {
+            if (lbl && lbl.text && !lbl.text.startsWith('¥')) tags.push(String(lbl.text));
+          }
+        }
+        const wantText = String(labelUt.want || '');
+        const wantMatch = wantText.match(/(\d+)/);
+        const wantCnt = wantMatch ? Number(wantMatch[1]) : 0;
+        const picUrl = String(picInfo.picUrl || detailParams.picUrl || d.picUrl || '').replace(/^http:\/\//i, 'https://');
+        const itemStatus = d.itemStatus != null ? Number(d.itemStatus) : 0;
         remoteItems.push({
           platform,
           xianyuItemId: itemId,
-          title: String(d.title || d.itemTitle || ''),
-          price: Number(d.price || d.SoldPrice || 0),
+          title: String(d.title || d.itemTitle || detailParams.title || ''),
+          price: parsedPrice,
+          originalPrice: parsedOriginalPrice,
           stock: Number(d.quantity != null ? d.quantity : (d.stock != null ? d.stock : 1)),
-          sales: Number(d.soldCount || d.totalSoldQuantity || 0)
+          sales: Number(d.soldCount || d.totalSoldQuantity || wantCnt || 0),
+          wantCnt,
+          browseCnt: 0,
+          picUrl,
+          categoryId: String(d.categoryId || ''),
+          tags,
+          desc: String(d.title || detailParams.title || ''),
+          online: itemStatus === 0
         });
+      }
+    }
+
+    if (platform === 'xianyu' && remoteItems.length > 0) {
+      for (const item of remoteItems.slice(0, 12)) {
+        try {
+          const detRes = await callMtopApi({
+            platform: 'xianyu',
+            api: 'mtop.taobao.idle.awesome.detail',
+            version: '1.0',
+            method: 'GET',
+            data: { itemId: item.xianyuItemId },
+            cookies
+          });
+          if (detRes && detRes.ok && detRes.data && detRes.data.itemDO) {
+            const itemDO = detRes.data.itemDO;
+            if (itemDO.quantity != null) item.stock = Number(itemDO.quantity);
+            if (itemDO.soldPrice != null) item.price = Number(itemDO.soldPrice);
+            if (itemDO.originalPrice != null && Number(itemDO.originalPrice) > 0) {
+              item.originalPrice = Number(itemDO.originalPrice);
+            }
+            if (itemDO.desc) item.desc = String(itemDO.desc);
+            if (itemDO.title) item.title = String(itemDO.title);
+            if (itemDO.wantCnt != null) item.wantCnt = Number(itemDO.wantCnt);
+            if (itemDO.browseCnt != null) item.browseCnt = Number(itemDO.browseCnt);
+            if (itemDO.gmtCreate) item.gmtCreate = String(itemDO.gmtCreate);
+            if (Array.isArray(itemDO.imageInfos) && itemDO.imageInfos[0] && itemDO.imageInfos[0].url) {
+              item.picUrl = String(itemDO.imageInfos[0].url).replace(/^http:\/\//i, 'https://');
+            }
+          }
+        } catch (_) {}
       }
     }
 
@@ -1335,6 +1554,7 @@
     generatePlatformQr,
     pollPlatformQr,
     openNativeAuthWindow,
+    harvestNativeCookies,
     bootstrapMtopSession,
     callMtopApi,
     fetchShopRemoteData,

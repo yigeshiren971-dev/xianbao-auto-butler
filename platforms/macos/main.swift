@@ -68,6 +68,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
     var qrStartTimer: Timer?
     var qrStartTime: Date?
     var qrCodeReceivedTime: Date?
+    var qrConfirmedTime: Date?
     var latestQrState: [String: Any] = [:]
 
     let desktopUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
@@ -127,6 +128,17 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
                 window.__XIANBAO_PENDING_REQ__[reqId] = resolve;
                 window.webkit.messageHandlers.xianbaoQrSession.postMessage({
                     action: 'poll',
+                    reqId: reqId,
+                    platform: (opts && opts.platform) || 'xianyu'
+                });
+            });
+        };
+        window.__XIANBAO_HARVEST_COOKIES__ = function(opts) {
+            return new Promise(function(resolve) {
+                var reqId = 'qrh_' + Date.now() + '_' + Math.random().toString(36).slice(2);
+                window.__XIANBAO_PENDING_REQ__[reqId] = resolve;
+                window.webkit.messageHandlers.xianbaoQrSession.postMessage({
+                    action: 'harvest',
                     reqId: reqId,
                     platform: (opts && opts.platform) || 'xianyu'
                 });
@@ -253,6 +265,15 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
                         if (data.feedbackPayload && data.feedbackPayload.dialogConfirmLoginUrl && window.miniLogin && typeof window.miniLogin.keepLoginSubmit === "function") {
                             try { window.miniLogin.keepLoginSubmit(data.feedbackPayload.dialogConfirmLoginUrl, {}); } catch(e) {}
                         }
+                        if (Array.isArray(data.asyncUrls)) {
+                            data.asyncUrls.forEach(function(u) {
+                                try {
+                                    var s = document.createElement("script");
+                                    s.src = u;
+                                    document.head.appendChild(s);
+                                } catch(e) {}
+                            });
+                        }
                     }
                     window.__XIANBAO_EMIT_QR__();
                 }
@@ -292,6 +313,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
             if !newCode.isEmpty && newCode != prevCode {
                 qrCodeReceivedTime = Date()
             }
+            let prevStatus = latestQrState["qrCodeStatus"] as? String ?? ""
+            let newStatus = dict["qrCodeStatus"] as? String ?? ""
+            if newStatus == "CONFIRMED" && prevStatus != "CONFIRMED" {
+                qrConfirmedTime = Date()
+            }
             for (k, v) in dict {
                 latestQrState[k] = v
             }
@@ -308,6 +334,16 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
                 startQrSession(reqId: reqId, platform: platform, urlStr: urlStr)
             } else if action == "poll" {
                 pollQrSession(reqId: reqId, platform: platform)
+            } else if action == "harvest" {
+                harvestStoreCookies(platform: platform) { [weak self] cookieStr, nick, uid in
+                    self?.sendBridgeResponse(reqId: reqId, payload: [
+                        "ok": !cookieStr.isEmpty,
+                        "platform": platform,
+                        "cookies": cookieStr,
+                        "nick": nick,
+                        "userId": uid
+                    ])
+                }
             }
             return
         }
@@ -369,6 +405,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
         qrSessionPlatform = platform
         qrStartTime = Date()
         qrCodeReceivedTime = nil
+        qrConfirmedTime = nil
         latestQrState = ["qrCodeStatus": "LOADING"]
 
         if qrWebView == nil {
@@ -451,6 +488,16 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
                 status = "CONFIRMED"
             }
             let raw = (self.latestQrState["raw"] as? [String: Any]) ?? [:]
+            let rawNick = (raw["nick"] as? String) ?? (raw["snsNick"] as? String) ?? (raw["loginId"] as? String) ?? ""
+            let rawUid = (raw["userId"] as? String) ?? (raw["havanaId"].map { String(describing: $0) } ?? "")
+            let finalNick = !nick.isEmpty ? nick : rawNick
+            let finalUid = !uid.isEmpty ? uid : rawUid
+            if status == "CONFIRMED" && finalUid.isEmpty && finalNick.isEmpty {
+                let sinceConfirm = self.qrConfirmedTime.map { Date().timeIntervalSince($0) } ?? 0.0
+                if sinceConfirm < 3.2 {
+                    status = "SCANED"
+                }
+            }
             let payload: [String: Any] = [
                 "ok": true,
                 "platform": platform,
@@ -459,8 +506,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
                 "lgToken": (self.latestQrState["lgToken"] as? String) ?? "",
                 "qrDataUrl": (self.latestQrState["qrDataUrl"] as? String) ?? "",
                 "cookies": cookieStr,
-                "nick": nick,
-                "userId": uid,
+                "nick": finalNick,
+                "userId": finalUid,
                 "raw": raw
             ]
             self.sendBridgeResponse(reqId: reqId, payload: payload)
@@ -470,8 +517,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
     private func harvestStoreCookies(platform: String, completion: @escaping (String, String, String) -> Void) {
         let domainSuffix = platform == "taobao" ? "taobao.com" : "goofish.com"
         WKWebsiteDataStore.default().httpCookieStore.getAllCookies { cookies in
-            let relevant = cookies.filter { $0.domain.contains(domainSuffix) || $0.domain.contains("taobao.com") }
+            let sharedCookies = HTTPCookieStorage.shared.cookies ?? []
+            let allCookies = sharedCookies + cookies
+            let relevant = allCookies.filter { $0.domain.contains(domainSuffix) }
             var map: [String: String] = [:]
+            let diskMap = self.parseBinaryCookies(domainSuffix: domainSuffix)
+            for (k, v) in diskMap {
+                map[k] = v
+            }
             for c in relevant {
                 map[c.name] = c.value
             }
@@ -480,6 +533,65 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
             let uid = map["unb"] ?? ""
             completion(cookieStr, nick, uid)
         }
+    }
+
+    private func parseBinaryCookies(domainSuffix: String) -> [String: String] {
+        var result: [String: String] = [:]
+        let path = (NSHomeDirectory() as NSString).appendingPathComponent("Library/HTTPStorages/pro.xianbao.butler.binarycookies")
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)), data.count > 16 else {
+            return result
+        }
+        let bytes = [UInt8](data)
+        guard bytes[0] == 0x63 && bytes[1] == 0x6f && bytes[2] == 0x6f && bytes[3] == 0x6b else {
+            return result
+        }
+        func readBE32(_ off: Int) -> Int {
+            guard off + 4 <= bytes.count else { return 0 }
+            return (Int(bytes[off]) << 24) | (Int(bytes[off + 1]) << 16) | (Int(bytes[off + 2]) << 8) | Int(bytes[off + 3])
+        }
+        func readLE32(_ off: Int) -> Int {
+            guard off + 4 <= bytes.count else { return 0 }
+            return Int(bytes[off]) | (Int(bytes[off + 1]) << 8) | (Int(bytes[off + 2]) << 16) | (Int(bytes[off + 3]) << 24)
+        }
+        func readCStr(_ base: Int, _ rel: Int) -> String {
+            let start = base + rel
+            guard rel > 0 && start < bytes.count else { return "" }
+            var end = start
+            while end < bytes.count && bytes[end] != 0 {
+                end += 1
+            }
+            return String(bytes: bytes[start..<end], encoding: .utf8) ?? ""
+        }
+        let numPages = readBE32(4)
+        guard numPages > 0 && numPages < 512 else { return result }
+        var pageSizes: [Int] = []
+        for i in 0..<numPages {
+            pageSizes.append(readBE32(8 + i * 4))
+        }
+        var pageOffset = 8 + numPages * 4
+        for ps in pageSizes {
+            guard ps > 8 && pageOffset + ps <= bytes.count else { break }
+            let numCookies = readLE32(pageOffset + 4)
+            if numCookies > 0 && numCookies < 2000 {
+                for i in 0..<numCookies {
+                    let cOffRel = readLE32(pageOffset + 8 + i * 4)
+                    let recBase = pageOffset + cOffRel
+                    if recBase + 32 <= pageOffset + ps {
+                        let urlOff = readLE32(recBase + 16)
+                        let nameOff = readLE32(recBase + 20)
+                        let valOff = readLE32(recBase + 28)
+                        let domain = readCStr(recBase, urlOff)
+                        let name = readCStr(recBase, nameOff)
+                        let val = readCStr(recBase, valOff)
+                        if domain.contains(domainSuffix) && !name.isEmpty {
+                            result[name] = val
+                        }
+                    }
+                }
+            }
+            pageOffset += ps
+        }
+        return result
     }
 
     private func openAuthSheet(reqId: String, platform: String, urlStr: String) {
@@ -537,8 +649,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
         let domainSuffix = pendingAuthPlatform == "taobao" ? "taobao.com" : "goofish.com"
         WKWebsiteDataStore.default().httpCookieStore.getAllCookies { [weak self] cookies in
             guard let self = self else { return }
-            let relevant = cookies.filter { $0.domain.contains(domainSuffix) || $0.domain.contains("taobao.com") }
+            let relevant = cookies.filter { $0.domain.contains(domainSuffix) }
             var map: [String: String] = [:]
+            let diskMap = self.parseBinaryCookies(domainSuffix: domainSuffix)
+            for (k, v) in diskMap {
+                map[k] = v
+            }
             for c in relevant {
                 map[c.name] = c.value
             }
