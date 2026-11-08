@@ -4,10 +4,15 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT_DIR="$ROOT/dist/releases/macos"
 APP_BUNDLE="$OUT_DIR/闲宝自动管家.app"
-DMG_PATH="$OUT_DIR/XianBao-Auto-Butler-2.1.0-macOS-arm64.dmg"
+DMG_PATH="$OUT_DIR/XianBao-Auto-Butler-2.2.0-macOS-arm64.dmg"
 
 node -e "require('fs').rmSync('$OUT_DIR', { recursive: true, force: true });"
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
+
+if [ ! -f "$ROOT/assets/AppIcon.icns" ]; then
+  swift "$ROOT/scripts/generate-icon.swift"
+fi
+cp "$ROOT/assets/AppIcon.icns" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
 
 node "$ROOT/scripts/build-web-bundle.js"
 cp "$ROOT/dist/web/index.html" "$APP_BUNDLE/Contents/Resources/index.html"
@@ -21,6 +26,8 @@ cat << 'PLIST' > "$APP_BUNDLE/Contents/Info.plist"
   <string>闲宝自动管家</string>
   <key>CFBundleExecutable</key>
   <string>XianBaoAutoButler</string>
+  <key>CFBundleIconFile</key>
+  <string>AppIcon</string>
   <key>CFBundleIdentifier</key>
   <string>pro.xianbao.butler</string>
   <key>CFBundleName</key>
@@ -28,9 +35,9 @@ cat << 'PLIST' > "$APP_BUNDLE/Contents/Info.plist"
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>2.1.0</string>
+  <string>2.2.0</string>
   <key>CFBundleVersion</key>
-  <string>210</string>
+  <string>220</string>
   <key>LSMinimumSystemVersion</key>
   <string>12.0</string>
   <key>NSHighResolutionCapable</key>

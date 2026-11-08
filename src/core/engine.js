@@ -7,7 +7,7 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  const APP_VERSION = '2.1.0';
+  const APP_VERSION = '2.2.0';
   const APP_NAME = '闲宝自动管家';
 
   function fnv1aHex(input) {
@@ -37,22 +37,43 @@
       {
         id: 'TP-01',
         type: 'message',
-        name: '标准发货格式',
+        scene: 'paid',
+        name: '标准付款后发货模板',
         content: '订单 {order_no} 已发货｜商品：{item_title}｜卡号：{card_no}｜卡密：{card_pwd}',
         isDefault: true,
         enabled: true
       },
       {
+        id: 'TP-05',
+        type: 'message',
+        scene: 'receive_gift',
+        name: '收货后自动赠送模板',
+        content: '感谢老板确认收货！为您奉上订单 {order_no} 专属收货赠礼｜赠品卡号：{card_no}｜提取码：{card_pwd}',
+        isDefault: false,
+        enabled: true
+      },
+      {
+        id: 'TP-06',
+        type: 'message',
+        scene: 'rate_gift',
+        name: '好评后自动赠送模板',
+        content: '感谢老板五星好评支持！为您发放订单 {order_no} 好评返礼｜福利卡号：{card_no}｜福利密码：{card_pwd}',
+        isDefault: false,
+        enabled: true
+      },
+      {
         id: 'TP-02',
         type: 'description',
+        scene: 'product',
         name: '24h自动发货商品详情模板',
-        content: '【发货方式】24小时系统自动发卡，拍下付款后聊天窗口秒出卡密。\n【使用说明】收到卡密后请按说明激活使用，支持全天自助提取。\n【售后保障】虚拟数字商品一经发出非卡密本身问题不支持退换，有问题请直接留言。',
+        content: '【发货方式】24小时系统自动发卡，拍下付款后聊天窗口秒出卡密。\n【收货与好评福利】确认收货及好评后系统自动追加赠送专属福利卡密！\n【售后保障】虚拟数字商品一经发出非卡密本身问题不支持退换，有问题请直接留言。',
         isDefault: false,
         enabled: true
       },
       {
         id: 'TP-03',
         type: 'shipping',
+        scene: 'logistics',
         name: '全国包邮 · 免物流虚拟发货',
         content: '免物流虚拟发货｜全国0元包邮｜付款后毫秒级自动交付',
         isDefault: false,
@@ -61,12 +82,30 @@
       {
         id: 'TP-04',
         type: 'autorate',
+        scene: 'rate',
         name: '交易完成自动回评模板',
         content: '感谢老板支持与信任！卡密已自动交付，祝您使用愉快，期待再次光临！',
         isDefault: false,
         enabled: true
       }
     ];
+
+    const statements = {
+      xianyu: {
+        enabled: true,
+        position: 'bottom',
+        title: '闲鱼发货声明',
+        content: '虚拟数字商品系统24小时自动发卡，一经发出非卡密本身问题不支持退换；请勿将卡密泄露给第三方，谨防刷单与共享屏幕诈骗。'
+      },
+      taobao: {
+        enabled: true,
+        position: 'bottom',
+        title: '淘宝发货声明',
+        content: '本订单已通过自动发货系统发放卡密至聊天窗口，请及时提取并激活使用；如有售后疑问请直接联系在线客服。'
+      }
+    };
+
+    const categories = ['默认分类', '影视会员', '游戏点卡', '软件激活码', '网盘资源', '赠品福利'];
 
     const automation = {
       autoPolishCron: '09:00',
@@ -93,6 +132,7 @@
         theme: 'dark',
         activeSection: 'sales',
         activeView: 'overview',
+        platformScope: 'ALL',
         seq: 100
       },
       sales: {
@@ -102,9 +142,11 @@
         refunds: []
       },
       kami: {
+        categories,
         kinds: [],
         stock: [],
         consignRules: [],
+        statements,
         groups: [],
         templates,
         records: [],
@@ -131,17 +173,24 @@
     const sold = kind && kind.type === 'cycle'
       ? items.reduce((sum, s) => sum + (s.usedCount || 0), 0)
       : items.filter(s => s.status === 'sold').length;
-    return { unsold, sold, total: items.length };
+    const warnThreshold = kind && kind.warnThreshold != null ? Number(kind.warnThreshold) : 5;
+    const lowStock = kind && kind.type !== 'api' && kind.type !== 'text' ? unsold <= warnThreshold : false;
+    return { unsold, sold, total: items.length, warnThreshold, lowStock };
   }
 
-  function renderTemplate(templateStr, vars) {
+  function renderTemplate(templateStr, vars = {}) {
+    const sendTime = vars.send_time || nowIso();
+    const qty = vars.quantity != null ? String(vars.quantity) : '1';
+    const priceStr = vars.price != null ? String(vars.price) : '';
     return String(templateStr || '')
-      .replace(/\{card_no\}/g, vars.card_no || '')
-      .replace(/\{card_pwd\}/g, vars.card_pwd || '')
-      .replace(/\{order_no\}/g, vars.order_no || '')
-      .replace(/\{item_title\}/g, vars.item_title || '')
-      .replace(/\{buyer_nick\}/g, vars.buyer_nick || '')
-      .replace(/\{price\}/g, vars.price != null ? String(vars.price) : '');
+      .replace(/\{card_no\}|\{卡号\}/g, vars.card_no || '')
+      .replace(/\{card_pwd\}|\{卡密\}/g, vars.card_pwd || '')
+      .replace(/\{order_no\}|\{订单号\}/g, vars.order_no || '')
+      .replace(/\{item_title\}|\{商品标题\}/g, vars.item_title || '')
+      .replace(/\{buyer_nick\}|\{买家昵称\}/g, vars.buyer_nick || '')
+      .replace(/\{price\}|\{实付金额\}/g, priceStr)
+      .replace(/\{quantity\}|\{数量\}/g, qty)
+      .replace(/\{send_time\}|\{发货时间\}/g, sendTime);
   }
 
   function allocateFromKind(state, kindId, count, orderNo, buyerNick) {
@@ -150,11 +199,21 @@
 
     if (kind.type === 'api') {
       const generated = [];
+      const apiEndpoint = kind.apiUrl ? ` (${kind.apiUrl.slice(0, 24)})` : '';
       for (let i = 0; i < count; i++) {
-        const token = `API-${orderNo.slice(-6)}-${String(i + 1).padStart(2, '0')}`;
-        generated.push({ cardNo: token, cardPwd: '直充已到账', kindName: kind.name });
+        const token = `API-${String(orderNo || 'ORD').slice(-6)}-${String(i + 1).padStart(2, '0')}`;
+        generated.push({ cardNo: token, cardPwd: `直充已下发${apiEndpoint}`, kindName: kind.name });
       }
       return { ok: true, cards: generated, kindName: kind.name };
+    }
+
+    if (kind.type === 'text') {
+      const fixedVal = kind.fixedText || '图文直发内容已交付';
+      return {
+        ok: true,
+        cards: [{ cardNo: fixedVal, cardPwd: '图文直享', kindName: kind.name }],
+        kindName: kind.name
+      };
     }
 
     if (kind.type === 'cycle') {
@@ -169,9 +228,23 @@
       };
     }
 
-    const candidates = state.kami.stock
-      .filter(s => s.kindId === kindId && s.status === 'unsold')
-      .sort((a, b) => (b.priority || 0) - (a.priority || 0));
+    const rawCandidates = state.kami.stock.filter(s => s.kindId === kindId && s.status === 'unsold');
+    const dispatchOrder = kind.dispatchOrder || 'fifo';
+    let candidates = [...rawCandidates];
+
+    if (dispatchOrder === 'fifo') {
+      // Oldest first (chronological import order), priority first
+      candidates.sort((a, b) => (b.priority || 0) - (a.priority || 0));
+    } else if (dispatchOrder === 'random') {
+      candidates.sort((a, b) => {
+        if ((b.priority || 0) !== (a.priority || 0)) return (b.priority || 0) - (a.priority || 0);
+        return (a.md5 || '').localeCompare(b.md5 || '');
+      });
+    } else {
+      // lifo: newest first, priority first
+      candidates.reverse();
+      candidates.sort((a, b) => (b.priority || 0) - (a.priority || 0));
+    }
 
     if (candidates.length < count) {
       return { ok: false, reason: `卡种 [${kind.name}] 库存不足（需 ${count}，余 ${candidates.length}）` };
@@ -188,9 +261,107 @@
 
     return {
       ok: true,
-      cards: picked.map(p => ({ cardNo: p.cardNo, cardPwd: p.cardPwd, kindName: kind.name })),
+      cards: picked.map(p => ({ id: p.id, cardNo: p.cardNo, cardPwd: p.cardPwd, kindName: kind.name })),
       kindName: kind.name
     };
+  }
+
+  function allocateByTarget(state, targetType, targetId, fixedText, qty, orderNo, buyerNick) {
+    let allocatedCards = [];
+    let kindLabel = '';
+
+    if (targetType === 'group') {
+      const grp = state.kami.groups.find(g => g.id === targetId && g.enabled);
+      if (!grp) {
+        return { ok: false, reason: '组合卡种未启用或不存在' };
+      }
+      for (const sub of grp.items) {
+        const res = allocateFromKind(state, sub.kindId, (Number(sub.count) || 1) * qty, orderNo, buyerNick);
+        if (!res.ok) return res;
+        allocatedCards.push(...res.cards);
+      }
+      grp.dispatchedCount = (grp.dispatchedCount || 0) + 1;
+      kindLabel = grp.name;
+    } else if (targetType === 'text') {
+      const content = String(fixedText || '固定口令/网盘链接已发放').trim();
+      allocatedCards = [{ cardNo: content, cardPwd: '免密直享', kindName: '固定文本/网盘口令' }];
+      kindLabel = '固定文本/网盘口令';
+    } else if (targetType === 'api') {
+      const apiNote = String(fixedText || 'API实时生成凭证').trim();
+      allocatedCards = [{ cardNo: `API-${String(orderNo || '').slice(-6)}`, cardPwd: apiNote, kindName: '自定义API接口' }];
+      kindLabel = '自定义API接口';
+    } else {
+      const res = allocateFromKind(state, targetId, qty, orderNo, buyerNick);
+      if (!res.ok) return res;
+      allocatedCards = res.cards;
+      kindLabel = res.kindName;
+    }
+
+    return { ok: true, allocatedCards, kindLabel };
+  }
+
+  function buildConsignRuleObject(state, payload = {}, existing = null) {
+    const product = state.sales.products.find(p => p.id === (payload.productId || (existing && existing.productId))) || state.sales.products[0];
+    const platform = payload.platform || (existing && existing.platform) || (product && product.platform) || 'xianyu';
+    const defaultKindId = (state.kami.kinds[0] && state.kami.kinds[0].id) || '';
+    const targetType = payload.contentMode || payload.targetType || (existing && (existing.contentMode || existing.targetType)) || 'kind';
+    const targetId = payload.targetId != null ? payload.targetId : (existing ? existing.targetId : defaultKindId);
+
+    return {
+      id: existing ? existing.id : nextId(state, 'CS'),
+      platform: platform === 'taobao' ? 'taobao' : 'xianyu',
+      name: String(payload.name != null ? payload.name : (existing ? existing.name : '新建发货设置')).trim() || '新建发货设置',
+      productId: payload.productId != null ? payload.productId : (existing ? existing.productId : (product ? product.id : '')),
+      enabled: payload.enabled != null ? Boolean(payload.enabled) : (existing ? existing.enabled !== false : true),
+
+      // 阶段一：付款后发货配置
+      paidEnabled: payload.paidEnabled != null ? Boolean(payload.paidEnabled) : (existing ? existing.paidEnabled !== false : true),
+      contentMode: targetType,
+      targetType: targetType,
+      targetId: targetId,
+      fixedText: String(payload.fixedText != null ? payload.fixedText : (existing ? existing.fixedText || '' : '')).trim(),
+      deliveryMode: payload.deliveryMode || (existing && existing.deliveryMode) || 'virtual_and_im',
+      quantityMode: payload.quantityMode || (existing && existing.quantityMode) || 'match_buy',
+      templateId: payload.templateId || (existing && existing.templateId) || 'TP-01',
+      trigger: payload.trigger || (existing && existing.trigger) || 'paid',
+      postscript: String(payload.postscript != null ? payload.postscript : (existing ? existing.postscript || '' : '')).trim(),
+      statementEnabled: payload.statementEnabled != null ? Boolean(payload.statementEnabled) : (existing ? existing.statementEnabled !== false : true),
+      statement: String(payload.statement != null ? payload.statement : (existing ? existing.statement || '' : '')).trim(),
+
+      // 阶段二：收货后赠送配置
+      receiveGiftEnabled: payload.receiveGiftEnabled != null ? Boolean(payload.receiveGiftEnabled) : Boolean(existing && existing.receiveGiftEnabled),
+      receiveGiftType: payload.receiveGiftType || (existing && existing.receiveGiftType) || 'kind',
+      receiveGiftTargetId: payload.receiveGiftTargetId != null ? payload.receiveGiftTargetId : ((existing && existing.receiveGiftTargetId) || defaultKindId),
+      receiveGiftText: String(payload.receiveGiftText != null ? payload.receiveGiftText : (existing ? existing.receiveGiftText || '' : '')).trim(),
+      receiveGiftQuantityMode: payload.receiveGiftQuantityMode || (existing && existing.receiveGiftQuantityMode) || 'fixed_one',
+      receiveGiftTemplateId: payload.receiveGiftTemplateId || (existing && existing.receiveGiftTemplateId) || 'TP-05',
+      receiveGiftPostscript: String(payload.receiveGiftPostscript != null ? payload.receiveGiftPostscript : (existing ? existing.receiveGiftPostscript || '' : '')).trim(),
+      receiveGiftCount: existing ? (existing.receiveGiftCount || 0) : 0,
+
+      // 阶段三：好评后赠送配置
+      rateGiftEnabled: payload.rateGiftEnabled != null ? Boolean(payload.rateGiftEnabled) : Boolean(existing && existing.rateGiftEnabled),
+      rateGiftType: payload.rateGiftType || (existing && existing.rateGiftType) || 'kind',
+      rateGiftTargetId: payload.rateGiftTargetId != null ? payload.rateGiftTargetId : ((existing && existing.rateGiftTargetId) || defaultKindId),
+      rateGiftText: String(payload.rateGiftText != null ? payload.rateGiftText : (existing ? existing.rateGiftText || '' : '')).trim(),
+      rateGiftQuantityMode: payload.rateGiftQuantityMode || (existing && existing.rateGiftQuantityMode) || 'fixed_one',
+      rateGiftTemplateId: payload.rateGiftTemplateId || (existing && existing.rateGiftTemplateId) || 'TP-06',
+      rateGiftPostscript: String(payload.rateGiftPostscript != null ? payload.rateGiftPostscript : (existing ? existing.rateGiftPostscript || '' : '')).trim(),
+      rateGiftCount: existing ? (existing.rateGiftCount || 0) : 0,
+
+      hitCount: existing ? (existing.hitCount || 0) : 0,
+      updatedAt: nowIso()
+    };
+  }
+
+  function resolveStatementText(state, rule, platform) {
+    if (rule && rule.statement) return rule.statement;
+    if (rule && rule.statementEnabled === false) return '';
+    const platKey = platform === 'taobao' ? 'taobao' : 'xianyu';
+    const globalStmt = state.kami.statements && state.kami.statements[platKey];
+    if (globalStmt && globalStmt.enabled && globalStmt.content && rule && rule.statement) {
+      return globalStmt.content;
+    }
+    return '';
   }
 
   function executeOrderAutoDelivery(state, orderId, triggerLabel) {
@@ -200,6 +371,7 @@
 
     const product = state.sales.products.find(p => p.id === order.productId) || state.sales.products[0];
     const shop = state.sales.shops.find(s => s.id === order.shopId);
+    const platform = order.platform || (shop && shop.platform) || (product && product.platform) || 'xianyu';
 
     // 1. Risk buyer blacklist check
     if (state.common.automation.blockRiskBuyerDelivery) {
@@ -226,44 +398,29 @@
       }
     }
 
-    // 3. Match consign rule
+    // 3. Match consign rule (付款后发货)
     const rule = state.kami.consignRules.find(r => r.enabled && r.productId === order.productId);
-    const targetType = rule ? rule.targetType : (product && product.groupId ? 'group' : 'kind');
-    const targetId = rule ? rule.targetId : (product && (product.groupId || product.kindId));
-
-    let allocatedCards = [];
-    let kindLabel = '';
-
-    if (targetType === 'group') {
-      const grp = state.kami.groups.find(g => g.id === targetId && g.enabled);
-      if (!grp) {
-        return { ok: false, reason: '组合卡种未启用或不存在' };
-      }
-      const names = [];
-      for (const sub of grp.items) {
-        const res = allocateFromKind(state, sub.kindId, sub.count * (order.quantity || 1), order.orderNo, order.buyerNick);
-        if (!res.ok) return res;
-        allocatedCards.push(...res.cards);
-        names.push(res.kindName);
-      }
-      grp.dispatchedCount = (grp.dispatchedCount || 0) + 1;
-      kindLabel = grp.name;
-    } else if (targetType === 'text') {
-      const fixedContent = (rule && rule.fixedText) || '固定口令已发放';
-      allocatedCards = [{ cardNo: fixedContent, cardPwd: '免密直享', kindName: '固定文本/网盘口令' }];
-      kindLabel = '固定文本/网盘口令';
-    } else {
-      const res = allocateFromKind(state, targetId, order.quantity || 1, order.orderNo, order.buyerNick);
-      if (!res.ok) return res;
-      allocatedCards = res.cards;
-      kindLabel = res.kindName;
+    if (rule && rule.paidEnabled === false) {
+      return { ok: false, reason: '该商品已关闭付款后自动发货' };
     }
+
+    const targetType = rule ? (rule.contentMode || rule.targetType || 'kind') : (product && product.groupId ? 'group' : 'kind');
+    const targetId = rule ? rule.targetId : (product && (product.groupId || product.kindId));
+    const fixedText = rule ? rule.fixedText : '';
+    const dispatchQty = (rule && rule.quantityMode === 'fixed_one') ? 1 : (order.quantity || 1);
+
+    const alloc = allocateByTarget(state, targetType, targetId, fixedText, dispatchQty, order.orderNo, order.buyerNick);
+    if (!alloc.ok) return alloc;
+
+    const allocatedCards = alloc.allocatedCards;
+    const kindLabel = alloc.kindLabel;
 
     const templateId = rule ? rule.templateId : 'TP-01';
     const tpl = state.kami.templates.find(t => t.id === templateId) || state.kami.templates[0];
     const cardNoJoined = allocatedCards.map(c => c.cardNo).join(' ; ');
     const cardPwdJoined = allocatedCards.map(c => c.cardPwd).join(' ; ');
     const cardSummary = allocatedCards.map(c => `${c.cardNo} / ${c.cardPwd}`).join(' ＋ ');
+    const stamp = nowIso();
 
     let message = renderTemplate(tpl ? tpl.content : '{card_no} {card_pwd}', {
       card_no: cardNoJoined,
@@ -271,18 +428,29 @@
       order_no: order.orderNo,
       item_title: product ? product.title : '',
       buyer_nick: order.buyerNick,
-      price: order.amount
+      price: order.amount,
+      quantity: order.quantity || 1,
+      send_time: stamp
     });
     if (rule && rule.postscript) {
       message += `｜${rule.postscript}`;
     }
-    if (rule && rule.statement) {
-      message += `\n【发货声明】${rule.statement}`;
+    const stmtText = resolveStatementText(state, rule, platform);
+    if (stmtText) {
+      message += `\n【发货声明】${stmtText}`;
     }
 
+    const deliveryMode = (rule && rule.deliveryMode) || 'virtual_and_im';
+    const deliveryModeLabelMap = {
+      virtual_and_im: '自动发货+聊天发卡',
+      im_only: '仅聊天窗口发卡',
+      status_only: '仅修改发货状态'
+    };
+
     const latencyMs = Math.max(1, Date.now() - startMs);
-    const stamp = nowIso();
     order.status = 'shipped';
+    order.deliveryMode = deliveryMode;
+    order.deliveryModeLabel = deliveryModeLabelMap[deliveryMode] || '自动发货+聊天发卡';
     order.deliveredCard = cardSummary;
     order.deliveredMessage = message;
     order.latencyMs = latencyMs;
@@ -310,12 +478,15 @@
 
     const record = {
       id: nextId(state, 'RC'),
+      platform,
       orderNo: order.orderNo,
       buyerNick: order.buyerNick,
       productTitle: product ? product.title : '',
       kindName: kindLabel,
       cardSummary,
-      trigger: triggerLabel || '付款自动发',
+      stage: 'paid',
+      trigger: triggerLabel || '付款后发货',
+      deliveryModeLabel: order.deliveryModeLabel,
       latencyMs,
       status: 'delivered',
       createdAt: stamp
@@ -325,13 +496,91 @@
     return { ok: true, order, record, allocatedCards };
   }
 
-  function parseBatchCards(rawText, kindId, existingStock) {
+  function executeOrderStageGift(state, order, stage) {
+    const startMs = Date.now();
+    const product = state.sales.products.find(p => p.id === order.productId) || state.sales.products[0];
+    const rule = state.kami.consignRules.find(r => r.enabled && r.productId === order.productId);
+    if (!rule) {
+      return { ok: false, skipped: true, reason: '未配置关联发货规则' };
+    }
+
+    const isReceive = stage === 'receive';
+    const enabled = isReceive ? rule.receiveGiftEnabled : rule.rateGiftEnabled;
+    if (!enabled) {
+      return { ok: false, skipped: true, reason: isReceive ? '未开启收货后赠送' : '未开启好评后赠送' };
+    }
+
+    const giftType = isReceive ? (rule.receiveGiftType || 'kind') : (rule.rateGiftType || 'kind');
+    const giftTargetId = isReceive ? rule.receiveGiftTargetId : rule.rateGiftTargetId;
+    const giftText = isReceive ? rule.receiveGiftText : rule.rateGiftText;
+    const qtyMode = isReceive ? rule.receiveGiftQuantityMode : rule.rateGiftQuantityMode;
+    const giftQty = qtyMode === 'match_buy' ? (order.quantity || 1) : 1;
+    const tplId = isReceive ? (rule.receiveGiftTemplateId || 'TP-05') : (rule.rateGiftTemplateId || 'TP-06');
+    const postscript = isReceive ? rule.receiveGiftPostscript : rule.rateGiftPostscript;
+
+    const alloc = allocateByTarget(state, giftType, giftTargetId, giftText, giftQty, order.orderNo, order.buyerNick);
+    if (!alloc.ok) return alloc;
+
+    const tpl = state.kami.templates.find(t => t.id === tplId) || state.kami.templates[0];
+    const cardNoJoined = alloc.allocatedCards.map(c => c.cardNo).join(' ; ');
+    const cardPwdJoined = alloc.allocatedCards.map(c => c.cardPwd).join(' ; ');
+    const cardSummary = alloc.allocatedCards.map(c => `${c.cardNo} / ${c.cardPwd}`).join(' ＋ ');
+    const stamp = nowIso();
+
+    let message = renderTemplate(tpl ? tpl.content : '{card_no} {card_pwd}', {
+      card_no: cardNoJoined,
+      card_pwd: cardPwdJoined,
+      order_no: order.orderNo,
+      item_title: product ? product.title : '',
+      buyer_nick: order.buyerNick,
+      price: order.amount,
+      quantity: giftQty,
+      send_time: stamp
+    });
+    if (postscript) {
+      message += `｜${postscript}`;
+    }
+
+    const latencyMs = Math.max(1, Date.now() - startMs);
+    if (isReceive) {
+      order.receiveGiftCard = cardSummary;
+      order.receiveGiftMessage = message;
+      order.receiveGiftAt = stamp;
+      rule.receiveGiftCount = (rule.receiveGiftCount || 0) + 1;
+    } else {
+      order.rateGiftCard = cardSummary;
+      order.rateGiftMessage = message;
+      order.rateGiftAt = stamp;
+      rule.rateGiftCount = (rule.rateGiftCount || 0) + 1;
+    }
+
+    const record = {
+      id: nextId(state, 'RC'),
+      platform: order.platform || 'xianyu',
+      orderNo: order.orderNo,
+      buyerNick: order.buyerNick,
+      productTitle: product ? product.title : '',
+      kindName: alloc.kindLabel,
+      cardSummary,
+      stage: isReceive ? 'receive_gift' : 'rate_gift',
+      trigger: isReceive ? '收货后赠送' : '好评后赠送',
+      deliveryModeLabel: '聊天窗口赠礼',
+      latencyMs,
+      status: 'delivered',
+      createdAt: stamp
+    };
+    state.kami.records.unshift(record);
+
+    return { ok: true, giftStage: stage, cardSummary, message, record, allocatedCards: alloc.allocatedCards };
+  }
+
+  function parseBatchCards(rawText, kindId, existingStock, allowDuplicates = false) {
     const lines = String(rawText || '')
       .split(/\r?\n/)
       .map(l => l.trim())
       .filter(Boolean);
 
-    const existingMd5 = new Set(existingStock.map(s => s.md5));
+    const existingMd5 = new Set(existingStock.filter(s => s.kindId === kindId).map(s => s.md5));
     const batchMd5 = new Set();
     const added = [];
     const duplicates = [];
@@ -339,13 +588,19 @@
     for (const line of lines) {
       let cardNo = line;
       let cardPwd = '';
-      const delimMatch = line.match(/^([^\s,|;\t]+)[\s,|;\t]+(.+)$/);
-      if (delimMatch) {
-        cardNo = delimMatch[1].trim();
-        cardPwd = delimMatch[2].trim();
+      const dashMatch = line.split('----').map(s => s.trim()).filter(Boolean);
+      if (dashMatch.length >= 2) {
+        cardNo = dashMatch[0];
+        cardPwd = dashMatch.slice(1).join(' ');
+      } else {
+        const delimMatch = line.match(/^([^\s,|;\t]+)[\s,|;\t]+(.+)$/);
+        if (delimMatch) {
+          cardNo = delimMatch[1].trim();
+          cardPwd = delimMatch[2].trim();
+        }
       }
       const md5 = fnv1aHex(`${kindId}:${cardNo}:${cardPwd}`);
-      if (existingMd5.has(md5) || batchMd5.has(md5)) {
+      if (!allowDuplicates && (existingMd5.has(md5) || batchMd5.has(md5))) {
         duplicates.push({ cardNo, cardPwd, md5 });
         continue;
       }
@@ -397,26 +652,40 @@
   }
 
   function getOverviewMetrics(state) {
-    const totalRevenue = state.sales.shops.reduce((s, x) => s + Number(x.todayRevenue || 0), 0);
+    const shopRevenue = state.sales.shops.reduce((s, x) => s + Number(x.todayRevenue || 0), 0);
+    const orderRevenue = state.sales.orders
+      .filter(o => o.status !== 'blocked' && o.status !== 'refunded' && o.status !== 'closed')
+      .reduce((s, o) => s + Number(o.amount || 0), 0);
+    const totalRevenue = Math.max(shopRevenue, orderRevenue);
     const totalOrders = state.sales.orders.length;
-    const deliveredOrders = state.sales.orders.filter(o => o.status === 'shipped' || o.status === 'completed').length;
+    const deliveredOrders = state.sales.orders.filter(o =>
+      o.status === 'shipped' || o.status === 'completed' || o.status === 'rated'
+    ).length;
     const unsoldCards = state.kami.stock.filter(s => s.status === 'unsold').length;
+    const soldCards = state.kami.stock.filter(s => s.status === 'sold').length;
     const avgLatency = state.kami.records.length
-      ? Math.round(state.kami.records.reduce((s, r) => s + (r.latencyMs || 100), 0) / state.kami.records.length)
+      ? Math.round(state.kami.records.reduce((s, r) => s + (r.latencyMs || 80), 0) / state.kami.records.length)
       : 0;
     const pendingRefunds = state.sales.refunds.filter(r => r.status === 'pending').length;
     const xianyuShops = state.sales.shops.filter(s => (s.platform || 'xianyu') === 'xianyu').length;
     const taobaoShops = state.sales.shops.filter(s => s.platform === 'taobao').length;
+    const xianyuOrders = state.sales.orders.filter(o => (o.platform || 'xianyu') === 'xianyu').length;
+    const taobaoOrders = state.sales.orders.filter(o => o.platform === 'taobao').length;
+    const giftDispatchedCount = state.kami.records.filter(r => r.stage === 'receive_gift' || r.stage === 'rate_gift').length;
 
     return {
       totalRevenue: Number(totalRevenue.toFixed(2)),
       totalOrders,
       deliveredOrders,
       unsoldCards,
+      soldCards,
       avgLatency,
       pendingRefunds,
       xianyuShops,
-      taobaoShops
+      taobaoShops,
+      xianyuOrders,
+      taobaoOrders,
+      giftDispatchedCount
     };
   }
 
@@ -518,19 +787,13 @@
         };
         state.sales.products.unshift(prod);
         if (prod.kindId) {
-          state.kami.consignRules.unshift({
-            id: nextId(state, 'CS'),
+          state.kami.consignRules.unshift(buildConsignRuleObject(state, {
+            platform,
             name: `${prod.title.slice(0, 12)}自动发`,
             productId: prod.id,
             targetType: 'kind',
-            targetId: prod.kindId,
-            templateId: (state.kami.templates[0] && state.kami.templates[0].id) || 'TP-01',
-            trigger: 'paid',
-            postscript: '',
-            statement: '',
-            enabled: true,
-            hitCount: 0
-          });
+            targetId: prod.kindId
+          }));
         }
         syncedProducts++;
       }
@@ -557,8 +820,12 @@
         amount: Number(ro.amount || (matchedProd ? matchedProd.price : 0)),
         quantity: Number(ro.quantity || 1),
         status: ro.status || 'pending_ship',
+        flagColor: ro.flagColor || '',
+        sellerRemark: ro.sellerRemark || '',
         deliveredCard: '',
         deliveredMessage: '',
+        receiveGiftCard: '',
+        rateGiftCard: '',
         latencyMs: 0,
         createdAt: nowIso(),
         shippedAt: ''
@@ -566,7 +833,7 @@
       state.sales.orders.unshift(ord);
       syncedOrders++;
       if (ord.status === 'pending_ship' && shop.autoDeliver) {
-        const dRes = executeOrderAutoDelivery(state, ord.id, platform === 'taobao' ? '淘宝同步自动发' : '闲鱼同步自动发');
+        const dRes = executeOrderAutoDelivery(state, ord.id, platform === 'taobao' ? '淘宝付款自动发' : '闲鱼付款自动发');
         if (dRes.ok) {
           autoDeliveredOrders++;
           autoDeliveredList.push({ shopId: shop.id, orderId: ord.id, orderNo: ord.orderNo, message: ord.deliveredMessage });
@@ -583,6 +850,7 @@
       const autoAgree = Boolean(state.common.automation.autoAgreeUnshippedRefund && (!relatedOrder || relatedOrder.status === 'pending_ship'));
       const item = {
         id: nextId(state, 'RF'),
+        platform,
         refundNo: String(rf.refundNo),
         orderNo: String(rf.orderNo || ''),
         shopId: shop.id,
@@ -610,10 +878,18 @@
   }
 
   function dispatch(state, action, payload = {}) {
+    if (!state.kami.categories) {
+      state.kami.categories = ['默认分类', '影视会员', '游戏点卡', '软件激活码', '网盘资源', '赠品福利'];
+    }
+    if (!state.kami.statements) {
+      state.kami.statements = createInitialState().kami.statements;
+    }
+
     switch (action) {
       case 'nav.set': {
         if (payload.section) state.meta.activeSection = payload.section;
         if (payload.view) state.meta.activeView = payload.view;
+        if (payload.platformScope) state.meta.platformScope = payload.platformScope;
         return { ok: true, meta: state.meta };
       }
 
@@ -822,7 +1098,7 @@
           picUrl: String(payload.picUrl || '').trim(),
           desc: String(payload.desc || title).trim(),
           categoryId: String(payload.categoryId || '').trim(),
-          tags: Array.isArray(payload.tags) ? payload.tags : [],
+          tags: Array.isArray(itemTags(payload.tags)) ? itemTags(payload.tags) : [],
           wantCnt: Number(payload.wantCnt || 0),
           browseCnt: Number(payload.browseCnt || 0),
           autoPolish: platform === 'xianyu',
@@ -832,19 +1108,13 @@
         };
         state.sales.products.unshift(prod);
         if (prod.kindId) {
-          state.kami.consignRules.unshift({
-            id: nextId(state, 'CS'),
+          state.kami.consignRules.unshift(buildConsignRuleObject(state, {
+            platform,
             name: `${prod.title.slice(0, 12)}自动发`,
             productId: prod.id,
             targetType: 'kind',
-            targetId: prod.kindId,
-            templateId: (state.kami.templates[0] && state.kami.templates[0].id) || 'TP-01',
-            trigger: 'paid',
-            postscript: '',
-            statement: '',
-            enabled: true,
-            hitCount: 0
-          });
+            targetId: prod.kindId
+          }));
         }
         return { ok: true, product: prod };
       }
@@ -867,22 +1137,17 @@
             let rule = state.kami.consignRules.find(r => r.productId === p.id);
             if (rule) {
               rule.targetType = 'kind';
+              rule.contentMode = 'kind';
               rule.targetId = p.kindId;
               rule.enabled = true;
             } else {
-              state.kami.consignRules.unshift({
-                id: nextId(state, 'CS'),
+              state.kami.consignRules.unshift(buildConsignRuleObject(state, {
+                platform: p.platform || 'xianyu',
                 name: `${p.title.slice(0, 12)}自动发`,
                 productId: p.id,
                 targetType: 'kind',
-                targetId: p.kindId,
-                templateId: (state.kami.templates[0] && state.kami.templates[0].id) || 'TP-01',
-                trigger: 'paid',
-                postscript: '',
-                statement: '',
-                enabled: true,
-                hitCount: 0
-              });
+                targetId: p.kindId
+              }));
             }
           }
         }
@@ -932,21 +1197,17 @@
           let rule = state.kami.consignRules.find(r => r.productId === p.id);
           if (rule) {
             rule.targetType = 'kind';
+            rule.contentMode = 'kind';
             rule.targetId = p.kindId;
             rule.enabled = true;
           } else {
-            state.kami.consignRules.unshift({
-              id: nextId(state, 'CS'),
+            state.kami.consignRules.unshift(buildConsignRuleObject(state, {
+              platform: p.platform || 'xianyu',
               name: `${p.title.slice(0, 12)}自动发`,
               productId: p.id,
               targetType: 'kind',
-              targetId: p.kindId,
-              templateId: (state.kami.templates[0] && state.kami.templates[0].id) || 'TP-01',
-              trigger: 'paid',
-              postscript: '',
-              enabled: true,
-              hitCount: 0
-            });
+              targetId: p.kindId
+            }));
           }
         }
         return { ok: true, product: p };
@@ -963,7 +1224,7 @@
         return { ok: true };
       }
 
-      // --- 销售管理：订单与自动发货 ---
+      // --- 销售管理：订单（闲鱼订单 + 淘宝订单 全生命周期） ---
       case 'order.create': {
         const product = state.sales.products.find(p => p.id === payload.productId) || state.sales.products[0];
         const shop = state.sales.shops.find(s => s.id === (product ? product.shopId : payload.shopId)) || state.sales.shops[0];
@@ -979,24 +1240,87 @@
           buyerNick: String(payload.buyerNick || '').trim(),
           amount: Number(payload.amount != null ? payload.amount : (product ? product.price : 0)),
           quantity: Number(payload.quantity || 1),
-          status: 'pending_ship',
+          status: payload.status || 'pending_ship',
+          flagColor: payload.flagColor || '',
+          sellerRemark: String(payload.sellerRemark || '').trim(),
           deliveredCard: '',
           deliveredMessage: '',
+          receiveGiftCard: '',
+          receiveGiftMessage: '',
+          rateGiftCard: '',
+          rateGiftMessage: '',
           latencyMs: 0,
           createdAt: nowIso(),
           shippedAt: ''
         };
         state.sales.orders.unshift(order);
 
-        if (!shop || shop.autoDeliver) {
+        if (order.status === 'pending_ship' && (!shop || shop.autoDeliver)) {
           const deliveryRes = executeOrderAutoDelivery(state, order.id, platform === 'taobao' ? '淘宝付款自动发' : '闲鱼付款自动发');
           return { ok: true, order, autoDelivery: deliveryRes };
         }
-        return { ok: true, order, autoDelivery: { ok: false, reason: '店铺自动发货未开启' } };
+        return { ok: true, order, autoDelivery: { ok: false, reason: '待发货或自动发货未开启' } };
       }
 
       case 'order.deliverManual': {
-        return executeOrderAutoDelivery(state, payload.id, '手动秒发');
+        return executeOrderAutoDelivery(state, payload.id, '付款后秒发');
+      }
+
+      case 'order.confirmReceive': {
+        const order = state.sales.orders.find(o => o.id === payload.id || o.orderNo === payload.orderNo);
+        if (!order) return { ok: false, error: '订单不存在' };
+        order.status = 'completed';
+        order.completedAt = nowIso();
+        const giftRes = executeOrderStageGift(state, order, 'receive');
+        return { ok: true, order, receiveGift: giftRes };
+      }
+
+      case 'order.confirmRate': {
+        const order = state.sales.orders.find(o => o.id === payload.id || o.orderNo === payload.orderNo);
+        if (!order) return { ok: false, error: '订单不存在' };
+        order.status = 'rated';
+        order.ratedAt = nowIso();
+        order.buyerRate = String(payload.rateText || '买家五星好评').trim();
+        if (state.common.automation && state.common.automation.autoRateOnComplete !== false) {
+          const rateTpl = state.kami.templates.find(t => t.type === 'autorate' && t.enabled !== false);
+          order.sellerRateReply = rateTpl ? rateTpl.content : '感谢老板五星好评支持，祝您生活愉快！';
+        }
+        const giftRes = executeOrderStageGift(state, order, 'rate');
+        return { ok: true, order, rateGift: giftRes };
+      }
+
+      case 'order.swapCard': {
+        const order = state.sales.orders.find(o => o.id === payload.id || o.orderNo === payload.orderNo);
+        if (!order) return { ok: false, error: '订单不存在' };
+        const oldSold = state.kami.stock.filter(s => s.orderNo === order.orderNo);
+        for (const s of oldSold) {
+          const idx = state.kami.stock.findIndex(x => x.id === s.id);
+          if (idx !== -1) {
+            const [removed] = state.kami.stock.splice(idx, 1);
+            state.kami.recycle.unshift({
+              id: nextId(state, 'RY'),
+              origStockId: removed.id,
+              kindId: removed.kindId,
+              cardNo: removed.cardNo,
+              cardPwd: removed.cardPwd,
+              reason: `订单 ${order.orderNo} 换卡重发回收`,
+              deletedAt: nowIso()
+            });
+          }
+        }
+        const reRes = executeOrderAutoDelivery(state, order.id, '换卡重发');
+        return reRes;
+      }
+
+      case 'order.virtualShip': {
+        const order = state.sales.orders.find(o => o.id === payload.id || o.orderNo === payload.orderNo);
+        if (!order) return { ok: false, error: '订单不存在' };
+        order.status = 'shipped';
+        order.shippedAt = nowIso();
+        order.expressCompany = String(payload.expressCompany || '免物流虚拟发货').trim();
+        order.expressNo = String(payload.expressNo || 'VIRTUAL-0000').trim();
+        order.deliveryModeLabel = payload.expressNo ? `${order.expressCompany}: ${order.expressNo}` : '免物流虚拟发货';
+        return { ok: true, order };
       }
 
       case 'order.resendMessage': {
@@ -1005,33 +1329,68 @@
         order.shippedAt = nowIso();
         return { ok: true, order, message: order.deliveredMessage };
       }
+
       case 'order.updateRemark': {
         const order = state.sales.orders.find(o => o.id === payload.id || o.orderNo === payload.orderNo);
         if (!order) return { ok: false, error: '订单不存在' };
         if (payload.sellerRemark != null) order.sellerRemark = String(payload.sellerRemark).trim();
+        if (payload.flagColor != null) order.flagColor = String(payload.flagColor).trim();
         if (payload.amount != null && !Number.isNaN(Number(payload.amount))) {
           order.amount = Number(payload.amount);
         }
         return { ok: true, order };
       }
+
       case 'order.complete': {
         const order = state.sales.orders.find(o => o.id === payload.id || o.orderNo === payload.orderNo);
         if (!order) return { ok: false, error: '订单不存在' };
         order.status = 'completed';
         order.completedAt = nowIso();
+        const giftRes = executeOrderStageGift(state, order, 'receive');
+        return { ok: true, order, receiveGift: giftRes };
+      }
+
+      case 'order.cancel': {
+        const order = state.sales.orders.find(o => o.id === payload.id || o.orderNo === payload.orderNo);
+        if (!order) return { ok: false, error: '订单不存在' };
+        order.status = 'closed';
+        order.cancelReason = String(payload.reason || '卖家关闭交易').trim();
         return { ok: true, order };
+      }
+
+      case 'order.blacklistBuyer': {
+        const order = state.sales.orders.find(o => o.id === payload.id || o.orderNo === payload.orderNo);
+        if (!order) return { ok: false, error: '订单不存在' };
+        const exists = state.common.blacklist.find(b => b.buyerNick === order.buyerNick);
+        if (!exists && order.buyerNick) {
+          state.common.blacklist.unshift({
+            id: nextId(state, 'BK'),
+            buyerNick: order.buyerNick,
+            reason: String(payload.reason || `订单 ${order.orderNo} 风控拉黑`),
+            interceptedCount: 1,
+            createdAt: nowIso()
+          });
+        }
+        return { ok: true, buyerNick: order.buyerNick };
+      }
+
+      case 'order.delete': {
+        state.sales.orders = state.sales.orders.filter(o => o.id !== payload.id);
+        return { ok: true };
       }
 
       // --- 销售管理：售后与退卡回库 ---
       case 'refund.create': {
+        const relatedOrder = state.sales.orders.find(o => o.orderNo === payload.orderNo);
         const rf = {
           id: nextId(state, 'RF'),
+          platform: payload.platform || (relatedOrder && relatedOrder.platform) || 'xianyu',
           refundNo: String(payload.refundNo || `RF${Date.now()}`).trim(),
           orderNo: String(payload.orderNo || '').trim(),
-          shopId: String(payload.shopId || ''),
-          buyerNick: String(payload.buyerNick || '').trim(),
-          amount: Number(payload.amount || 0),
-          reason: String(payload.reason || '').trim(),
+          shopId: String(payload.shopId || (relatedOrder && relatedOrder.shopId) || '').trim(),
+          buyerNick: String(payload.buyerNick || (relatedOrder && relatedOrder.buyerNick) || '').trim(),
+          amount: Number(payload.amount || (relatedOrder && relatedOrder.amount) || 0),
+          reason: String(payload.reason || '买家申请退款').trim(),
           cardStatus: 'sold',
           status: 'pending',
           createdAt: nowIso()
@@ -1067,17 +1426,62 @@
         return { ok: true, refund: rf };
       }
 
-      // --- 卡密仓库：卡种 ---
+      // --- 卡密仓库：卡种分类与卡种管理 ---
+      case 'kami.category.create': {
+        const name = String(payload.name || '').trim();
+        if (!name) return { ok: false, error: '请输入分类名称' };
+        if (!state.kami.categories.includes(name)) {
+          state.kami.categories.push(name);
+        }
+        return { ok: true, categories: state.kami.categories };
+      }
+      case 'kami.category.delete': {
+        const name = String(payload.name || '').trim();
+        state.kami.categories = state.kami.categories.filter(c => c !== name);
+        return { ok: true, categories: state.kami.categories };
+      }
+
       case 'kami.kind.create': {
+        const category = String(payload.category || '默认分类').trim() || '默认分类';
+        if (!state.kami.categories.includes(category)) {
+          state.kami.categories.push(category);
+        }
         const kind = {
           id: nextId(state, 'KD'),
           name: String(payload.name || '新卡种').trim(),
           type: payload.type || 'fixed',
-          category: String(payload.category || '默认分类').trim(),
-          cost: Number(payload.cost || 0)
+          category,
+          cost: Number(payload.cost || 0),
+          dedup: payload.dedup !== false,
+          warnThreshold: Number(payload.warnThreshold != null ? payload.warnThreshold : 5),
+          dispatchOrder: payload.dispatchOrder || 'fifo',
+          sort: Number(payload.sort || 10),
+          remark: String(payload.remark || '').trim(),
+          apiUrl: String(payload.apiUrl || '').trim(),
+          fixedText: String(payload.fixedText || '').trim(),
+          createdAt: nowIso()
         };
         state.kami.kinds.push(kind);
         return { ok: true, kind };
+      }
+      case 'kami.kind.update': {
+        const k = state.kami.kinds.find(x => x.id === payload.id);
+        if (!k) return { ok: false, error: '卡种不存在' };
+        if (payload.name != null && String(payload.name).trim()) k.name = String(payload.name).trim();
+        if (payload.type != null) k.type = payload.type;
+        if (payload.category != null) {
+          k.category = String(payload.category).trim() || '默认分类';
+          if (!state.kami.categories.includes(k.category)) state.kami.categories.push(k.category);
+        }
+        if (payload.cost != null) k.cost = Number(payload.cost);
+        if (payload.dedup != null) k.dedup = Boolean(payload.dedup);
+        if (payload.warnThreshold != null) k.warnThreshold = Number(payload.warnThreshold);
+        if (payload.dispatchOrder != null) k.dispatchOrder = payload.dispatchOrder;
+        if (payload.sort != null) k.sort = Number(payload.sort);
+        if (payload.remark != null) k.remark = String(payload.remark).trim();
+        if (payload.apiUrl != null) k.apiUrl = String(payload.apiUrl).trim();
+        if (payload.fixedText != null) k.fixedText = String(payload.fixedText).trim();
+        return { ok: true, kind: k };
       }
       case 'kami.kind.delete': {
         state.kami.kinds = state.kami.kinds.filter(k => k.id !== payload.id);
@@ -1087,7 +1491,11 @@
       // --- 卡密仓库：库存与批量导卡 ---
       case 'kami.stock.import': {
         const kindId = payload.kindId || (state.kami.kinds[0] && state.kami.kinds[0].id) || 'KD-01';
-        const parsed = parseBatchCards(payload.rawText, kindId, state.kami.stock);
+        const kindObj = state.kami.kinds.find(k => k.id === kindId);
+        const allowDup = payload.allowDuplicates != null
+          ? Boolean(payload.allowDuplicates)
+          : (kindObj ? kindObj.dedup === false : false);
+        const parsed = parseBatchCards(payload.rawText, kindId, state.kami.stock, allowDup);
         const stamp = nowIso();
         const inserted = parsed.added.map(item => ({
           id: nextId(state, 'ST'),
@@ -1103,7 +1511,7 @@
           soldAt: '',
           md5: item.md5
         }));
-        state.kami.stock.unshift(...inserted);
+        state.kami.stock.push(...inserted);
         return {
           ok: true,
           importedCount: inserted.length,
@@ -1141,11 +1549,13 @@
         const cardSummary = res.cards.map(c => `${c.cardNo}${c.cardPwd ? ' ' + c.cardPwd : ''}`).join('\n');
         const rec = {
           id: nextId(state, 'RC'),
+          platform: 'manual',
           orderNo: takeOrderNo,
           buyerNick,
           productTitle: String(payload.remark || '手动提卡出库'),
           kindName: res.kindName,
           cardSummary: res.cards.map(c => `${c.cardNo} / ${c.cardPwd}`).join(' ＋ '),
+          stage: 'manual',
           trigger: '手动提卡',
           latencyMs: 1,
           status: 'delivered',
@@ -1153,6 +1563,24 @@
         };
         state.kami.records.unshift(rec);
         return { ok: true, cards: res.cards, text: cardSummary, record: rec };
+      }
+      case 'kami.stock.copyToKind': {
+        const sourceKindId = payload.sourceKindId;
+        const targetKindId = payload.targetKindId;
+        if (!sourceKindId || !targetKindId || sourceKindId === targetKindId) {
+          return { ok: false, error: '请选择不同的源卡种与目标卡种' };
+        }
+        const unsoldList = state.kami.stock.filter(s => s.kindId === sourceKindId && s.status === 'unsold');
+        const rawText = unsoldList.map(s => `${s.cardNo} ${s.cardPwd}`.trim()).join('\n');
+        return dispatch(state, 'kami.stock.import', { kindId: targetKindId, rawText });
+      }
+      case 'kami.stock.clearSold': {
+        const kindId = payload.kindId || 'ALL';
+        const toRecycle = state.kami.stock.filter(s => s.status === 'sold' && (kindId === 'ALL' || s.kindId === kindId));
+        for (const item of toRecycle) {
+          dispatch(state, 'kami.stock.recycle', { id: item.id, reason: '清理已售卡密' });
+        }
+        return { ok: true, count: toRecycle.length };
       }
 
       case 'kami.stock.recycle': {
@@ -1171,50 +1599,77 @@
         return { ok: true };
       }
 
-      // --- 卡密仓库：自动发货规则 ---
+      // --- 卡密仓库：发货设置（闲鱼发货设置 + 淘宝发货设置 + 付款后发货/收货后赠送/好评后赠送 + 发货声明） ---
       case 'kami.consign.create': {
-        const rule = {
-          id: nextId(state, 'CS'),
-          name: String(payload.name || '新建自动发货规则').trim(),
-          productId: payload.productId || (state.sales.products[0] && state.sales.products[0].id),
-          targetType: payload.targetType || 'kind',
-          targetId: payload.targetId || (state.kami.kinds[0] && state.kami.kinds[0].id),
-          fixedText: String(payload.fixedText || '').trim(),
-          templateId: payload.templateId || 'TP-01',
-          trigger: payload.trigger || 'paid',
-          postscript: String(payload.postscript || '').trim(),
-          statement: String(payload.statement || '').trim(),
-          enabled: true,
-          hitCount: 0
-        };
+        const rule = buildConsignRuleObject(state, payload, null);
         state.kami.consignRules.unshift(rule);
         return { ok: true, rule };
       }
       case 'kami.consign.update': {
-        const r = state.kami.consignRules.find(x => x.id === payload.id);
-        if (!r) return { ok: false, error: '发货规则不存在' };
-        if (payload.name != null) r.name = String(payload.name).trim() || r.name;
-        if (payload.productId != null) r.productId = payload.productId;
-        if (payload.targetType != null) r.targetType = payload.targetType;
-        if (payload.targetId != null) r.targetId = payload.targetId;
-        if (payload.fixedText != null) r.fixedText = String(payload.fixedText).trim();
-        if (payload.templateId != null) r.templateId = payload.templateId;
-        if (payload.trigger != null) r.trigger = payload.trigger;
-        if (payload.postscript != null) r.postscript = String(payload.postscript).trim();
-        if (payload.statement != null) r.statement = String(payload.statement).trim();
-        return { ok: true, rule: r };
+        const idx = state.kami.consignRules.findIndex(x => x.id === payload.id);
+        if (idx === -1) return { ok: false, error: '发货规则不存在' };
+        const updated = buildConsignRuleObject(state, payload, state.kami.consignRules[idx]);
+        state.kami.consignRules[idx] = updated;
+        return { ok: true, rule: updated };
       }
-
+      case 'kami.consign.saveForProduct': {
+        const existing = state.kami.consignRules.find(x => x.productId === payload.productId);
+        if (existing) {
+          return dispatch(state, 'kami.consign.update', { ...payload, id: existing.id });
+        }
+        return dispatch(state, 'kami.consign.create', payload);
+      }
+      case 'kami.consign.copy': {
+        const src = state.kami.consignRules.find(x => x.id === payload.id);
+        if (!src) return { ok: false, error: '源发货设置不存在' };
+        const copyRule = buildConsignRuleObject(state, {
+          ...src,
+          name: `${src.name}-副本`,
+          productId: payload.productId || src.productId
+        }, null);
+        state.kami.consignRules.unshift(copyRule);
+        return { ok: true, rule: copyRule };
+      }
+      case 'kami.consign.syncPostscript': {
+        const postscript = String(payload.postscript || '').trim();
+        const platform = payload.platform || 'ALL';
+        let count = 0;
+        for (const r of state.kami.consignRules) {
+          if (platform === 'ALL' || (r.platform || 'xianyu') === platform) {
+            r.postscript = postscript;
+            count++;
+          }
+        }
+        return { ok: true, updatedCount: count };
+      }
       case 'kami.consign.toggle': {
         const r = state.kami.consignRules.find(x => x.id === payload.id);
         if (!r) return { ok: false };
-        r.enabled = !r.enabled;
+        if (payload.stage === 'paid') {
+          r.paidEnabled = !(r.paidEnabled !== false);
+        } else if (payload.stage === 'receive') {
+          r.receiveGiftEnabled = !r.receiveGiftEnabled;
+        } else if (payload.stage === 'rate') {
+          r.rateGiftEnabled = !r.rateGiftEnabled;
+        } else {
+          r.enabled = !r.enabled;
+        }
         return { ok: true, rule: r };
       }
-
       case 'kami.consign.delete': {
         state.kami.consignRules = state.kami.consignRules.filter(x => x.id !== payload.id);
         return { ok: true };
+      }
+
+      case 'kami.statement.save': {
+        const plat = payload.platform === 'taobao' ? 'taobao' : 'xianyu';
+        if (!state.kami.statements[plat]) {
+          state.kami.statements[plat] = { enabled: true, position: 'bottom', content: '' };
+        }
+        if (payload.enabled != null) state.kami.statements[plat].enabled = Boolean(payload.enabled);
+        if (payload.position != null) state.kami.statements[plat].position = payload.position;
+        if (payload.content != null) state.kami.statements[plat].content = String(payload.content).trim();
+        return { ok: true, statement: state.kami.statements[plat] };
       }
 
       // --- 卡密仓库：组合卡种 ---
@@ -1223,7 +1678,7 @@
           id: nextId(state, 'GP'),
           name: String(payload.name || '新组合卡种').trim(),
           items: Array.isArray(payload.items) && payload.items.length
-            ? payload.items
+            ? payload.items.map(it => ({ kindId: it.kindId, count: Math.max(1, Number(it.count || 1)) }))
             : state.kami.kinds.slice(0, 2).map(k => ({ kindId: k.id, count: 1 })),
           dispatchedCount: 0,
           enabled: true
@@ -1231,20 +1686,27 @@
         state.kami.groups.push(grp);
         return { ok: true, group: grp };
       }
-
+      case 'kami.group.update': {
+        const g = state.kami.groups.find(x => x.id === payload.id);
+        if (!g) return { ok: false, error: '组合卡种不存在' };
+        if (payload.name != null) g.name = String(payload.name).trim() || g.name;
+        if (Array.isArray(payload.items) && payload.items.length) {
+          g.items = payload.items.map(it => ({ kindId: it.kindId, count: Math.max(1, Number(it.count || 1)) }));
+        }
+        return { ok: true, group: g };
+      }
       case 'kami.group.toggle': {
         const g = state.kami.groups.find(x => x.id === payload.id);
         if (!g) return { ok: false };
         g.enabled = !g.enabled;
         return { ok: true, group: g };
       }
-
       case 'kami.group.delete': {
         state.kami.groups = state.kami.groups.filter(x => x.id !== payload.id);
         return { ok: true };
       }
 
-      // --- 卡密仓库：消息模板 ---
+      // --- 卡密仓库：卡密模板与通用模板 ---
       case 'kami.template.create': {
         const tplType = payload.type || 'message';
         if (payload.isDefault) {
@@ -1255,6 +1717,7 @@
         const tpl = {
           id: nextId(state, 'TP'),
           type: tplType,
+          scene: payload.scene || 'paid',
           name: String(payload.name || '新消息模板').trim(),
           content: String(payload.content || '订单 {order_no}｜卡号：{card_no}｜卡密：{card_pwd}').trim(),
           isDefault: Boolean(payload.isDefault),
@@ -1262,6 +1725,30 @@
         };
         state.kami.templates.push(tpl);
         return { ok: true, template: tpl };
+      }
+      case 'kami.template.update': {
+        const t = state.kami.templates.find(x => x.id === payload.id);
+        if (!t) return { ok: false, error: '模板不存在' };
+        if (payload.name != null) t.name = String(payload.name).trim() || t.name;
+        if (payload.type != null) t.type = payload.type;
+        if (payload.scene != null) t.scene = payload.scene;
+        if (payload.content != null) t.content = String(payload.content).trim();
+        return { ok: true, template: t };
+      }
+      case 'kami.template.copy': {
+        const src = state.kami.templates.find(x => x.id === payload.id);
+        if (!src) return { ok: false };
+        const copy = {
+          id: nextId(state, 'TP'),
+          type: src.type || 'message',
+          scene: src.scene || 'paid',
+          name: `${src.name}-副本`,
+          content: src.content,
+          isDefault: false,
+          enabled: true
+        };
+        state.kami.templates.push(copy);
+        return { ok: true, template: copy };
       }
       case 'kami.template.setDefault': {
         const target = state.kami.templates.find(x => x.id === payload.id);
@@ -1272,7 +1759,12 @@
         });
         return { ok: true, template: target };
       }
-
+      case 'kami.template.toggle': {
+        const target = state.kami.templates.find(x => x.id === payload.id);
+        if (!target) return { ok: false };
+        target.enabled = target.enabled === false;
+        return { ok: true, template: target };
+      }
       case 'kami.template.delete': {
         state.kami.templates = state.kami.templates.filter(x => x.id !== payload.id);
         return { ok: true };
@@ -1326,9 +1818,10 @@
         const presets = [
           { scene: 'consult', keyword: '在吗|秒发吗|自动发货|多久发', matchType: 'contains', reply: '亲，本店商品24小时系统自动秒发！拍下付款后系统会在1秒内通过聊天窗口自动发送卡密/提取链接，无需等待人工客服~' },
           { scene: 'consult', keyword: '怎么用|教程|不会用|支持苹果吗|安卓', matchType: 'contains', reply: '亲，拍下自动发货附带完整图文使用说明，按提示操作即可正常激活使用，遇到任何问题随时留言~' },
-          { scene: 'consult', keyword: '便宜|少点|刀|优惠|最低多少', matchType: 'contains', reply: '亲，小店已是全网底价跑量，支持24小时无人值守秒发，不议价哦，直接拍下即可秒出卡密~' },
+          { scene: 'consult', keyword: '便宜|少点|刀|优惠|最低多少', matchType: 'contains', reply: '亲，小店已是全网底价跑量，支持24小时无人值守秒发，确认收货及好评还有额外赠礼哦~' },
           { scene: 'unpaid', keyword: '拍下未付款|待付款', matchType: 'contains', reply: '亲，看到您已拍下宝贝，付款后系统会自动为您秒发卡密到本聊天窗口哦~' },
-          { scene: 'aftersale', keyword: '用不了|失效|报错|退|客服', matchType: 'contains', reply: '亲别着急，请发送一下您的报错截图或具体问题，店主看到后会第一时间为您核实处理或补发！' }
+          { scene: 'received', keyword: '已收货|赠品|福利', matchType: 'contains', reply: '感谢老板确认收货！收货赠礼已由系统自动发放至聊天窗口，五星好评还能再领一份专属福利哦~' },
+          { scene: 'aftersale', keyword: '用不了|失效|报错|退|客服', matchType: 'contains', reply: '亲别着急，请发送一下您的报错截图或具体问题，店主看到后会第一时间为您核实处理或换卡补发！' }
         ];
         let addedCount = 0;
         for (const p of presets) {
@@ -1447,6 +1940,10 @@
     }
   }
 
+  function itemTags(tags) {
+    return Array.isArray(tags) ? tags : [];
+  }
+
   function runSelfTest() {
     const testState = createInitialState();
     const kRes = dispatch(testState, 'kami.kind.create', {
@@ -1455,7 +1952,14 @@
       category: '默认分类',
       cost: 10
     });
+    const giftKindRes = dispatch(testState, 'kami.kind.create', {
+      name: '收货与好评福利卡种',
+      type: 'fixed',
+      category: '赠品福利',
+      cost: 1
+    });
     const kindId = kRes.kind.id;
+    const giftKindId = giftKindRes.kind.id;
     const initialStock = testState.kami.stock.filter(s => s.status === 'unsold').length;
 
     // 1. Test batch import with deduplication
@@ -1463,9 +1967,13 @@
       kindId,
       rawText: 'PLUS-NEW-001 PASS-001\nPLUS-NEW-002 PASS-002\nPLUS-NEW-001 PASS-001'
     });
-    const afterImportStock = testState.kami.stock.filter(s => s.status === 'unsold').length;
+    dispatch(testState, 'kami.stock.import', {
+      kindId: giftKindId,
+      rawText: 'GIFT-RCV-001 RPASS-001\nGIFT-RATE-001 RTPASS-001'
+    });
+    const afterImportStock = testState.kami.stock.filter(s => s.kindId === kindId && s.status === 'unsold').length;
 
-    // 2. Create shop, product, consign rule, and test order auto-delivery
+    // 2. Create shop, product, 3-stage consign rule (付款后发货 + 收货后赠送 + 好评后赠送), and test order lifecycle
     const xyShopAuth = dispatch(testState, 'shop.authorizeQr', {
       platform: 'xianyu',
       nick: '闲鱼授权店铺',
@@ -1474,11 +1982,32 @@
       remoteItems: [{ xianyuItemId: '79800001', title: '闲鱼在售商品', price: 29.9, stock: 10, kindId }]
     });
     const prodId = testState.sales.products[0].id;
+    dispatch(testState, 'kami.consign.saveForProduct', {
+      productId: prodId,
+      name: '闲鱼三段式自动发货与赠礼',
+      contentMode: 'kind',
+      targetId: kindId,
+      deliveryMode: 'virtual_and_im',
+      quantityMode: 'match_buy',
+      postscript: '请在24小时内激活',
+      statement: '虚拟商品发出不退不换',
+      receiveGiftEnabled: true,
+      receiveGiftType: 'kind',
+      receiveGiftTargetId: giftKindId,
+      receiveGiftPostscript: '感谢确认收货赠礼',
+      rateGiftEnabled: true,
+      rateGiftType: 'kind',
+      rateGiftTargetId: giftKindId,
+      rateGiftPostscript: '感谢五星好评返礼'
+    });
+
     const ord = dispatch(testState, 'order.create', {
       productId: prodId,
       buyerNick: 'buyer_01'
     });
     const ordInitialStatus = ord.order.status;
+    const rcvRes = dispatch(testState, 'order.confirmReceive', { id: ord.order.id });
+    const rateRes = dispatch(testState, 'order.confirmRate', { id: ord.order.id, rateText: '发货神速，好评！' });
 
     // 3. Test blacklist interception
     dispatch(testState, 'common.blacklist.create', {
@@ -1530,11 +2059,17 @@
       ord.ok &&
       ord.autoDelivery.ok &&
       ordInitialStatus === 'shipped' &&
+      rcvRes.ok &&
+      rcvRes.receiveGift.ok &&
+      Boolean(ord.order.receiveGiftCard) &&
+      rateRes.ok &&
+      rateRes.rateGift.ok &&
+      Boolean(ord.order.rateGiftCard) &&
       blk.ok &&
       blk.order.status === 'blocked' &&
       rep.matched === true &&
       ref.ok &&
-      ref.returnedCards === 1 &&
+      ref.returnedCards >= 1 &&
       xyShopAuth.ok &&
       xyShopAuth.shop.platform === 'xianyu' &&
       xyShopAuth.sync.syncedProducts === 1 &&
@@ -1548,9 +2083,11 @@
         cleanInitialState: createInitialState().sales.shops.length === 0,
         batchImportDedup: imp.importedCount === 2 && imp.duplicateCount === 1,
         autoDeliveryShipped: ordInitialStatus === 'shipped',
+        receiveGiftDispatched: Boolean(rcvRes.receiveGift && rcvRes.receiveGift.ok),
+        rateGiftDispatched: Boolean(rateRes.rateGift && rateRes.rateGift.ok),
         blacklistIntercepted: blk.order.status === 'blocked',
         autoReplyMatched: rep.matched === true,
-        refundCardReturned: ref.returnedCards === 1 && ord.order.status === 'refunded',
+        refundCardReturned: ref.returnedCards >= 1 && ord.order.status === 'refunded',
         xianyuShopQrSync: xyShopAuth.ok && xyShopAuth.sync.syncedProducts === 1,
         taobaoShopQrSync: tbShopAuth.ok && tbShopAuth.sync.syncedProducts === 1
       }

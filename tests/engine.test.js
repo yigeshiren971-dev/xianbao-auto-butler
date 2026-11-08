@@ -151,11 +151,13 @@ const Platform = require('../src/core/platform-connector');
   sandbox.self = sandbox.window;
   vm.runInNewContext(appJs, sandbox, { filename: 'app.js' });
   assert.ok(appRoot.innerHTML.includes('闲宝自动管家'), 'Initial render must populate #app');
+  assert.ok(appRoot.innerHTML.includes('brand-logo-svg'), 'Custom SVG brand logo must render in sidebar');
+  assert.ok(appRoot.innerHTML.includes('platform-switcher'), 'Global platform switcher must render in topbar');
   assert.ok(appRoot.innerHTML.includes('今日成交额'), 'Overview KPI grid must render');
   for (const [sec, vw] of [
     ['sales', 'shops'], ['sales', 'products'], ['sales', 'orders'], ['sales', 'refunds'],
     ['kami', 'kinds'], ['kami', 'stock'], ['kami', 'consign'], ['kami', 'groups'], ['kami', 'templates'], ['kami', 'records'], ['kami', 'recycle'],
-    ['common', 'autoreply'], ['common', 'buylimit'], ['common', 'blacklist'], ['common', 'automation'], ['common', 'portability']
+    ['common', 'autoreply'], ['common', 'buylimit'], ['common', 'blacklist'], ['common', 'automation'], ['common', 'logs'], ['common', 'portability']
   ]) {
     sandbox.window.__XIANBAO_AGENT__.navigate(sec, vw);
     assert.ok(appRoot.innerHTML.includes('app-shell'), `View ${sec}/${vw} must render app-shell`);
@@ -208,6 +210,165 @@ const Platform = require('../src/core/platform-connector');
   assert.strictEqual(tplCreate.ok, true);
   assert.strictEqual(tplCreate.template.type, 'description');
 
+  // 6.7 Verify v2.2.0 Full 1:1 XianGuanjia Feature Parity:
+  //     (a) Card Categories + Kind Update (FIFO/LIFO/Random, Dedup, WarnThreshold, Sort) + Copy Stock + Clear Sold
+  const catRes = Engine.dispatch(st, 'kami.category.create', { name: 'VIP年卡专区' });
+  assert.strictEqual(catRes.ok, true);
+  assert.ok(st.kami.categories.includes('VIP年卡专区'));
+
+  const k3 = Engine.dispatch(st, 'kami.kind.create', {
+    name: '三段式测试主卡',
+    type: 'fixed',
+    category: 'VIP年卡专区',
+    dispatchOrder: 'lifo',
+    dedup: true,
+    warnThreshold: 10,
+    cost: 8.5,
+    sort: 5,
+    remark: '测试倒序发卡'
+  }).kind;
+  const kGiftReceive = Engine.dispatch(st, 'kami.kind.create', {
+    name: '收货赠送卡种',
+    type: 'fixed',
+    category: 'VIP年卡专区'
+  }).kind;
+  const kGiftRate = Engine.dispatch(st, 'kami.kind.create', {
+    name: '好评赠送卡种',
+    type: 'fixed',
+    category: 'VIP年卡专区'
+  }).kind;
+
+  Engine.dispatch(st, 'kami.stock.import', {
+    kindId: k3.id,
+    rawText: 'STAGE1-A----PWDA\nSTAGE1-B----PWDB\nSTAGE1-C----PWDC',
+    dedup: true
+  });
+  Engine.dispatch(st, 'kami.stock.import', {
+    kindId: kGiftReceive.id,
+    rawText: 'RECV-GIFT-01----RPWD01\nRECV-GIFT-02----RPWD02'
+  });
+  Engine.dispatch(st, 'kami.stock.import', {
+    kindId: kGiftRate.id,
+    rawText: 'RATE-GIFT-01----GPWD01\nRATE-GIFT-02----GPWD02'
+  });
+
+  // Copy stock from kGiftReceive to kGiftRate
+  const copyStockRes = Engine.dispatch(st, 'kami.stock.copyToKind', {
+    sourceKindId: kGiftReceive.id,
+    targetKindId: kGiftRate.id
+  });
+  assert.strictEqual(copyStockRes.ok, true);
+  assert.strictEqual(copyStockRes.importedCount, 2);
+
+  // Template copy & English/Chinese variable placeholders
+  const customShippingTpl = Engine.dispatch(st, 'kami.template.create', {
+    type: 'shipping',
+    name: '双语变量发货模板',
+    content: '订单:{order_no} 商品:{item_title} 卡号:{card_no} 卡密:{card_pwd} 买家:{买家昵称}'
+  }).template;
+  const copyTplRes = Engine.dispatch(st, 'kami.template.copy', { id: customShippingTpl.id });
+  assert.strictEqual(copyTplRes.ok, true);
+
+  // Global Xianyu & Taobao statements
+  const stmtXyRes = Engine.dispatch(st, 'kami.statement.save', {
+    platform: 'xianyu',
+    content: '【闲鱼全局声明】虚拟商品拍下秒发',
+    enabled: true
+  });
+  const stmtTbRes = Engine.dispatch(st, 'kami.statement.save', {
+    platform: 'taobao',
+    content: '【淘宝全局声明】虚拟卡密自动发货',
+    enabled: true
+  });
+  assert.strictEqual(stmtXyRes.ok, true);
+  assert.strictEqual(stmtTbRes.ok, true);
+  assert.strictEqual(st.kami.statements.xianyu.enabled, true);
+  assert.strictEqual(st.kami.statements.taobao.enabled, true);
+
+  //     (b) 3-Stage Consign Rule (付款后发货 + 收货后赠送 + 好评后赠送) + Content Mode + Delivery Mode + Postscript Sync
+  const tbProd = st.sales.products.find(p => p.platform === 'taobao');
+  const rule3Stage = Engine.dispatch(st, 'kami.consign.saveForProduct', {
+    name: '淘宝三段式全能发货规则',
+    platform: 'taobao',
+    productId: tbProd.id,
+    contentMode: 'kind',
+    targetType: 'kind',
+    targetId: k3.id,
+    deliveryMode: 'virtual_and_im',
+    quantityMode: 'match_buy',
+    paidEnabled: true,
+    templateId: customShippingTpl.id,
+    postscript: '请妥善保管您的卡密',
+    statement: '本商品支持收货赠送与好评赠送',
+    statementEnabled: true,
+    receiveGiftEnabled: true,
+    receiveGiftType: 'kind',
+    receiveGiftTargetId: kGiftReceive.id,
+    receiveGiftPostscript: '感谢确认收货，这是您的收货赠礼！',
+    receiveGiftCount: 1,
+    rateGiftEnabled: true,
+    rateGiftType: 'kind',
+    receiveGiftTemplateId: customShippingTpl.id,
+    rateGiftTargetId: kGiftRate.id,
+    rateGiftPostscript: '感谢五星好评，这是您的好评加赠礼！',
+    rateGiftCount: 1
+  });
+  assert.strictEqual(rule3Stage.ok, true);
+
+  // Copy consign rule & batch sync postscript
+  const copiedRule = Engine.dispatch(st, 'kami.consign.copy', { id: rule3Stage.rule.id });
+  assert.strictEqual(copiedRule.ok, true);
+  const syncPs = Engine.dispatch(st, 'kami.consign.syncPostscript', {
+    platform: 'taobao',
+    postscript: '【统一附言】7x24小时售后保障'
+  });
+  assert.strictEqual(syncPs.ok, true);
+  assert.ok(syncPs.updatedCount >= 1);
+
+  //     (c) Execute 3-Stage Order Lifecycle on Taobao Order:
+  //         Stage 1 (Paid -> Auto Deliver LIFO) -> Swap Card -> Stage 2 (Confirm Receive -> Gift) -> Stage 3 (Confirm Rate -> Gift)
+  const tbOrderRes = Engine.dispatch(st, 'order.create', {
+    productId: tbProd.id,
+    buyerNick: '淘宝VIP买家_88',
+    quantity: 1
+  });
+  assert.strictEqual(tbOrderRes.ok, true);
+  assert.strictEqual(tbOrderRes.order.status, 'shipped');
+  // LIFO dispatch should pick STAGE1-C first
+  assert.strictEqual(tbOrderRes.autoDelivery.allocatedCards[0].cardNo, 'STAGE1-C');
+  assert.ok(tbOrderRes.order.deliveredMessage.includes('STAGE1-C'));
+  assert.ok(tbOrderRes.order.deliveredMessage.includes('【统一附言】7x24小时售后保障'));
+
+  // Swap Card on delivered order
+  const swapRes = Engine.dispatch(st, 'order.swapCard', { id: tbOrderRes.order.id });
+  assert.strictEqual(swapRes.ok, true);
+  assert.strictEqual(swapRes.allocatedCards[0].cardNo, 'STAGE1-B');
+
+  // Stage 2: Confirm Receive -> triggers receiveGift automatically
+  const recvRes = Engine.dispatch(st, 'order.confirmReceive', { id: tbOrderRes.order.id });
+  assert.strictEqual(recvRes.ok, true);
+  assert.strictEqual(recvRes.order.status, 'completed');
+  assert.strictEqual(recvRes.receiveGift.ok, true);
+  assert.ok(recvRes.order.receiveGiftCard.includes('RECV-GIFT-01'));
+
+  // Stage 3: Confirm Rate -> triggers rateGift automatically
+  const rateRes = Engine.dispatch(st, 'order.confirmRate', { id: tbOrderRes.order.id });
+  assert.strictEqual(rateRes.ok, true);
+  assert.strictEqual(rateRes.order.status, 'rated');
+  assert.strictEqual(rateRes.rateGift.ok, true);
+  assert.ok(rateRes.order.rateGiftCard.length > 0);
+
+  // Order remark, flag color, virtual ship, blacklist buyer
+  const remarkRes = Engine.dispatch(st, 'order.updateRemark', {
+    id: tbOrderRes.order.id,
+    sellerRemark: '高价值老客户',
+    flagColor: 'gold',
+    amount: 36.8
+  });
+  assert.strictEqual(remarkRes.ok, true);
+  assert.strictEqual(remarkRes.order.flagColor, 'gold');
+  assert.strictEqual(remarkRes.order.amount, 36.8);
+
   // 7. Verify Platform Connector: MD5, QR SVG, Live Xianyu & Taobao QR + MTOP Sync
   assert.strictEqual(Platform.md5Hex('abc'), '900150983cd24fb0d6963f7d28e17f72');
   const mergedMulti = Platform.mergeCookies('', [
@@ -230,5 +391,5 @@ const Platform = require('../src/core/platform-connector');
   assert.strictEqual(xyPoll.ok, true);
   assert.strictEqual(tbPoll.ok, true);
 
-  console.log('ALL TESTS PASSED (Production Final v2.1.0 verified — Zero-Mock + Xianyu/Taobao Scannable QR + Full Shop Sync & Operations ready)');
+  console.log('ALL TESTS PASSED (Production Final v2.2.0 verified — 1:1 XianGuanjia Core Parity + 3-Stage Consign + Custom Brand Logo Ready)');
 })();
