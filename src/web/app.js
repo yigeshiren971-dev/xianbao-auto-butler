@@ -47,6 +47,8 @@
     statusText: '正在连接认证网关...',
     qrCodeStatus: 'NEW',
     session: null,
+    loadingQr: false,
+    autoRefreshCount: 0,
     syncing: false
   };
 
@@ -61,6 +63,8 @@
     stopQrPolling();
     const plat = platformId === 'taobao' ? 'taobao' : 'xianyu';
     qrModalState.platform = plat;
+    qrModalState.session = null;
+    qrModalState.loadingQr = true;
     if (existingShop) {
       qrModalState.shopId = existingShop.id;
       qrModalState.nick = existingShop.nick;
@@ -82,6 +86,7 @@
     if (!Platform) return;
     const session = await Platform.generatePlatformQr(plat);
     qrModalState.session = session;
+    qrModalState.loadingQr = false;
     qrModalState.statusText = session.live
       ? `请使用${plat === 'taobao' ? '手机淘宝' : '闲鱼 APP'}扫码授权`
       : (session.error || '认证网关连接失败，请检查网络或切换 Cookie/API 接入');
@@ -94,6 +99,17 @@
       const pollRes = await Platform.pollPlatformQr(qrModalState.session);
       if (!pollRes || !pollRes.ok) return;
       qrModalState.session.cookies = pollRes.cookies || qrModalState.session.cookies;
+      let visualUpdated = false;
+      if (pollRes.qrDataUrl && pollRes.qrDataUrl !== qrModalState.session.qrDataUrl) {
+        qrModalState.session.qrDataUrl = pollRes.qrDataUrl;
+        visualUpdated = true;
+      }
+      if (pollRes.codeContent && pollRes.codeContent !== qrModalState.session.codeContent) {
+        qrModalState.session.codeContent = pollRes.codeContent;
+        qrModalState.session.lgToken = pollRes.lgToken || qrModalState.session.lgToken;
+        qrModalState.session.qrSvg = pollRes.qrSvg || qrModalState.session.qrSvg;
+        visualUpdated = true;
+      }
       qrModalState.qrCodeStatus = pollRes.qrCodeStatus || 'NEW';
 
       if (pollRes.qrCodeStatus === 'SCANED') {
@@ -101,6 +117,7 @@
         render();
       } else if (pollRes.qrCodeStatus === 'CONFIRMED') {
         stopQrPolling();
+        qrModalState.autoRefreshCount = 0;
         qrModalState.statusText = '扫码确认成功，正在同步店铺与商品...';
         if (pollRes.profile && pollRes.profile.nick) qrModalState.nick = pollRes.profile.nick;
         if (pollRes.profile && pollRes.profile.userId) qrModalState.memberId = pollRes.profile.userId;
@@ -109,10 +126,17 @@
         await completeQrAuthorizationAndSync();
       } else if (pollRes.qrCodeStatus === 'EXPIRED' || pollRes.qrCodeStatus === 'CANCELED') {
         stopQrPolling();
-        qrModalState.statusText = '二维码已过期，请点击刷新二维码';
+        if (qrModalState.autoRefreshCount < 5 && activeModal === 'qrLogin') {
+          qrModalState.autoRefreshCount += 1;
+          initQrSession(qrModalState.platform);
+        } else {
+          qrModalState.statusText = '二维码已过期，请点击刷新二维码';
+          render();
+        }
+      } else if (visualUpdated) {
         render();
       }
-    }, 2000);
+    }, 1500);
   }
 
   async function completeQrAuthorizationAndSync() {
@@ -1260,9 +1284,12 @@
 
     if (activeModal === 'qrLogin') {
       const isTaobao = qrModalState.platform === 'taobao';
-      const qrSvg = (qrModalState.session && qrModalState.session.qrSvg)
-        ? qrModalState.session.qrSvg
-        : (Platform ? Platform.generateQrSvg('https://passport.goofish.com/qrcodeCheck.htm?lgToken=init', 216) : '');
+      let qrVisual = '<div style="width:216px;height:216px;display:flex;align-items:center;justify-content:center;color:#8a8f98;font-size:12px;text-align:center;padding:16px;">正在获取官方安全二维码...</div>';
+      if (qrModalState.session && qrModalState.session.qrDataUrl) {
+        qrVisual = `<img src="${qrModalState.session.qrDataUrl}" width="216" height="216" alt="扫码登录二维码" style="display:block;width:216px;height:216px;border-radius:2px;" />`;
+      } else if (qrModalState.session && qrModalState.session.qrSvg) {
+        qrVisual = qrModalState.session.qrSvg;
+      }
       const lgToken = (qrModalState.session && qrModalState.session.lgToken) || '—';
       const dotClass = qrModalState.qrCodeStatus === 'CONFIRMED'
         ? 'dot-ok'
@@ -1288,7 +1315,7 @@
               </div>
               ${qrModalState.mode === 'qr' ? `
                 <div class="qr-panel">
-                  <div class="qr-svg-wrap">${qrSvg}</div>
+                  <div class="qr-svg-wrap">${qrVisual}</div>
                   <div class="qr-meta">
                     <div class="status-cell">
                       <span class="dot ${dotClass}"></span>

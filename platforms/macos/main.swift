@@ -60,6 +60,19 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
     var authTimer: Timer?
     var pendingAuthReqId: String?
     var pendingAuthPlatform: String = "xianyu"
+    var authDidNavigateToLogin: Bool = false
+
+    var qrWebView: WKWebView?
+    var qrSessionPlatform: String = "xianyu"
+    var qrStartReqId: String?
+    var qrStartTimer: Timer?
+    var qrStartTime: Date?
+    var qrCodeReceivedTime: Date?
+    var latestQrState: [String: Any] = [:]
+
+    let desktopUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+    let defaultXianyuLoginUrl = "https://passport.goofish.com/mini_login.htm?lang=zh_cn&appName=xianyu&appEntrance=web&styleType=vertical&bizParams=&notLoadSsoView=true&notKeepLogin=true&isMobile=false&qrCodeFirst=true&returnUrl=https%3A%2F%2Fwww.goofish.com%2F&stie=77"
+    let defaultTaobaoLoginUrl = "https://login.taobao.com/havanaone/login/login.htm?bizName=taobao&f=top&redirectURL=https%3A%2F%2Fwww.taobao.com%2F"
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         setupMainMenu()
@@ -80,6 +93,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
         let contentController = WKUserContentController()
         contentController.add(self, name: "xianbaoBridge")
         contentController.add(self, name: "xianbaoAuthWindow")
+        contentController.add(self, name: "xianbaoQrSession")
         let bridgeJs = """
         window.__XIANBAO_PENDING_REQ__ = {};
         window.__XIANBAO_NATIVE_FETCH__ = function(opts) {
@@ -95,6 +109,29 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
                 });
             });
         };
+        window.__XIANBAO_QR_SESSION_START__ = function(opts) {
+            return new Promise(function(resolve) {
+                var reqId = 'qrs_' + Date.now() + '_' + Math.random().toString(36).slice(2);
+                window.__XIANBAO_PENDING_REQ__[reqId] = resolve;
+                window.webkit.messageHandlers.xianbaoQrSession.postMessage({
+                    action: 'start',
+                    reqId: reqId,
+                    platform: (opts && opts.platform) || 'xianyu',
+                    url: (opts && opts.url) || ''
+                });
+            });
+        };
+        window.__XIANBAO_QR_SESSION_POLL__ = function(opts) {
+            return new Promise(function(resolve) {
+                var reqId = 'qrp_' + Date.now() + '_' + Math.random().toString(36).slice(2);
+                window.__XIANBAO_PENDING_REQ__[reqId] = resolve;
+                window.webkit.messageHandlers.xianbaoQrSession.postMessage({
+                    action: 'poll',
+                    reqId: reqId,
+                    platform: (opts && opts.platform) || 'xianyu'
+                });
+            });
+        };
         window.__XIANBAO_OPEN_AUTH_WEBVIEW__ = function(opts) {
             return new Promise(function(resolve) {
                 var reqId = 'auth_' + Date.now() + '_' + Math.random().toString(36).slice(2);
@@ -102,7 +139,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
                 window.webkit.messageHandlers.xianbaoAuthWindow.postMessage({
                     reqId: reqId,
                     platform: (opts && opts.platform) || 'xianyu',
-                    url: (opts && opts.url) || 'https://passport.goofish.com/mini_login.htm?lang=zh_cn&appName=xianyu&fromSite=77'
+                    url: (opts && opts.url) || ''
                 });
             });
         };
@@ -112,6 +149,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
         config.userContentController = contentController
 
         webView = WKWebView(frame: rect, configuration: config)
+        webView.customUserAgent = desktopUserAgent
         webView.uiDelegate = self
         webView.navigationDelegate = self
         webView.autoresizingMask = [.width, .height]
@@ -126,12 +164,160 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
         }
     }
 
+    private func sendBridgeResponse(reqId: String, payload: [String: Any]) {
+        guard let jsonData = try? JSONSerialization.data(withJSONObject: payload),
+              let jsonStr = String(data: jsonData, encoding: .utf8) else {
+            return
+        }
+        DispatchQueue.main.async { [weak self] in
+            let js = "if(window.__XIANBAO_PENDING_REQ__ && window.__XIANBAO_PENDING_REQ__['\(reqId)']){window.__XIANBAO_PENDING_REQ__['\(reqId)'](\(jsonStr));delete window.__XIANBAO_PENDING_REQ__['\(reqId)'];}"
+            self?.webView.evaluateJavaScript(js, completionHandler: nil)
+        }
+    }
+
+    private func havanaQrHookScript() -> String {
+        return """
+        try {
+            localStorage.removeItem("recommend_login_type");
+            var origSetAttr = Element.prototype.setAttribute;
+            Element.prototype.setAttribute = function(k, v) {
+                if (this.tagName === "IMG" && String(k).toLowerCase() === "src") {
+                    origSetAttr.call(this, "crossorigin", "anonymous");
+                }
+                return origSetAttr.apply(this, arguments);
+            };
+            var imgSrcDesc = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, "src");
+            if (imgSrcDesc && imgSrcDesc.set) {
+                Object.defineProperty(HTMLImageElement.prototype, "src", {
+                    set: function(v) {
+                        this.setAttribute("crossorigin", "anonymous");
+                        imgSrcDesc.set.call(this, v);
+                    },
+                    get: function() {
+                        return imgSrcDesc.get.call(this);
+                    }
+                });
+            }
+        } catch(e) {}
+        window.__XIANBAO_QR_DATA__ = {
+            t: "",
+            ck: "",
+            lgToken: "",
+            codeContent: "",
+            qrDataUrl: "",
+            qrCodeStatus: "LOADING",
+            raw: {},
+            updatedAt: Date.now()
+        };
+        window.__XIANBAO_EMIT_QR__ = function() {
+            try {
+                var c = document.querySelector("#qrcode-img canvas") || document.querySelector(".qrcode-img canvas") || document.querySelector("canvas");
+                if (c && c.width > 50) {
+                    var d = c.toDataURL("image/png");
+                    if (d && d.length > 1000) {
+                        window.__XIANBAO_QR_DATA__.qrDataUrl = d;
+                    }
+                }
+            } catch(e) {}
+            if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.xianbaoQrEvent) {
+                window.webkit.messageHandlers.xianbaoQrEvent.postMessage(window.__XIANBAO_QR_DATA__);
+            }
+        };
+        function handleHavanaPayload(url, text) {
+            try {
+                var lower = String(url || "").toLowerCase();
+                if (lower.indexOf("generate.do") === -1 && lower.indexOf("query.do") === -1) return;
+                var json = JSON.parse(text);
+                var data = (json && json.content && json.content.data) || {};
+                if (lower.indexOf("generate.do") > -1 && data.codeContent) {
+                    var lgToken = data.lgToken || data.ck || "";
+                    try {
+                        var u = new URL(data.codeContent);
+                        lgToken = u.searchParams.get("lgToken") || lgToken;
+                    } catch(e) {}
+                    window.__XIANBAO_QR_DATA__.t = String(data.t || "");
+                    window.__XIANBAO_QR_DATA__.ck = String(data.ck || "");
+                    window.__XIANBAO_QR_DATA__.lgToken = String(lgToken);
+                    window.__XIANBAO_QR_DATA__.codeContent = String(data.codeContent);
+                    window.__XIANBAO_QR_DATA__.qrCodeStatus = "NEW";
+                    window.__XIANBAO_QR_DATA__.raw = data;
+                    window.__XIANBAO_QR_DATA__.updatedAt = Date.now();
+                    window.__XIANBAO_EMIT_QR__();
+                    setTimeout(window.__XIANBAO_EMIT_QR__, 140);
+                    setTimeout(window.__XIANBAO_EMIT_QR__, 380);
+                } else if (lower.indexOf("query.do") > -1 && data.qrCodeStatus) {
+                    window.__XIANBAO_QR_DATA__.qrCodeStatus = String(data.qrCodeStatus);
+                    window.__XIANBAO_QR_DATA__.raw = data;
+                    window.__XIANBAO_QR_DATA__.updatedAt = Date.now();
+                    if (data.qrCodeStatus === "CONFIRMED") {
+                        if (data.feedbackPayload && data.feedbackPayload.dialogConfirmLoginUrl && window.miniLogin && typeof window.miniLogin.keepLoginSubmit === "function") {
+                            try { window.miniLogin.keepLoginSubmit(data.feedbackPayload.dialogConfirmLoginUrl, {}); } catch(e) {}
+                        }
+                    }
+                    window.__XIANBAO_EMIT_QR__();
+                }
+            } catch(e) {}
+        }
+        var origOpen = XMLHttpRequest.prototype.open;
+        var origSend = XMLHttpRequest.prototype.send;
+        XMLHttpRequest.prototype.open = function(m, u) {
+            this.__xbUrl = String(u || "");
+            return origOpen.apply(this, arguments);
+        };
+        XMLHttpRequest.prototype.send = function(b) {
+            var self = this;
+            this.addEventListener("load", function() {
+                if (self.__xbUrl) handleHavanaPayload(self.__xbUrl, self.responseText);
+            });
+            return origSend.apply(this, arguments);
+        };
+        window.addEventListener("DOMContentLoaded", function() {
+            setTimeout(function() {
+                try {
+                    if (window.events && typeof window.events.publish === "function" && !document.querySelector("#qrcode-img canvas")) {
+                        window.events.publish("changeView", "qrcode");
+                    }
+                } catch(e) {}
+                window.__XIANBAO_EMIT_QR__();
+            }, 350);
+        });
+        """
+    }
+
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        if message.name == "xianbaoQrEvent",
+           let dict = message.body as? [String: Any] {
+            let prevCode = latestQrState["codeContent"] as? String ?? ""
+            let newCode = dict["codeContent"] as? String ?? ""
+            if !newCode.isEmpty && newCode != prevCode {
+                qrCodeReceivedTime = Date()
+            }
+            for (k, v) in dict {
+                latestQrState[k] = v
+            }
+            return
+        }
+
+        if message.name == "xianbaoQrSession",
+           let dict = message.body as? [String: Any],
+           let action = dict["action"] as? String,
+           let reqId = dict["reqId"] as? String {
+            let platform = (dict["platform"] as? String) ?? "xianyu"
+            let urlStr = (dict["url"] as? String) ?? ""
+            if action == "start" {
+                startQrSession(reqId: reqId, platform: platform, urlStr: urlStr)
+            } else if action == "poll" {
+                pollQrSession(reqId: reqId, platform: platform)
+            }
+            return
+        }
+
         if message.name == "xianbaoAuthWindow",
            let dict = message.body as? [String: Any],
            let reqId = dict["reqId"] as? String {
             let platform = (dict["platform"] as? String) ?? "xianyu"
-            let urlStr = (dict["url"] as? String) ?? "https://passport.goofish.com/mini_login.htm?lang=zh_cn&appName=xianyu&fromSite=77"
+            let rawUrl = (dict["url"] as? String) ?? ""
+            let urlStr = rawUrl.isEmpty ? (platform == "taobao" ? defaultTaobaoLoginUrl : defaultXianyuLoginUrl) : rawUrl
             openAuthSheet(reqId: reqId, platform: platform, urlStr: urlStr)
             return
         }
@@ -171,15 +357,129 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
                 "text": text,
                 "setCookies": collector.collectedCookies
             ]
-            if let jsonData = try? JSONSerialization.data(withJSONObject: payload),
-               let jsonStr = String(data: jsonData, encoding: .utf8) {
-                DispatchQueue.main.async {
-                    let js = "if(window.__XIANBAO_PENDING_REQ__ && window.__XIANBAO_PENDING_REQ__['\(reqId)']){window.__XIANBAO_PENDING_REQ__['\(reqId)'](\(jsonStr));delete window.__XIANBAO_PENDING_REQ__['\(reqId)'];}"
-                    self?.webView.evaluateJavaScript(js, completionHandler: nil)
-                }
-            }
+            self?.sendBridgeResponse(reqId: reqId, payload: payload)
             session.finishTasksAndInvalidate()
         }.resume()
+    }
+
+    private func startQrSession(reqId: String, platform: String, urlStr: String) {
+        qrStartTimer?.invalidate()
+        qrStartTimer = nil
+        qrStartReqId = reqId
+        qrSessionPlatform = platform
+        qrStartTime = Date()
+        qrCodeReceivedTime = nil
+        latestQrState = ["qrCodeStatus": "LOADING"]
+
+        if qrWebView == nil {
+            let cfg = WKWebViewConfiguration()
+            cfg.websiteDataStore = .default()
+            let ucc = WKUserContentController()
+            ucc.add(self, name: "xianbaoQrEvent")
+            let script = WKUserScript(source: havanaQrHookScript(), injectionTime: .atDocumentStart, forMainFrameOnly: false)
+            ucc.addUserScript(script)
+            cfg.userContentController = ucc
+            let wv = WKWebView(frame: NSRect(x: 0, y: 0, width: 480, height: 560), configuration: cfg)
+            wv.customUserAgent = desktopUserAgent
+            qrWebView = wv
+        }
+
+        let targetUrlStr = urlStr.isEmpty ? (platform == "taobao" ? defaultTaobaoLoginUrl : defaultXianyuLoginUrl) : urlStr
+        if let u = URL(string: targetUrlStr) {
+            qrWebView?.load(URLRequest(url: u))
+        }
+
+        qrStartTimer = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: true) { [weak self] _ in
+            self?.checkQrStartReady()
+        }
+    }
+
+    private func checkQrStartReady() {
+        guard let reqId = qrStartReqId else {
+            qrStartTimer?.invalidate()
+            qrStartTimer = nil
+            return
+        }
+        let elapsed = Date().timeIntervalSince(qrStartTime ?? Date())
+        let codeContent = (latestQrState["codeContent"] as? String) ?? ""
+        let qrDataUrl = (latestQrState["qrDataUrl"] as? String) ?? ""
+        let sinceCode = qrCodeReceivedTime.map { Date().timeIntervalSince($0) } ?? 0.0
+
+        if !codeContent.isEmpty && (!qrDataUrl.isEmpty || sinceCode >= 0.75) {
+            qrStartTimer?.invalidate()
+            qrStartTimer = nil
+            qrStartReqId = nil
+            harvestStoreCookies(platform: qrSessionPlatform) { [weak self] cookieStr, _, _ in
+                guard let self = self else { return }
+                let payload: [String: Any] = [
+                    "ok": true,
+                    "platform": self.qrSessionPlatform,
+                    "t": (self.latestQrState["t"] as? String) ?? "",
+                    "ck": (self.latestQrState["ck"] as? String) ?? "",
+                    "lgToken": (self.latestQrState["lgToken"] as? String) ?? "",
+                    "codeContent": codeContent,
+                    "qrDataUrl": qrDataUrl,
+                    "qrCodeStatus": (self.latestQrState["qrCodeStatus"] as? String) ?? "NEW",
+                    "cookies": cookieStr
+                ]
+                self.sendBridgeResponse(reqId: reqId, payload: payload)
+            }
+            return
+        }
+
+        if elapsed >= 8.0 {
+            qrStartTimer?.invalidate()
+            qrStartTimer = nil
+            qrStartReqId = nil
+            sendBridgeResponse(reqId: reqId, payload: [
+                "ok": false,
+                "platform": qrSessionPlatform,
+                "error": "等待官方扫码网关超时"
+            ])
+        }
+    }
+
+    private func pollQrSession(reqId: String, platform: String) {
+        qrWebView?.evaluateJavaScript("if(window.__XIANBAO_EMIT_QR__) window.__XIANBAO_EMIT_QR__();", completionHandler: nil)
+        harvestStoreCookies(platform: platform) { [weak self] cookieStr, nick, uid in
+            guard let self = self else { return }
+            var status = (self.latestQrState["qrCodeStatus"] as? String) ?? "NEW"
+            let currentHost = self.qrWebView?.url?.host ?? ""
+            if (status == "SCANED" || status == "CONFIRMED") &&
+               (currentHost.contains("www.goofish.com") || currentHost.contains("www.taobao.com")) &&
+               (!uid.isEmpty || !nick.isEmpty) {
+                status = "CONFIRMED"
+            }
+            let raw = (self.latestQrState["raw"] as? [String: Any]) ?? [:]
+            let payload: [String: Any] = [
+                "ok": true,
+                "platform": platform,
+                "qrCodeStatus": status,
+                "codeContent": (self.latestQrState["codeContent"] as? String) ?? "",
+                "lgToken": (self.latestQrState["lgToken"] as? String) ?? "",
+                "qrDataUrl": (self.latestQrState["qrDataUrl"] as? String) ?? "",
+                "cookies": cookieStr,
+                "nick": nick,
+                "userId": uid,
+                "raw": raw
+            ]
+            self.sendBridgeResponse(reqId: reqId, payload: payload)
+        }
+    }
+
+    private func harvestStoreCookies(platform: String, completion: @escaping (String, String, String) -> Void) {
+        let domainSuffix = platform == "taobao" ? "taobao.com" : "goofish.com"
+        WKWebsiteDataStore.default().httpCookieStore.getAllCookies { cookies in
+            let relevant = cookies.filter { $0.domain.contains(domainSuffix) || $0.domain.contains("taobao.com") }
+            var map: [String: String] = [:]
+            for c in relevant {
+                map[c.name] = c.value
+            }
+            let cookieStr = map.map { "\($0.key)=\($0.value)" }.joined(separator: "; ")
+            let nick = map["tracknick"] ?? map["_nk_"] ?? map["lgc"] ?? ""
+            let uid = map["unb"] ?? ""
+            completion(cookieStr, nick, uid)
+        }
     }
 
     private func openAuthSheet(reqId: String, platform: String, urlStr: String) {
@@ -187,6 +487,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
         authWindow?.close()
         pendingAuthReqId = reqId
         pendingAuthPlatform = platform
+        authDidNavigateToLogin = false
 
         let rect = NSRect(x: 0, y: 0, width: 480, height: 580)
         let win = NSWindow(
@@ -201,7 +502,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
 
         let cfg = WKWebViewConfiguration()
         cfg.websiteDataStore = .default()
+        let ucc = WKUserContentController()
+        ucc.add(self, name: "xianbaoQrEvent")
+        ucc.addUserScript(WKUserScript(source: havanaQrHookScript(), injectionTime: .atDocumentStart, forMainFrameOnly: false))
+        cfg.userContentController = ucc
         let wv = WKWebView(frame: rect, configuration: cfg)
+        wv.customUserAgent = desktopUserAgent
         wv.autoresizingMask = [.width, .height]
         win.contentView = wv
         win.makeKeyAndOrderFront(nil)
@@ -220,6 +526,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
 
     private func checkAuthCookies() {
         guard let reqId = pendingAuthReqId else { return }
+        let host = authWebView?.url?.host ?? ""
+        if host.contains("passport.goofish.com") || host.contains("login.taobao.com") {
+            authDidNavigateToLogin = true
+        }
+        let qrStatus = (latestQrState["qrCodeStatus"] as? String) ?? ""
+        let redirectedAfterLogin = authDidNavigateToLogin && (host.contains("www.goofish.com") || host.contains("www.taobao.com"))
+        guard qrStatus == "CONFIRMED" || redirectedAfterLogin else { return }
+
         let domainSuffix = pendingAuthPlatform == "taobao" ? "taobao.com" : "goofish.com"
         WKWebsiteDataStore.default().httpCookieStore.getAllCookies { [weak self] cookies in
             guard let self = self else { return }
@@ -228,18 +542,22 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
             for c in relevant {
                 map[c.name] = c.value
             }
+            let raw = (self.latestQrState["raw"] as? [String: Any]) ?? [:]
+            let rawNick = (raw["nick"] as? String) ?? (raw["snsNick"] as? String) ?? (raw["loginId"] as? String) ?? ""
+            let rawUid = (raw["userId"] as? String) ?? (raw["havanaId"].map { String(describing: $0) } ?? "")
             let hasUser = (map["unb"] != nil && !map["unb"]!.isEmpty) ||
                           (map["tracknick"] != nil && !map["tracknick"]!.isEmpty) ||
                           (map["_nk_"] != nil && !map["_nk_"]!.isEmpty) ||
-                          (map["lgc"] != nil && !map["lgc"]!.isEmpty)
+                          (map["lgc"] != nil && !map["lgc"]!.isEmpty) ||
+                          !rawNick.isEmpty || !rawUid.isEmpty
             let hasSession = map["cookie2"] != nil || map["sgcookie"] != nil || map["_tb_token_"] != nil
             if hasUser && hasSession {
                 self.authTimer?.invalidate()
                 self.authTimer = nil
                 self.pendingAuthReqId = nil
                 let cookieStr = map.map { "\($0.key)=\($0.value)" }.joined(separator: "; ")
-                let nick = map["tracknick"] ?? map["_nk_"] ?? map["lgc"] ?? ""
-                let uid = map["unb"] ?? ""
+                let nick = map["tracknick"] ?? map["_nk_"] ?? map["lgc"] ?? rawNick
+                let uid = map["unb"] ?? rawUid
                 let payload: [String: Any] = [
                     "ok": true,
                     "platform": self.pendingAuthPlatform,
@@ -247,14 +565,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
                     "nick": nick,
                     "userId": uid
                 ]
-                if let jsonData = try? JSONSerialization.data(withJSONObject: payload),
-                   let jsonStr = String(data: jsonData, encoding: .utf8) {
-                    DispatchQueue.main.async {
-                        self.authWindow?.close()
-                        self.authWindow = nil
-                        let js = "if(window.__XIANBAO_PENDING_REQ__ && window.__XIANBAO_PENDING_REQ__['\(reqId)']){window.__XIANBAO_PENDING_REQ__['\(reqId)'](\(jsonStr));delete window.__XIANBAO_PENDING_REQ__['\(reqId)'];}"
-                        self.webView.evaluateJavaScript(js, completionHandler: nil)
-                    }
+                DispatchQueue.main.async {
+                    self.authWindow?.close()
+                    self.authWindow = nil
+                    self.sendBridgeResponse(reqId: reqId, payload: payload)
                 }
             }
         }

@@ -409,7 +409,7 @@
       mtopAppKey: '34839810',
       qrGenerateUrl: 'https://passport.goofish.com/newlogin/qrcode/generate.do?appName=xianyu&fromSite=77',
       qrQueryUrl: 'https://passport.goofish.com/newlogin/qrcode/query.do?appName=xianyu&fromSite=77',
-      webLoginUrl: 'https://passport.goofish.com/mini_login.htm?lang=zh_cn&appName=xianyu&fromSite=77',
+      webLoginUrl: 'https://passport.goofish.com/mini_login.htm?lang=zh_cn&appName=xianyu&appEntrance=web&styleType=vertical&bizParams=&notLoadSsoView=true&notKeepLogin=true&isMobile=false&qrCodeFirst=true&returnUrl=https%3A%2F%2Fwww.goofish.com%2F&stie=77',
       oauthUrl: 'https://open.api.goofish.com/authorize?sp=xianyu&force_auth=true&response_type=code&client_id=28189801',
       tokenBootstrapApi: 'mtop.gaia.nodejs.gaia.idle.data.gw.v2.index.get/1.0'
     },
@@ -420,9 +420,9 @@
       fromSite: '0',
       mtopHost: 'https://h5api.m.taobao.com',
       mtopAppKey: '12574478',
-      qrGenerateUrl: 'https://login.taobao.com/newlogin/qrcode/generate.do?appName=taobao&fromSite=0',
-      qrQueryUrl: 'https://login.taobao.com/newlogin/qrcode/query.do?appName=taobao&fromSite=0',
-      webLoginUrl: 'https://login.taobao.com/member/login.jhtml?style=mini&newMini2=true&from=taobao',
+      qrGenerateUrl: 'https://login.taobao.com/havanaone/loginLegacy/qrCode/generate.do?bizEntrance=taobao_pc&bizName=taobao',
+      qrQueryUrl: 'https://login.taobao.com/havanaone/loginLegacy/qrCode/query.do?bizEntrance=taobao_pc&bizName=taobao',
+      webLoginUrl: 'https://login.taobao.com/havanaone/login/login.htm?bizName=taobao&f=top&redirectURL=https%3A%2F%2Fwww.taobao.com%2F',
       oauthUrl: 'https://oauth.taobao.com/authorize?force_auth=true&response_type=code&client_id=28189801',
       tokenBootstrapApi: 'mtop.relationrecommend.wirelessrecommend.recommend/2.0'
     }
@@ -587,11 +587,89 @@
   // ============================================================================
   async function generatePlatformQr(platformId) {
     const cfg = PLATFORMS[platformId === 'taobao' ? 'taobao' : 'xianyu'];
+
+    // 1. Native WebKit Havana/Baxia QR Session (executes official mini_login.htm + awsc/baxia + ynuf UMID)
+    if (typeof window !== 'undefined' && typeof window.__XIANBAO_QR_SESSION_START__ === 'function') {
+      try {
+        const nat = await window.__XIANBAO_QR_SESSION_START__({
+          platform: cfg.id,
+          url: cfg.webLoginUrl
+        });
+        if (nat && nat.ok && nat.codeContent) {
+          let lgToken = nat.lgToken || nat.ck || '';
+          try {
+            const parsedUrl = new URL(nat.codeContent);
+            lgToken = parsedUrl.searchParams.get('lgToken') || lgToken;
+          } catch (_) {}
+          const qrSvg = generateQrSvg(nat.codeContent, 216);
+          return {
+            ok: true,
+            platform: cfg.id,
+            label: cfg.label,
+            t: String(nat.t || ''),
+            ck: String(nat.ck || ''),
+            lgToken: String(lgToken),
+            codeContent: nat.codeContent,
+            qrSvg,
+            qrDataUrl: nat.qrDataUrl || '',
+            oauthUrl: cfg.oauthUrl,
+            cookies: nat.cookies || '',
+            via: 'macos-havana-webview',
+            live: true
+          };
+        }
+      } catch (_) {}
+    }
+
+    // 2. Two-Step Havana Session Bootstrap (first fetch mini_login.htm / login.htm for _csrf_token, umidToken, hsiz, cookies)
+    let cookies = '';
+    let loginFormData = cfg.id === 'taobao'
+      ? { hitRSA2048Gray: 'true', bizEntrance: 'taobao_pc', bizName: 'taobao', returnUrl: 'https://www.taobao.com/', lang: 'zh_CN' }
+      : { appName: 'xianyu', appEntrance: 'web', bizParams: 'taobaoBizLoginFrom=goofish', mainPage: 'false', isMobile: 'false', lang: 'zh_CN', returnUrl: 'https://www.goofish.com/', fromSite: '77' };
+    let umidToken = '';
+    let pageTraceId = '';
+
+    try {
+      const initRes = await requestRemote({
+        url: cfg.webLoginUrl,
+        method: 'GET',
+        headers: {
+          'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          'Referer': cfg.id === 'taobao' ? 'https://www.taobao.com/' : 'https://www.goofish.com/'
+        }
+      });
+      cookies = mergeCookies('', initRes.setCookies);
+      const traceMatch = String(initRes.text || '').match(/name="eagleeye-trace"\s+content="([^"]+)"/i);
+      if (traceMatch) pageTraceId = traceMatch[1];
+      const vdMatch = String(initRes.text || '').match(/window\.viewData\s*=\s*(\{[\s\S]*?\});/);
+      if (vdMatch) {
+        const vd = JSON.parse(vdMatch[1]);
+        if (vd && vd.loginFormData && typeof vd.loginFormData === 'object') {
+          loginFormData = Object.assign({}, loginFormData, vd.loginFormData);
+        }
+        if (vd && vd.umidToken) {
+          umidToken = String(vd.umidToken);
+        } else if (loginFormData.umidToken) {
+          umidToken = String(loginFormData.umidToken);
+        }
+      }
+    } catch (_) {}
+
+    const genParams = new URLSearchParams();
+    Object.entries(loginFormData).forEach(([k, v]) => {
+      if (v !== undefined && v !== null) genParams.set(k, String(v));
+    });
+    genParams.set('umidToken', umidToken);
+    genParams.set('umidTag', cfg.id === 'taobao' ? 'NOT_INIT' : 'SERVER');
+    if (pageTraceId) genParams.set('pageTraceId', pageTraceId);
+
+    const sep = cfg.qrGenerateUrl.includes('?') ? '&' : '?';
     const res = await requestRemote({
-      url: cfg.qrGenerateUrl,
+      url: `${cfg.qrGenerateUrl}${sep}${genParams.toString()}`,
       method: 'GET',
       headers: {
-        'Referer': cfg.id === 'taobao' ? 'https://login.taobao.com/' : 'https://passport.goofish.com/'
+        'Referer': cfg.webLoginUrl,
+        ...(cookies ? { 'Cookie': cookies } : {})
       }
     });
 
@@ -602,7 +680,7 @@
         const parsedUrl = new URL(apiData.codeContent);
         lgToken = parsedUrl.searchParams.get('lgToken') || lgToken;
       } catch (_) {}
-      const cookies = mergeCookies('', res.setCookies);
+      cookies = mergeCookies(cookies, res.setCookies);
       const qrSvg = generateQrSvg(apiData.codeContent, 216);
       return {
         ok: true,
@@ -613,6 +691,10 @@
         lgToken: String(lgToken),
         codeContent: apiData.codeContent,
         qrSvg,
+        qrDataUrl: '',
+        loginFormData,
+        umidToken,
+        pageTraceId,
         oauthUrl: cfg.oauthUrl,
         cookies,
         via: res.via,
@@ -634,20 +716,104 @@
 
   async function pollPlatformQr(session) {
     const cfg = PLATFORMS[session && session.platform === 'taobao' ? 'taobao' : 'xianyu'];
-    const formParams = new URLSearchParams({
-      t: String(session.t || ''),
-      ck: String(session.ck || ''),
-      lgToken: String(session.lgToken || session.ck || ''),
-      appName: cfg.appName,
-      fromSite: cfg.fromSite
+
+    // 1. Poll via Native WebKit Havana/Baxia QR Session (passively reads Havana state without competing requests)
+    if (typeof window !== 'undefined' && typeof window.__XIANBAO_QR_SESSION_POLL__ === 'function' && session && session.via === 'macos-havana-webview') {
+      try {
+        const nat = await window.__XIANBAO_QR_SESSION_POLL__({
+          platform: cfg.id,
+          t: String(session.t || ''),
+          ck: String(session.ck || '')
+        });
+        if (nat && nat.ok) {
+          let cookies = mergeCookies(session.cookies || '', nat.cookies ? [nat.cookies] : []);
+          const data = nat.raw || {};
+          const qrCodeStatus = nat.qrCodeStatus || data.qrCodeStatus || 'NEW';
+          let codeContent = nat.codeContent || session.codeContent || '';
+          let lgToken = nat.lgToken || session.lgToken || '';
+          if (codeContent && codeContent !== session.codeContent) {
+            try {
+              const parsedUrl = new URL(codeContent);
+              lgToken = parsedUrl.searchParams.get('lgToken') || lgToken;
+            } catch (_) {}
+          }
+          const qrDataUrl = nat.qrDataUrl || session.qrDataUrl || '';
+          const qrSvg = codeContent ? generateQrSvg(codeContent, 216) : (session.qrSvg || '');
+
+          if (qrCodeStatus === 'CONFIRMED') {
+            const asyncUrls = Array.isArray(data.asyncUrls) ? data.asyncUrls : [];
+            for (const u of asyncUrls.slice(0, 5)) {
+              const sub = await requestRemote({
+                url: u,
+                method: 'GET',
+                headers: cookies ? { 'Cookie': cookies } : {}
+              });
+              cookies = mergeCookies(cookies, sub.setCookies);
+            }
+            const boot = await bootstrapMtopSession(cfg.id, cookies);
+            cookies = boot.cookies;
+            const profile = extractProfileFromCookies(cookies, cfg.id);
+            const fallbackNick = nat.nick || data.nick || data.snsNick || data.loginId || '';
+            const fallbackUid = nat.userId || data.userId || data.havanaId || '';
+            if (fallbackNick && !profile.nick) profile.nick = String(fallbackNick);
+            if (fallbackUid && !profile.userId) profile.userId = String(fallbackUid);
+            return {
+              ok: true,
+              qrCodeStatus,
+              codeContent,
+              lgToken,
+              qrDataUrl,
+              qrSvg,
+              cookies,
+              profile,
+              raw: data
+            };
+          }
+
+          return {
+            ok: true,
+            qrCodeStatus,
+            codeContent,
+            lgToken,
+            qrDataUrl,
+            qrSvg,
+            cookies,
+            profile: extractProfileFromCookies(cookies, cfg.id),
+            raw: data
+          };
+        }
+      } catch (_) {}
+    }
+
+    // 2. Two-Step Havana Session HTTP Poll
+    const formParams = new URLSearchParams();
+    formParams.set('t', String(session.t || ''));
+    formParams.set('ck', String(session.ck || ''));
+    formParams.set('ua', '');
+    const lfd = (session && session.loginFormData) || (cfg.id === 'taobao'
+      ? { hitRSA2048Gray: 'true', bizEntrance: 'taobao_pc', bizName: 'taobao', returnUrl: 'https://www.taobao.com/', lang: 'zh_CN' }
+      : { appName: 'xianyu', appEntrance: 'web', bizParams: 'taobaoBizLoginFrom=goofish', mainPage: 'false', isMobile: 'false', lang: 'zh_CN', returnUrl: 'https://www.goofish.com/', fromSite: '77' });
+    Object.entries(lfd).forEach(([k, v]) => {
+      if (v !== undefined && v !== null) formParams.set(k, String(v));
     });
+    formParams.set('umidToken', String((session && session.umidToken) || lfd.umidToken || ''));
+    formParams.set('umidTag', cfg.id === 'taobao' ? 'NOT_INIT' : 'SERVER');
+    formParams.set('navlanguage', 'zh-CN');
+    formParams.set('navUserAgent', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36');
+    formParams.set('navPlatform', 'MacIntel');
+    formParams.set('isIframe', 'false');
+    formParams.set('documentReferer', '');
+    formParams.set('defaultView', 'qrcode');
+    if (session && session.pageTraceId) {
+      formParams.set('pageTraceId', String(session.pageTraceId));
+    }
 
     const res = await requestRemote({
       url: cfg.qrQueryUrl,
       method: 'POST',
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',
-        'Referer': cfg.id === 'taobao' ? 'https://login.taobao.com/' : 'https://passport.goofish.com/',
+        'Referer': cfg.webLoginUrl,
         ...(session.cookies ? { 'Cookie': session.cookies } : {})
       },
       body: formParams.toString()
