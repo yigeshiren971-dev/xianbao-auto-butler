@@ -155,12 +155,33 @@ const Platform = require('../src/core/platform-connector');
   assert.ok(appRoot.innerHTML.includes('platform-switcher'), 'Global platform switcher must render in topbar');
   assert.ok(appRoot.innerHTML.includes('今日成交额'), 'Overview KPI grid must render');
   for (const [sec, vw] of [
-    ['sales', 'shops'], ['sales', 'products'], ['sales', 'orders'], ['sales', 'refunds'],
+    ['sales', 'shops'], ['sales', 'products'], ['sales', 'orders'], ['sales', 'refunds'], ['sales', 'transfer'],
     ['kami', 'kinds'], ['kami', 'stock'], ['kami', 'consign'], ['kami', 'groups'], ['kami', 'templates'], ['kami', 'records'], ['kami', 'recycle'],
-    ['common', 'autoreply'], ['common', 'buylimit'], ['common', 'blacklist'], ['common', 'automation'], ['common', 'logs'], ['common', 'portability']
+    ['common', 'autoreply'], ['common', 'buylimit'], ['common', 'worryfree'], ['common', 'blacklist'], ['common', 'forms'], ['common', 'automation'], ['common', 'settings'], ['common', 'accounts'], ['common', 'logs'], ['common', 'portability']
   ]) {
     sandbox.window.__XIANBAO_AGENT__.navigate(sec, vw);
     assert.ok(appRoot.innerHTML.includes('app-shell'), `View ${sec}/${vw} must render app-shell`);
+    assert.ok(appRoot.innerHTML.includes('top-header'), `View ${sec}/${vw} must render XianGuanjia top-header`);
+    assert.ok(appRoot.innerHTML.includes('left-aside'), `View ${sec}/${vw} must render XianGuanjia dual-column left-aside`);
+  }
+  for (const [sec, vw, sub] of [
+    ['sales', 'products', 'on-sale'],
+    ['sales', 'products', 'drafts'],
+    ['sales', 'products', 'republish'],
+    ['sales', 'products', 'automatic'],
+    ['sales', 'orders', 'wait-send'],
+    ['sales', 'orders', 'freight'],
+    ['sales', 'orders', 'addresses'],
+    ['sales', 'refunds', 'auto-config'],
+    ['sales', 'transfer', 'taobao'],
+    ['sales', 'transfer', 'pdd'],
+    ['kami', 'consign', 'xianyu-list'],
+    ['kami', 'consign', 'taobao-list'],
+    ['kami', 'consign', 'xianyu-stmt'],
+    ['kami', 'consign', 'taobao-stmt']
+  ]) {
+    sandbox.window.__XIANBAO_AGENT__.navigate(sec, vw, sub);
+    assert.ok(appRoot.innerHTML.includes('sec-nav'), `SubView ${sec}/${vw}/${sub} must render XianGuanjia sec-nav`);
   }
 
   for (const forbidden of ['分销功能', '开放平台', '资金中心', '严选招募', '回收店铺', '第三方应用']) {
@@ -368,6 +389,32 @@ const Platform = require('../src/core/platform-connector');
   assert.strictEqual(remarkRes.ok, true);
   assert.strictEqual(remarkRes.order.flagColor, 'gold');
   assert.strictEqual(remarkRes.order.amount, 36.8);
+
+  //     (d) Verify v2.3.0 XianGuanjia Sub-page actions (republish, automatic, freight, addresses, transfer, auto-refund, forms, accounts)
+  const rpSave = Engine.dispatch(st, 'product.republish.save', { productId: prodA.id, intervalHours: 12, timeWindow: '09:00 - 22:00' });
+  assert.strictEqual(rpSave.ok, true);
+  const atSave = Engine.dispatch(st, 'product.automatic.save', { name: '高峰期上下架', upTime: '08:00', downTime: '01:00' });
+  assert.strictEqual(atSave.ok, true);
+  const ftSave = Engine.dispatch(st, 'order.freight.save', { name: '免运费模板', fee: 0 });
+  assert.strictEqual(ftSave.ok, true);
+  const addrSave = Engine.dispatch(st, 'order.address.save', { contact: '王掌柜', phone: '13900001111', detail: '杭州市西湖区' });
+  assert.strictEqual(addrSave.ok, true);
+  const afSave = Engine.dispatch(st, 'refund.autoConfig.save', { name: '未发货秒退', maxAmount: 88 });
+  assert.strictEqual(afSave.ok, true);
+  const tfCreate = Engine.dispatch(st, 'service.transfer.create', {
+    sourcePlatform: 'pdd',
+    url: 'https://mobile.yangkeduo.com/goods.html',
+    title: '拼多多采集自动发卡商品',
+    price: 9.9,
+    shopId: createdXy.shop.id,
+    kindId: k1.id
+  });
+  assert.strictEqual(tfCreate.ok, true);
+  assert.strictEqual(st.sales.transfers.length, 1);
+  const fmRec = Engine.dispatch(st, 'common.forms.record', { direction: 'export', module: '订单导出', count: 5 });
+  assert.strictEqual(fmRec.ok, true);
+  const accSave = Engine.dispatch(st, 'settings.account.save', { username: 'kefu_main', role: '值班客服' });
+  assert.strictEqual(accSave.ok, true);
 
   // 7. Verify Platform Connector: MD5, QR SVG, Live Xianyu & Taobao QR + MTOP Sync
   assert.strictEqual(Platform.md5Hex('abc'), '900150983cd24fb0d6963f7d28e17f72');

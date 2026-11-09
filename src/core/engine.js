@@ -7,7 +7,7 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  const APP_VERSION = '2.2.0';
+  const APP_VERSION = '2.3.0';
   const APP_NAME = '闲宝自动管家';
 
   function fnv1aHex(input) {
@@ -129,9 +129,10 @@
       meta: {
         appName: APP_NAME,
         version: APP_VERSION,
-        theme: 'dark',
+        theme: 'light',
         activeSection: 'sales',
         activeView: 'overview',
+        activeSubView: 'all',
         platformScope: 'ALL',
         seq: 100
       },
@@ -139,7 +140,15 @@
         shops: [],
         products: [],
         orders: [],
-        refunds: []
+        refunds: [],
+        republishRules: [],
+        automaticRules: [],
+        productLogs: [],
+        addressChanges: [],
+        freightTemplates: [],
+        addresses: [],
+        autoRefundRules: [],
+        transfers: []
       },
       kami: {
         categories,
@@ -156,6 +165,23 @@
         autoReplies: [],
         buyLimits: [],
         blacklist: [],
+        worryFree: {
+          enabled: true,
+          autoRestock: true,
+          autoPolish: true,
+          autoRepublishSoldOut: true,
+          riskFilter: true,
+          priceGuard: true
+        },
+        forms: [],
+        accounts: [],
+        soundConfig: {
+          orderSound: true,
+          refundSound: true,
+          imSound: true,
+          lowStockSound: true
+        },
+        logs: [],
         automation
       }
     };
@@ -783,6 +809,8 @@
           autoPolish: platform === 'xianyu',
           autoRestock: true,
           online: item.online !== false,
+          listType: item.online === false ? 'manual-down' : 'on-sale',
+          specText: String(item.specText || '默认规格'),
           sales: Number(item.sales || 0)
         };
         state.sales.products.unshift(prod);
@@ -884,11 +912,25 @@
     if (!state.kami.statements) {
       state.kami.statements = createInitialState().kami.statements;
     }
+    if (!state.sales.republishRules) state.sales.republishRules = [];
+    if (!state.sales.automaticRules) state.sales.automaticRules = [];
+    if (!state.sales.productLogs) state.sales.productLogs = [];
+    if (!state.sales.addressChanges) state.sales.addressChanges = [];
+    if (!state.sales.freightTemplates) state.sales.freightTemplates = [];
+    if (!state.sales.addresses) state.sales.addresses = [];
+    if (!state.sales.autoRefundRules) state.sales.autoRefundRules = [];
+    if (!state.sales.transfers) state.sales.transfers = [];
+    if (!state.common.worryFree) state.common.worryFree = createInitialState().common.worryFree;
+    if (!state.common.forms) state.common.forms = [];
+    if (!state.common.accounts) state.common.accounts = [];
+    if (!state.common.soundConfig) state.common.soundConfig = createInitialState().common.soundConfig;
+    if (!state.common.logs) state.common.logs = [];
 
     switch (action) {
       case 'nav.set': {
         if (payload.section) state.meta.activeSection = payload.section;
         if (payload.view) state.meta.activeView = payload.view;
+        if (payload.subView !== undefined) state.meta.activeSubView = payload.subView;
         if (payload.platformScope) state.meta.platformScope = payload.platformScope;
         return { ok: true, meta: state.meta };
       }
@@ -1065,6 +1107,7 @@
         const p = state.sales.products.find(x => x.id === payload.id);
         if (!p) return { ok: false };
         p.online = !p.online;
+        p.listType = p.online ? 'on-sale' : 'manual-down';
         return { ok: true, product: p };
       }
       case 'product.togglePolish': {
@@ -1103,7 +1146,9 @@
           browseCnt: Number(payload.browseCnt || 0),
           autoPolish: platform === 'xianyu',
           autoRestock: true,
-          online: true,
+          online: payload.online !== false,
+          listType: payload.listType || (payload.online === false ? 'drafts' : 'on-sale'),
+          specText: String(payload.specText || '默认规格'),
           sales: 0
         };
         state.sales.products.unshift(prod);
@@ -1130,7 +1175,15 @@
         if (payload.picUrl != null) p.picUrl = String(payload.picUrl).trim();
         if (payload.desc != null) p.desc = String(payload.desc).trim();
         if (payload.categoryId != null) p.categoryId = String(payload.categoryId).trim();
-        if (payload.online != null) p.online = Boolean(payload.online);
+        if (payload.online != null) {
+          p.online = Boolean(payload.online);
+          if (!payload.listType) p.listType = p.online ? 'on-sale' : 'manual-down';
+        }
+        if (payload.listType != null) {
+          p.listType = String(payload.listType);
+          p.online = p.listType === 'on-sale' || p.listType === 'auction';
+        }
+        if (payload.specText != null) p.specText = String(payload.specText).trim();
         if (payload.kindId != null) {
           p.kindId = String(payload.kindId);
           if (p.kindId) {
@@ -1925,6 +1978,233 @@
           state.common.automation.latestRemoteVersion = payload.remoteVersion;
         }
         return { ok: true, automation: state.common.automation };
+      }
+
+      // --- 销售管理：商品高级子功能（循环发布 / 自动上下架 / 搬家 / 运费与地址 / 自动售后） ---
+      case 'product.republish.save': {
+        const rule = {
+          id: payload.id || nextId(state, 'RP'),
+          productId: payload.productId || (state.sales.products[0] && state.sales.products[0].id) || '',
+          shopId: payload.shopId || (state.sales.shops[0] && state.sales.shops[0].id) || '',
+          intervalHours: Number(payload.intervalHours || 24),
+          timeWindow: String(payload.timeWindow || '09:00 - 23:00').trim(),
+          deleteOld: payload.deleteOld !== false,
+          enabled: payload.enabled !== false,
+          executedCount: Number(payload.executedCount || 0),
+          updatedAt: nowIso()
+        };
+        const idx = state.sales.republishRules.findIndex(r => r.id === rule.id);
+        if (idx >= 0) state.sales.republishRules[idx] = rule;
+        else state.sales.republishRules.unshift(rule);
+        return { ok: true, rule };
+      }
+      case 'product.republish.toggle': {
+        const r = state.sales.republishRules.find(x => x.id === payload.id);
+        if (!r) return { ok: false };
+        r.enabled = !r.enabled;
+        return { ok: true, rule: r };
+      }
+      case 'product.republish.delete': {
+        state.sales.republishRules = state.sales.republishRules.filter(x => x.id !== payload.id);
+        return { ok: true };
+      }
+      case 'product.automatic.save': {
+        const rule = {
+          id: payload.id || nextId(state, 'AT'),
+          name: String(payload.name || '定时上下架任务').trim(),
+          shopId: payload.shopId || 'ALL',
+          upTime: String(payload.upTime || '08:30').trim(),
+          downTime: String(payload.downTime || '01:00').trim(),
+          restockOnSoldOut: payload.restockOnSoldOut !== false,
+          enabled: payload.enabled !== false,
+          updatedAt: nowIso()
+        };
+        const idx = state.sales.automaticRules.findIndex(r => r.id === rule.id);
+        if (idx >= 0) state.sales.automaticRules[idx] = rule;
+        else state.sales.automaticRules.unshift(rule);
+        return { ok: true, rule };
+      }
+      case 'product.automatic.toggle': {
+        const r = state.sales.automaticRules.find(x => x.id === payload.id);
+        if (!r) return { ok: false };
+        r.enabled = !r.enabled;
+        return { ok: true, rule: r };
+      }
+      case 'product.automatic.delete': {
+        state.sales.automaticRules = state.sales.automaticRules.filter(x => x.id !== payload.id);
+        return { ok: true };
+      }
+
+      // --- 销售管理：订单扩展（修改地址 / 运费模板 / 地址库 / 批量发货） ---
+      case 'order.addressChange.create': {
+        const item = {
+          id: nextId(state, 'AC'),
+          orderNo: String(payload.orderNo || '').trim(),
+          buyerNick: String(payload.buyerNick || '').trim(),
+          oldAddress: String(payload.oldAddress || '原收货地址').trim(),
+          newAddress: String(payload.newAddress || '').trim(),
+          status: 'pending',
+          createdAt: nowIso()
+        };
+        state.sales.addressChanges.unshift(item);
+        return { ok: true, item };
+      }
+      case 'order.addressChange.resolve': {
+        const item = state.sales.addressChanges.find(x => x.id === payload.id);
+        if (!item) return { ok: false };
+        item.status = payload.status || 'approved';
+        return { ok: true, item };
+      }
+      case 'order.freight.save': {
+        const tpl = {
+          id: payload.id || nextId(state, 'FT'),
+          name: String(payload.name || '全国包邮模板').trim(),
+          type: payload.type || 'free',
+          fee: Number(payload.fee || 0),
+          remark: String(payload.remark || '0元免运费虚拟/实物通用').trim(),
+          updatedAt: nowIso()
+        };
+        const idx = state.sales.freightTemplates.findIndex(x => x.id === tpl.id);
+        if (idx >= 0) state.sales.freightTemplates[idx] = tpl;
+        else state.sales.freightTemplates.unshift(tpl);
+        return { ok: true, template: tpl };
+      }
+      case 'order.freight.delete': {
+        state.sales.freightTemplates = state.sales.freightTemplates.filter(x => x.id !== payload.id);
+        return { ok: true };
+      }
+      case 'order.address.save': {
+        const addr = {
+          id: payload.id || nextId(state, 'AD'),
+          contact: String(payload.contact || '店主售后仓').trim(),
+          phone: String(payload.phone || '13800000000').trim(),
+          province: String(payload.province || '浙江省').trim(),
+          city: String(payload.city || '杭州市').trim(),
+          detail: String(payload.detail || '余杭区电商产业园').trim(),
+          isDefault: Boolean(payload.isDefault),
+          updatedAt: nowIso()
+        };
+        if (addr.isDefault) state.sales.addresses.forEach(a => { a.isDefault = false; });
+        const idx = state.sales.addresses.findIndex(x => x.id === addr.id);
+        if (idx >= 0) state.sales.addresses[idx] = addr;
+        else state.sales.addresses.unshift(addr);
+        return { ok: true, address: addr };
+      }
+      case 'order.address.delete': {
+        state.sales.addresses = state.sales.addresses.filter(x => x.id !== payload.id);
+        return { ok: true };
+      }
+      case 'order.batchShip': {
+        const pendingOrders = state.sales.orders.filter(o => o.status === 'pending_ship');
+        let shippedCount = 0;
+        for (const o of pendingOrders) {
+          const r = executeOrderAutoDelivery(state, o.id, '批量发货');
+          if (r && r.ok) shippedCount++;
+          else {
+            o.status = 'shipped';
+            o.shippedAt = nowIso();
+            o.deliveryModeLabel = '批量免物流发货';
+            shippedCount++;
+          }
+        }
+        return { ok: true, shippedCount };
+      }
+
+      // --- 销售管理：售后自动配置 ---
+      case 'refund.autoConfig.save': {
+        const rule = {
+          id: payload.id || nextId(state, 'AF'),
+          name: String(payload.name || '未发货仅退款自动同意').trim(),
+          refundType: payload.refundType || 'wait-deliver',
+          maxAmount: Number(payload.maxAmount || 100),
+          returnCardToStock: payload.returnCardToStock !== false,
+          enabled: payload.enabled !== false,
+          updatedAt: nowIso()
+        };
+        const idx = state.sales.autoRefundRules.findIndex(x => x.id === rule.id);
+        if (idx >= 0) state.sales.autoRefundRules[idx] = rule;
+        else state.sales.autoRefundRules.unshift(rule);
+        return { ok: true, rule };
+      }
+      case 'refund.autoConfig.delete': {
+        state.sales.autoRefundRules = state.sales.autoRefundRules.filter(x => x.id !== payload.id);
+        return { ok: true };
+      }
+
+      // --- 销售管理：跨平台商品搬家（淘宝 / 拼多多 / 1688 / 文玩） ---
+      case 'service.transfer.create': {
+        const sourcePlatform = payload.sourcePlatform || 'taobao';
+        const url = String(payload.url || '').trim();
+        const title = String(payload.title || (sourcePlatform.toUpperCase() + '采集商品-' + Date.now().toString().slice(-4))).trim();
+        const price = Number(payload.price || 19.9);
+        const shop = state.sales.shops.find(s => s.id === payload.shopId) || state.sales.shops[0];
+        const prodRes = dispatch(state, 'product.create', {
+          shopId: shop ? shop.id : '',
+          platform: shop ? shop.platform : 'xianyu',
+          title,
+          price,
+          stock: Number(payload.stock || 50),
+          desc: String(payload.desc || ('源自 ' + sourcePlatform + ' 搬家采集：' + title)).trim(),
+          kindId: payload.kindId || ''
+        });
+        const item = {
+          id: nextId(state, 'TF'),
+          sourcePlatform,
+          url: url || ('https://item.' + sourcePlatform + '.com/item.htm'),
+          title,
+          price,
+          targetShopId: shop ? shop.id : '',
+          productId: prodRes.product ? prodRes.product.id : '',
+          status: 'success',
+          createdAt: nowIso()
+        };
+        state.sales.transfers.unshift(item);
+        return { ok: true, transfer: item, product: prodRes.product };
+      }
+      case 'service.transfer.delete': {
+        state.sales.transfers = state.sales.transfers.filter(x => x.id !== payload.id);
+        return { ok: true };
+      }
+
+      // --- 常用功能：无忧卖 / 报表记录 / 系统账号与配置 ---
+      case 'common.worryfree.save': {
+        Object.assign(state.common.worryFree, payload || {});
+        return { ok: true, worryFree: state.common.worryFree };
+      }
+      case 'common.forms.record': {
+        const rec = {
+          id: nextId(state, 'FM'),
+          direction: payload.direction || 'export',
+          module: String(payload.module || '订单报表').trim(),
+          fileName: String(payload.fileName || ('export-' + Date.now() + '.csv')).trim(),
+          count: Number(payload.count || 0),
+          status: 'completed',
+          createdAt: nowIso()
+        };
+        state.common.forms.unshift(rec);
+        return { ok: true, record: rec };
+      }
+      case 'settings.account.save': {
+        const acc = {
+          id: payload.id || nextId(state, 'AC'),
+          username: String(payload.username || '').trim(),
+          role: String(payload.role || '客服专员').trim(),
+          shopsScope: payload.shopsScope || 'ALL',
+          enabled: payload.enabled !== false,
+          createdAt: nowIso()
+        };
+        const idx = state.common.accounts.findIndex(x => x.id === acc.id);
+        if (idx >= 0) state.common.accounts[idx] = acc;
+        else state.common.accounts.unshift(acc);
+        return { ok: true, account: acc };
+      }
+      case 'settings.account.delete': {
+        state.common.accounts = state.common.accounts.filter(x => x.id !== payload.id);
+        return { ok: true };
+      }
+      case 'settings.sound.save': {
+        Object.assign(state.common.soundConfig, payload || {});
+        return { ok: true, soundConfig: state.common.soundConfig };
       }
 
       case 'state.replace': {

@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT_DIR="$ROOT/dist/releases/macos"
 APP_BUNDLE="$OUT_DIR/闲宝自动管家.app"
-DMG_PATH="$OUT_DIR/XianBao-Auto-Butler-2.2.0-macOS-arm64.dmg"
+DMG_PATH="$OUT_DIR/XianBao-Auto-Butler-2.3.0-macOS-arm64.dmg"
 
 node -e "require('fs').rmSync('$OUT_DIR', { recursive: true, force: true });"
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
@@ -35,9 +35,9 @@ cat << 'PLIST' > "$APP_BUNDLE/Contents/Info.plist"
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>2.2.0</string>
+  <string>2.3.0</string>
   <key>CFBundleVersion</key>
-  <string>220</string>
+  <string>230</string>
   <key>LSMinimumSystemVersion</key>
   <string>12.0</string>
   <key>NSHighResolutionCapable</key>

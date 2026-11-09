@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT_DIR="$ROOT/dist/releases/android"
-APK_OUT="$OUT_DIR/XianBao-Auto-Butler-2.2.0-Android.apk"
+APK_OUT="$OUT_DIR/XianBao-Auto-Butler-2.3.0-Android.apk"
 UNSIGNED_APK="$OUT_DIR/unsigned.apk"
 KEYSTORE="$OUT_DIR/xianbao-release.jks"
 
