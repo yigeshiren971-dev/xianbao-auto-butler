@@ -165,24 +165,70 @@ const Platform = require('../src/core/platform-connector');
     assert.ok(appRoot.innerHTML.includes('left-aside'), `View ${sec}/${vw} must render XianGuanjia dual-column left-aside`);
   }
   for (const [sec, vw, sub] of [
+    ['sales', 'overview', 'dashboard'],
+    ['sales', 'overview', 'shop-rank'],
+    ['sales', 'overview', 'realtime-flow'],
+    ['sales', 'shops', 'xianyu'],
+    ['sales', 'shops', 'taobao'],
+    ['sales', 'shops', 'detail'],
     ['sales', 'products', 'on-sale'],
     ['sales', 'products', 'drafts'],
+    ['sales', 'products', 'specs'],
     ['sales', 'products', 'republish'],
     ['sales', 'products', 'automatic'],
     ['sales', 'orders', 'wait-send'],
+    ['sales', 'orders', 'address-change'],
     ['sales', 'orders', 'freight'],
     ['sales', 'orders', 'addresses'],
+    ['sales', 'orders', 'batch-ship'],
     ['sales', 'refunds', 'auto-config'],
     ['sales', 'transfer', 'taobao'],
     ['sales', 'transfer', 'pdd'],
+    ['kami', 'kinds', 'list'],
+    ['kami', 'kinds', 'create'],
+    ['kami', 'kinds', 'categories'],
+    ['kami', 'stock', 'all'],
+    ['kami', 'stock', 'import'],
+    ['kami', 'stock', 'take'],
     ['kami', 'consign', 'xianyu-list'],
+    ['kami', 'consign', 'xianyu-edit'],
     ['kami', 'consign', 'taobao-list'],
+    ['kami', 'consign', 'taobao-edit'],
     ['kami', 'consign', 'xianyu-stmt'],
-    ['kami', 'consign', 'taobao-stmt']
+    ['kami', 'consign', 'taobao-stmt'],
+    ['kami', 'groups', 'list'],
+    ['kami', 'groups', 'create'],
+    ['kami', 'templates', 'all'],
+    ['kami', 'records', 'all'],
+    ['kami', 'recycle', 'all'],
+    ['common', 'buylimit', 'list'],
+    ['common', 'buylimit', 'create'],
+    ['common', 'worryfree', 'config'],
+    ['common', 'worryfree', 'products'],
+    ['common', 'blacklist', 'list'],
+    ['common', 'blacklist', 'intercepted'],
+    ['common', 'settings', 'general'],
+    ['common', 'settings', 'sound'],
+    ['common', 'settings', 'security']
   ]) {
     sandbox.window.__XIANBAO_AGENT__.navigate(sec, vw, sub);
     assert.ok(appRoot.innerHTML.includes('sec-nav'), `SubView ${sec}/${vw}/${sub} must render XianGuanjia sec-nav`);
   }
+
+  // Verify consign editor has template select, inline add template, statement select, and inline add statement controls
+  sandbox.window.__XIANBAO_AGENT__.navigate('kami', 'consign', 'xianyu-edit');
+  assert.ok(appRoot.innerHTML.includes('id="m-cs-templateId"'), 'Consign editor must have Stage 1 template selector');
+  assert.ok(appRoot.innerHTML.includes('id="m-cs-receiveGiftTemplateId"'), 'Consign editor must have Stage 2 template selector');
+  assert.ok(appRoot.innerHTML.includes('id="m-cs-rateGiftTemplateId"'), 'Consign editor must have Stage 3 template selector');
+  assert.ok(appRoot.innerHTML.includes('id="btn-inline-toggle-add-tpl"'), 'Consign editor must have inline add template button');
+  assert.ok(appRoot.innerHTML.includes('id="m-cs-statementEnabled"'), 'Consign editor must have statement enable checkbox');
+  assert.ok(appRoot.innerHTML.includes('id="m-cs-statementId"'), 'Consign editor must have statement template selector');
+  assert.ok(appRoot.innerHTML.includes('id="btn-inline-toggle-add-stmt"'), 'Consign editor must have inline add statement button');
+
+  // Verify statement management subview has statement library creation controls
+  sandbox.window.__XIANBAO_AGENT__.navigate('kami', 'consign', 'xianyu-stmt');
+  assert.ok(appRoot.innerHTML.includes('id="btn-save-global-stmt"'), 'Statement subview must have global statement save button');
+  assert.ok(appRoot.innerHTML.includes('id="btn-add-stmt-item"'), 'Statement subview must have add statement item button');
 
   for (const forbidden of ['分销功能', '开放平台', '资金中心', '严选招募', '回收店铺', '第三方应用']) {
     assert.strictEqual(appJs.includes(forbidden), false, `Forbidden module "${forbidden}" must not appear in UI`);
@@ -416,6 +462,63 @@ const Platform = require('../src/core/platform-connector');
   const accSave = Engine.dispatch(st, 'settings.account.save', { username: 'kefu_main', role: '值班客服' });
   assert.strictEqual(accSave.ok, true);
 
+  //     (e) Verify v2.4.0 Template & Statement Creation + Consign Selection + Full Submenu Actions
+  const newStmtRes = Engine.dispatch(st, 'kami.statement.create', {
+    title: '专属防骗发货声明v240',
+    platform: 'xianyu',
+    position: 'bottom',
+    content: '【专属声明】订单 {$订单编号} 确认链接：{$发货确认链接}',
+    isDefault: true
+  });
+  assert.strictEqual(newStmtRes.ok, true);
+  assert.ok(st.kami.statementList.some(s => s.id === newStmtRes.statement.id));
+
+  const newTplRes = Engine.dispatch(st, 'kami.template.create', {
+    name: 'v240闲管家标准变量模板',
+    type: 'message',
+    content: '单号:{$订单编号}|商品:{$商品标题}|卡密:{$卡密信息}|附言:{$发货附言}',
+    joinRandom: true
+  });
+  assert.strictEqual(newTplRes.ok, true);
+
+  // Bind new template and new statement to prodA consign rule and test order delivery
+  Engine.dispatch(st, 'kami.stock.import', {
+    kindId: k1.id,
+    rawText: 'V240-CARD-01 V240-PWD-01\nV240-CARD-02 V240-PWD-02'
+  });
+  const consignV240 = Engine.dispatch(st, 'kami.consign.saveForProduct', {
+    productId: prodA.id,
+    platform: 'xianyu',
+    name: 'v240模板与声明联调规则',
+    contentMode: 'kind',
+    targetId: k1.id,
+    templateId: newTplRes.template.id,
+    postscript: '五星好评有礼',
+    statementEnabled: true,
+    statementId: newStmtRes.statement.id,
+    againSend: true
+  });
+  assert.strictEqual(consignV240.ok, true);
+  assert.strictEqual(consignV240.rule.templateId, newTplRes.template.id);
+  assert.strictEqual(consignV240.rule.statementId, newStmtRes.statement.id);
+
+  const ordV240 = Engine.dispatch(st, 'order.create', {
+    productId: prodA.id,
+    buyerNick: '测试模板声明买家',
+    quantity: 1
+  });
+  assert.strictEqual(ordV240.ok, true);
+  assert.ok(ordV240.order.deliveredMessage.includes('五星好评有礼'), 'Delivered message must render postscript via selected template');
+  assert.ok(ordV240.order.statementMessage.includes('【专属声明】订单'), 'Statement message must render selected statement');
+  assert.ok(ordV240.order.statementMessage.includes(ordV240.order.orderNo), 'Statement message must replace {$订单编号}');
+
+  const wfEnroll = Engine.dispatch(st, 'common.worryfree.enrollProduct', { id: prodA.id });
+  assert.strictEqual(wfEnroll.ok, true);
+  const dispSave = Engine.dispatch(st, 'settings.dispose.save', {
+    soundConfig: { imSound: true, orderSound: true }
+  });
+  assert.strictEqual(dispSave.ok, true);
+
   // 7. Verify Platform Connector: MD5, QR SVG, Live Xianyu & Taobao QR + MTOP Sync
   assert.strictEqual(Platform.md5Hex('abc'), '900150983cd24fb0d6963f7d28e17f72');
   const mergedMulti = Platform.mergeCookies('', [
@@ -438,5 +541,5 @@ const Platform = require('../src/core/platform-connector');
   assert.strictEqual(xyPoll.ok, true);
   assert.strictEqual(tbPoll.ok, true);
 
-  console.log('ALL TESTS PASSED (Production Final v2.2.0 verified — 1:1 XianGuanjia Core Parity + 3-Stage Consign + Custom Brand Logo Ready)');
+  console.log('ALL TESTS PASSED (Production Final v2.4.0 verified — 1:1 XianGuanjia All Submenus + Template & Statement Selection/Creation Ready)');
 })();

@@ -7,7 +7,7 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  const APP_VERSION = '2.3.0';
+  const APP_VERSION = '2.4.0';
   const APP_NAME = '闲宝自动管家';
 
   function fnv1aHex(input) {
@@ -40,6 +40,7 @@
         scene: 'paid',
         name: '标准付款后发货模板',
         content: '订单 {order_no} 已发货｜商品：{item_title}｜卡号：{card_no}｜卡密：{card_pwd}',
+        joinRandom: true,
         isDefault: true,
         enabled: true
       },
@@ -49,6 +50,7 @@
         scene: 'receive_gift',
         name: '收货后自动赠送模板',
         content: '感谢老板确认收货！为您奉上订单 {order_no} 专属收货赠礼｜赠品卡号：{card_no}｜提取码：{card_pwd}',
+        joinRandom: true,
         isDefault: false,
         enabled: true
       },
@@ -58,6 +60,17 @@
         scene: 'rate_gift',
         name: '好评后自动赠送模板',
         content: '感谢老板五星好评支持！为您发放订单 {order_no} 好评返礼｜福利卡号：{card_no}｜福利密码：{card_pwd}',
+        joinRandom: true,
+        isDefault: false,
+        enabled: true
+      },
+      {
+        id: 'TP-07',
+        type: 'direct',
+        scene: 'paid',
+        name: '闲管家标准变量整合模板',
+        content: '订单编号：{$订单编号}\n商品名称：{$商品标题}\n购买数量：{$购买数量}\n卡密信息：{$卡密信息}\n发货附言：{$发货附言}',
+        joinRandom: true,
         isDefault: false,
         enabled: true
       },
@@ -67,6 +80,7 @@
         scene: 'product',
         name: '24h自动发货商品详情模板',
         content: '【发货方式】24小时系统自动发卡，拍下付款后聊天窗口秒出卡密。\n【收货与好评福利】确认收货及好评后系统自动追加赠送专属福利卡密！\n【售后保障】虚拟数字商品一经发出非卡密本身问题不支持退换，有问题请直接留言。',
+        joinRandom: false,
         isDefault: false,
         enabled: true
       },
@@ -76,6 +90,7 @@
         scene: 'logistics',
         name: '全国包邮 · 免物流虚拟发货',
         content: '免物流虚拟发货｜全国0元包邮｜付款后毫秒级自动交付',
+        joinRandom: false,
         isDefault: false,
         enabled: true
       },
@@ -85,6 +100,7 @@
         scene: 'rate',
         name: '交易完成自动回评模板',
         content: '感谢老板支持与信任！卡密已自动交付，祝您使用愉快，期待再次光临！',
+        joinRandom: false,
         isDefault: false,
         enabled: true
       }
@@ -93,17 +109,55 @@
     const statements = {
       xianyu: {
         enabled: true,
+        effectType: 'all',
         position: 'bottom',
         title: '闲鱼发货声明',
-        content: '虚拟数字商品系统24小时自动发卡，一经发出非卡密本身问题不支持退换；请勿将卡密泄露给第三方，谨防刷单与共享屏幕诈骗。'
+        content: '订单编号：{$订单编号}\n\n你好，该订单包含的商品为虚拟商品，发货后将不支持退换，如无异议可点击下方链接确认发货。如有异议请勿点击链接，直接申请退款。\n{$发货确认链接}'
       },
       taobao: {
         enabled: true,
+        effectType: 'all',
         position: 'bottom',
         title: '淘宝发货声明',
-        content: '本订单已通过自动发货系统发放卡密至聊天窗口，请及时提取并激活使用；如有售后疑问请直接联系在线客服。'
+        content: '订单编号：{$订单编号}\n\n本订单包含的商品为虚拟数字商品，已通过自动发货系统发放卡密至聊天窗口，如无异议可点击下方链接确认发货。\n{$发货确认链接}'
       }
     };
+
+    const statementList = [
+      {
+        id: 'STMT-01',
+        platform: 'xianyu',
+        title: '闲管家标准虚拟商品确认发货声明',
+        content: '订单编号：{$订单编号}\n\n你好，该订单包含的商品为虚拟商品，发货后将不支持退换，如无异议可点击下方链接确认发货。如有异议请勿点击链接，直接申请退款。\n{$发货确认链接}',
+        effectType: 'all',
+        position: 'bottom',
+        isDefault: true,
+        enabled: true,
+        updatedAt: '2026-11-09 09:00:00'
+      },
+      {
+        id: 'STMT-02',
+        platform: 'xianyu',
+        title: '防刷单诈骗与卡密激活免责声明',
+        content: '虚拟数字商品系统24小时自动发卡，一经发出非卡密本身问题不支持退换；请勿将卡密泄露给第三方，谨防刷单与共享屏幕诈骗。',
+        effectType: 'all',
+        position: 'bottom',
+        isDefault: false,
+        enabled: true,
+        updatedAt: '2026-11-09 09:00:00'
+      },
+      {
+        id: 'STMT-03',
+        platform: 'taobao',
+        title: '淘宝虚拟商品自动发卡声明',
+        content: '订单编号：{$订单编号}\n\n本订单已通过自动发货系统发放卡密至聊天窗口，请及时提取并激活使用；如有售后疑问请直接联系在线客服。\n{$发货确认链接}',
+        effectType: 'all',
+        position: 'bottom',
+        isDefault: true,
+        enabled: true,
+        updatedAt: '2026-11-09 09:00:00'
+      }
+    ];
 
     const categories = ['默认分类', '影视会员', '游戏点卡', '软件激活码', '网盘资源', '赠品福利'];
 
@@ -156,6 +210,7 @@
         stock: [],
         consignRules: [],
         statements,
+        statementList,
         groups: [],
         templates,
         records: [],
@@ -171,7 +226,9 @@
           autoPolish: true,
           autoRepublishSoldOut: true,
           riskFilter: true,
-          priceGuard: true
+          priceGuard: true,
+          renewDays: 7,
+          protocolAgreed: true
         },
         forms: [],
         accounts: [],
@@ -180,6 +237,23 @@
           refundSound: true,
           imSound: true,
           lowStockSound: true
+        },
+        securityConfig: {
+          pwdModifyPrice: false,
+          pwdCancelOrder: false,
+          pwdAgreeRefund: false,
+          pwdViewCard: false,
+          operationPassword: ''
+        },
+        orderAutoMsgConfig: {
+          afterPayMsgEnabled: false,
+          afterPayTplId: 'TP-01',
+          afterShipMsgEnabled: true,
+          afterShipTplId: 'TP-01',
+          afterReceiveMsgEnabled: false,
+          afterReceiveTplId: 'TP-05',
+          afterRefundMsgEnabled: false,
+          afterRefundTplId: 'TP-04'
         },
         logs: [],
         automation
@@ -204,19 +278,48 @@
     return { unsold, sold, total: items.length, warnThreshold, lowStock };
   }
 
-  function renderTemplate(templateStr, vars = {}) {
+  function renderTemplate(templateStr, varsOrOrder = {}, productArg, cardArg, postscriptArg) {
+    let vars = varsOrOrder || {};
+    if (productArg !== undefined || cardArg !== undefined || postscriptArg !== undefined || vars.orderNo) {
+      const ord = varsOrOrder || {};
+      const prod = productArg || {};
+      const crd = cardArg || {};
+      vars = {
+        order_no: ord.orderNo || ord.order_no || '',
+        buyer_nick: ord.buyerNick || ord.buyer_nick || '',
+        price: ord.amount != null ? ord.amount : ord.price,
+        quantity: ord.quantity != null ? ord.quantity : 1,
+        item_title: prod.title || ord.item_title || '',
+        spec_text: prod.specName || prod.specText || '默认规格',
+        card_no: crd.cardNo || ord.card_no || '',
+        card_pwd: crd.cardPwd || ord.card_pwd || '',
+        postscript: postscriptArg != null ? postscriptArg : (ord.postscript || '')
+      };
+    }
     const sendTime = vars.send_time || nowIso();
+    const payTime = vars.pay_time || sendTime;
     const qty = vars.quantity != null ? String(vars.quantity) : '1';
     const priceStr = vars.price != null ? String(vars.price) : '';
+    const cardNo = vars.card_no || '';
+    const cardPwd = vars.card_pwd || '';
+    const cardInfo = vars.card_info || (cardNo && cardPwd ? `${cardNo} / ${cardPwd}` : (cardNo || cardPwd || ''));
+    const orderNo = vars.order_no || '';
+    const confirmUrl = vars.confirm_url || `https://m.goofish.pro/kami/confirm/${orderNo || 'ORD'}`;
     return String(templateStr || '')
-      .replace(/\{card_no\}|\{卡号\}/g, vars.card_no || '')
-      .replace(/\{card_pwd\}|\{卡密\}/g, vars.card_pwd || '')
-      .replace(/\{order_no\}|\{订单号\}/g, vars.order_no || '')
-      .replace(/\{item_title\}|\{商品标题\}/g, vars.item_title || '')
-      .replace(/\{buyer_nick\}|\{买家昵称\}/g, vars.buyer_nick || '')
-      .replace(/\{price\}|\{实付金额\}/g, priceStr)
-      .replace(/\{quantity\}|\{数量\}/g, qty)
-      .replace(/\{send_time\}|\{发货时间\}/g, sendTime);
+      .replace(/\{\$?卡密信息\}|\{card_info\}/g, cardInfo)
+      .replace(/\{card_no\}|\{\$?卡号\}/g, cardNo)
+      .replace(/\{card_pwd\}|\{\$?卡密\}|\{\$?密码\}/g, cardPwd)
+      .replace(/\{order_no\}|\{\$?订单编号\}|\{\$?订单号\}/g, orderNo)
+      .replace(/\{item_title\}|\{\$?商品标题\}/g, vars.item_title || '')
+      .replace(/\{buyer_nick\}|\{\$?买家昵称\}/g, vars.buyer_nick || '')
+      .replace(/\{price\}|\{\$?实付金额\}/g, priceStr)
+      .replace(/\{quantity\}|\{\$?购买数量\}|\{\$?数量\}/g, qty)
+      .replace(/\{postscript\}|\{\$?发货附言\}/g, vars.postscript || '')
+      .replace(/\{spec_text\}|\{\$?商品规格\}/g, vars.spec_text || '默认规格')
+      .replace(/\{pay_time\}|\{\$?付款时间\}/g, payTime)
+      .replace(/\{send_time\}|\{\$?发货时间\}|\{\$?当前时间\}/g, sendTime)
+      .replace(/\{confirm_url\}|\{\$?发货确认链接\}/g, confirmUrl)
+      .replace(/\{\$?分段符\}|\{\$?换行符\}/g, '\n');
   }
 
   function allocateFromKind(state, kindId, count, orderNo, buyerNick) {
@@ -296,7 +399,10 @@
     let allocatedCards = [];
     let kindLabel = '';
 
-    if (targetType === 'group') {
+    if (targetType === 'none') {
+      allocatedCards = [{ cardNo: String(fixedText || '无需卡密直发').trim(), cardPwd: '免卡密', kindName: '无卡发货' }];
+      kindLabel = '无卡发货';
+    } else if (targetType === 'group') {
       const grp = state.kami.groups.find(g => g.id === targetId && g.enabled);
       if (!grp) {
         return { ok: false, reason: '组合卡种未启用或不存在' };
@@ -348,11 +454,22 @@
       fixedText: String(payload.fixedText != null ? payload.fixedText : (existing ? existing.fixedText || '' : '')).trim(),
       deliveryMode: payload.deliveryMode || (existing && existing.deliveryMode) || 'virtual_and_im',
       quantityMode: payload.quantityMode || (existing && existing.quantityMode) || 'match_buy',
+      sendMultiple: Math.max(1, Number(payload.sendMultiple != null ? payload.sendMultiple : (existing && existing.sendMultiple != null ? existing.sendMultiple : 1))),
+      sendLimitMin: Math.max(1, Number(payload.sendLimitMin != null ? payload.sendLimitMin : (existing && existing.sendLimitMin != null ? existing.sendLimitMin : 1))),
+      sendLimitMax: Math.max(1, Number(payload.sendLimitMax != null ? payload.sendLimitMax : (existing && existing.sendLimitMax != null ? existing.sendLimitMax : 9999))),
+      againSend: payload.againSend != null ? Boolean(payload.againSend) : Boolean(existing && existing.againSend),
+      isCheckPrice: payload.isCheckPrice != null ? Boolean(payload.isCheckPrice) : (existing && existing.isCheckPrice != null ? Boolean(existing.isCheckPrice) : true),
+      isFailedRefund: payload.isFailedRefund != null ? Boolean(payload.isFailedRefund) : (existing && existing.isFailedRefund != null ? Boolean(existing.isFailedRefund) : true),
+      autoRestock: payload.autoRestock != null ? Boolean(payload.autoRestock) : (existing && existing.autoRestock != null ? Boolean(existing.autoRestock) : true),
+      autoCancelOrder: payload.autoCancelOrder != null ? Boolean(payload.autoCancelOrder) : Boolean(existing && existing.autoCancelOrder),
+      exUrlStatus: payload.exUrlStatus != null ? Boolean(payload.exUrlStatus) : Boolean(existing && existing.exUrlStatus),
+      exUrlPrefix: String(payload.exUrlPrefix != null ? payload.exUrlPrefix : (existing ? existing.exUrlPrefix || '' : '')).trim(),
       templateId: payload.templateId || (existing && existing.templateId) || 'TP-01',
       trigger: payload.trigger || (existing && existing.trigger) || 'paid',
       postscript: String(payload.postscript != null ? payload.postscript : (existing ? existing.postscript || '' : '')).trim(),
       statementEnabled: payload.statementEnabled != null ? Boolean(payload.statementEnabled) : (existing ? existing.statementEnabled !== false : true),
-      statement: String(payload.statement != null ? payload.statement : (existing ? existing.statement || '' : '')).trim(),
+      statementId: payload.statementId != null ? String(payload.statementId) : (existing && existing.statementId ? existing.statementId : 'GLOBAL'),
+      statement: String(payload.statement != null ? payload.statement : (payload.statementId ? '' : (existing ? existing.statement || '' : ''))).trim(),
 
       // 阶段二：收货后赠送配置
       receiveGiftEnabled: payload.receiveGiftEnabled != null ? Boolean(payload.receiveGiftEnabled) : Boolean(existing && existing.receiveGiftEnabled),
@@ -379,15 +496,40 @@
     };
   }
 
-  function resolveStatementText(state, rule, platform) {
-    if (rule && rule.statement) return rule.statement;
+  function resolveStatementText(state, rule, platform, vars = {}) {
     if (rule && rule.statementEnabled === false) return '';
+    if (rule && rule.statement) {
+      return renderTemplate(rule.statement, vars);
+    }
+    if (rule && rule.statementId && rule.statementId !== 'GLOBAL' && Array.isArray(state.kami.statementList)) {
+      const foundStmt = state.kami.statementList.find(s => s.id === rule.statementId && s.enabled !== false);
+      if (foundStmt && foundStmt.content) {
+        return renderTemplate(foundStmt.content, vars);
+      }
+    }
     const platKey = platform === 'taobao' ? 'taobao' : 'xianyu';
     const globalStmt = state.kami.statements && state.kami.statements[platKey];
-    if (globalStmt && globalStmt.enabled && globalStmt.content && rule && rule.statement) {
-      return globalStmt.content;
+    if (globalStmt && globalStmt.enabled && globalStmt.content) {
+      if (globalStmt.effectType === 'selected' && (!rule || !rule.statementEnabled)) {
+        return '';
+      }
+      return renderTemplate(globalStmt.content, vars);
     }
     return '';
+  }
+
+  function resolveTemplateById(state, templateId, defaultId = 'TP-01') {
+    const templates = state.kami.templates || [];
+    if (templateId === 'RANDOM') {
+      const randomPool = templates.filter(t => t.enabled !== false && (t.joinRandom || t.type === 'message'));
+      if (randomPool.length > 0) {
+        const idx = (state.meta.seq || 0) % randomPool.length;
+        return randomPool[idx];
+      }
+    }
+    return templates.find(t => t.id === (templateId || defaultId)) ||
+      templates.find(t => t.isDefault && t.enabled !== false) ||
+      templates[0];
   }
 
   function executeOrderAutoDelivery(state, orderId, triggerLabel) {
@@ -430,10 +572,21 @@
       return { ok: false, reason: '该商品已关闭付款后自动发货' };
     }
 
+    const buyQty = Number(order.quantity || 1);
+    if (rule) {
+      const minQ = Number(rule.sendLimitMin || 1);
+      const maxQ = Number(rule.sendLimitMax || 9999);
+      if (buyQty < minQ || buyQty > maxQ) {
+        return { ok: false, reason: `购买数量 (${buyQty}) 不在允许发货范围 (${minQ}~${maxQ}) 内` };
+      }
+    }
+
     const targetType = rule ? (rule.contentMode || rule.targetType || 'kind') : (product && product.groupId ? 'group' : 'kind');
     const targetId = rule ? rule.targetId : (product && (product.groupId || product.kindId));
     const fixedText = rule ? rule.fixedText : '';
-    const dispatchQty = (rule && rule.quantityMode === 'fixed_one') ? 1 : (order.quantity || 1);
+    const baseQty = (rule && rule.quantityMode === 'fixed_one') ? 1 : buyQty;
+    const mult = Math.max(1, Number((rule && rule.sendMultiple) || 1));
+    const dispatchQty = baseQty * mult;
 
     const alloc = allocateByTarget(state, targetType, targetId, fixedText, dispatchQty, order.orderNo, order.buyerNick);
     if (!alloc.ok) return alloc;
@@ -442,33 +595,42 @@
     const kindLabel = alloc.kindLabel;
 
     const templateId = rule ? rule.templateId : 'TP-01';
-    const tpl = state.kami.templates.find(t => t.id === templateId) || state.kami.templates[0];
+    const tpl = resolveTemplateById(state, templateId, 'TP-01');
     const cardNoJoined = allocatedCards.map(c => c.cardNo).join(' ; ');
     const cardPwdJoined = allocatedCards.map(c => c.cardPwd).join(' ; ');
     const cardSummary = allocatedCards.map(c => `${c.cardNo} / ${c.cardPwd}`).join(' ＋ ');
     const stamp = nowIso();
-
-    let message = renderTemplate(tpl ? tpl.content : '{card_no} {card_pwd}', {
+    const tplContent = tpl ? tpl.content : '{card_no} {card_pwd}';
+    const tplVars = {
       card_no: cardNoJoined,
       card_pwd: cardPwdJoined,
+      card_info: cardSummary,
       order_no: order.orderNo,
       item_title: product ? product.title : '',
+      spec_text: product ? (product.specText || '默认规格') : '默认规格',
       buyer_nick: order.buyerNick,
       price: order.amount,
       quantity: order.quantity || 1,
+      postscript: (rule && rule.postscript) || '',
       send_time: stamp
-    });
-    if (rule && rule.postscript) {
+    };
+
+    let message = renderTemplate(tplContent, tplVars);
+    if (rule && rule.postscript && !/\{\$?发货附言\}|\{postscript\}/.test(tplContent)) {
       message += `｜${rule.postscript}`;
     }
-    const stmtText = resolveStatementText(state, rule, platform);
+    const stmtText = resolveStatementText(state, rule, platform, tplVars);
     if (stmtText) {
       message += `\n【发货声明】${stmtText}`;
+    }
+    if (rule && rule.againSend) {
+      message += `\n【独立复制卡密】${cardSummary}`;
     }
 
     const deliveryMode = (rule && rule.deliveryMode) || 'virtual_and_im';
     const deliveryModeLabelMap = {
       virtual_and_im: '自动发货+聊天发卡',
+      manual_and_im: '手动确认后聊天发卡',
       im_only: '仅聊天窗口发卡',
       status_only: '仅修改发货状态'
     };
@@ -479,6 +641,7 @@
     order.deliveryModeLabel = deliveryModeLabelMap[deliveryMode] || '自动发货+聊天发卡';
     order.deliveredCard = cardSummary;
     order.deliveredMessage = message;
+    order.statementMessage = stmtText || '';
     order.latencyMs = latencyMs;
     order.shippedAt = stamp;
 
@@ -547,23 +710,26 @@
     const alloc = allocateByTarget(state, giftType, giftTargetId, giftText, giftQty, order.orderNo, order.buyerNick);
     if (!alloc.ok) return alloc;
 
-    const tpl = state.kami.templates.find(t => t.id === tplId) || state.kami.templates[0];
+    const tpl = resolveTemplateById(state, tplId, isReceive ? 'TP-05' : 'TP-06');
     const cardNoJoined = alloc.allocatedCards.map(c => c.cardNo).join(' ; ');
     const cardPwdJoined = alloc.allocatedCards.map(c => c.cardPwd).join(' ; ');
     const cardSummary = alloc.allocatedCards.map(c => `${c.cardNo} / ${c.cardPwd}`).join(' ＋ ');
     const stamp = nowIso();
+    const tplContent = tpl ? tpl.content : '{card_no} {card_pwd}';
 
-    let message = renderTemplate(tpl ? tpl.content : '{card_no} {card_pwd}', {
+    let message = renderTemplate(tplContent, {
       card_no: cardNoJoined,
       card_pwd: cardPwdJoined,
+      card_info: cardSummary,
       order_no: order.orderNo,
       item_title: product ? product.title : '',
       buyer_nick: order.buyerNick,
       price: order.amount,
       quantity: giftQty,
+      postscript: postscript || '',
       send_time: stamp
     });
-    if (postscript) {
+    if (postscript && !/\{\$?发货附言\}|\{postscript\}/.test(tplContent)) {
       message += `｜${postscript}`;
     }
 
@@ -912,6 +1078,9 @@
     if (!state.kami.statements) {
       state.kami.statements = createInitialState().kami.statements;
     }
+    if (!Array.isArray(state.kami.statementList)) {
+      state.kami.statementList = createInitialState().kami.statementList;
+    }
     if (!state.sales.republishRules) state.sales.republishRules = [];
     if (!state.sales.automaticRules) state.sales.automaticRules = [];
     if (!state.sales.productLogs) state.sales.productLogs = [];
@@ -924,6 +1093,8 @@
     if (!state.common.forms) state.common.forms = [];
     if (!state.common.accounts) state.common.accounts = [];
     if (!state.common.soundConfig) state.common.soundConfig = createInitialState().common.soundConfig;
+    if (!state.common.securityConfig) state.common.securityConfig = createInitialState().common.securityConfig;
+    if (!state.common.orderAutoMsgConfig) state.common.orderAutoMsgConfig = createInitialState().common.orderAutoMsgConfig;
     if (!state.common.logs) state.common.logs = [];
 
     switch (action) {
@@ -1502,6 +1673,7 @@
         const kind = {
           id: nextId(state, 'KD'),
           name: String(payload.name || '新卡种').trim(),
+          alias: String(payload.alias || '').trim(),
           type: payload.type || 'fixed',
           category,
           cost: Number(payload.cost || 0),
@@ -1509,6 +1681,10 @@
           warnThreshold: Number(payload.warnThreshold != null ? payload.warnThreshold : 5),
           dispatchOrder: payload.dispatchOrder || 'fifo',
           sort: Number(payload.sort || 10),
+          cardPrefix: String(payload.cardPrefix != null ? payload.cardPrefix : '卡号：').trim(),
+          pwdPrefix: String(payload.pwdPrefix != null ? payload.pwdPrefix : '密码：').trim(),
+          delimiter: String(payload.delimiter != null ? payload.delimiter : '{$换行符}【卡密{$数字编号}】{$换行符}').trim(),
+          priorityChannel: payload.priorityChannel || 'stock_first',
           remark: String(payload.remark || '').trim(),
           apiUrl: String(payload.apiUrl || '').trim(),
           fixedText: String(payload.fixedText || '').trim(),
@@ -1521,6 +1697,7 @@
         const k = state.kami.kinds.find(x => x.id === payload.id);
         if (!k) return { ok: false, error: '卡种不存在' };
         if (payload.name != null && String(payload.name).trim()) k.name = String(payload.name).trim();
+        if (payload.alias != null) k.alias = String(payload.alias).trim();
         if (payload.type != null) k.type = payload.type;
         if (payload.category != null) {
           k.category = String(payload.category).trim() || '默认分类';
@@ -1531,6 +1708,10 @@
         if (payload.warnThreshold != null) k.warnThreshold = Number(payload.warnThreshold);
         if (payload.dispatchOrder != null) k.dispatchOrder = payload.dispatchOrder;
         if (payload.sort != null) k.sort = Number(payload.sort);
+        if (payload.cardPrefix != null) k.cardPrefix = String(payload.cardPrefix).trim();
+        if (payload.pwdPrefix != null) k.pwdPrefix = String(payload.pwdPrefix).trim();
+        if (payload.delimiter != null) k.delimiter = String(payload.delimiter).trim();
+        if (payload.priorityChannel != null) k.priorityChannel = payload.priorityChannel;
         if (payload.remark != null) k.remark = String(payload.remark).trim();
         if (payload.apiUrl != null) k.apiUrl = String(payload.apiUrl).trim();
         if (payload.fixedText != null) k.fixedText = String(payload.fixedText).trim();
@@ -1713,16 +1894,113 @@
         state.kami.consignRules = state.kami.consignRules.filter(x => x.id !== payload.id);
         return { ok: true };
       }
+      case 'kami.consign.batchSave': {
+        const platform = payload.platform || 'xianyu';
+        const productIds = Array.isArray(payload.productIds) && payload.productIds.length
+          ? payload.productIds
+          : state.sales.products.filter(p => (p.platform || 'xianyu') === platform).map(p => p.id);
+        let affected = 0;
+        for (const pid of productIds) {
+          dispatch(state, 'kami.consign.saveForProduct', { ...payload, productId: pid, platform });
+          affected++;
+        }
+        return { ok: true, affected };
+      }
 
       case 'kami.statement.save': {
         const plat = payload.platform === 'taobao' ? 'taobao' : 'xianyu';
         if (!state.kami.statements[plat]) {
-          state.kami.statements[plat] = { enabled: true, position: 'bottom', content: '' };
+          state.kami.statements[plat] = { enabled: true, effectType: 'all', position: 'bottom', title: plat === 'taobao' ? '淘宝发货声明' : '闲鱼发货声明', content: '' };
         }
         if (payload.enabled != null) state.kami.statements[plat].enabled = Boolean(payload.enabled);
+        if (payload.effectType != null) state.kami.statements[plat].effectType = payload.effectType;
         if (payload.position != null) state.kami.statements[plat].position = payload.position;
+        if (payload.title != null && String(payload.title).trim()) state.kami.statements[plat].title = String(payload.title).trim();
         if (payload.content != null) state.kami.statements[plat].content = String(payload.content).trim();
         return { ok: true, statement: state.kami.statements[plat] };
+      }
+      case 'kami.statement.create': {
+        const plat = payload.platform === 'taobao' ? 'taobao' : 'xianyu';
+        const title = String(payload.title || '新增发货声明').trim() || '新增发货声明';
+        const content = String(payload.content || '').trim();
+        if (!content) return { ok: false, error: '请输入发货声明内容' };
+        const isDefault = Boolean(payload.isDefault);
+        if (isDefault) {
+          state.kami.statementList.forEach(s => {
+            if (s.platform === plat) s.isDefault = false;
+          });
+        }
+        const item = {
+          id: nextId(state, 'STMT'),
+          platform: plat,
+          title,
+          content,
+          effectType: payload.effectType || 'all',
+          position: payload.position || 'bottom',
+          isDefault,
+          enabled: payload.enabled !== false,
+          updatedAt: nowIso()
+        };
+        state.kami.statementList.unshift(item);
+        if (isDefault || payload.syncGlobal !== false) {
+          dispatch(state, 'kami.statement.save', {
+            platform: plat,
+            title,
+            content,
+            effectType: item.effectType,
+            position: item.position,
+            enabled: item.enabled
+          });
+        }
+        return { ok: true, statement: item };
+      }
+      case 'kami.statement.update': {
+        const item = state.kami.statementList.find(s => s.id === payload.id);
+        if (!item) return { ok: false, error: '发货声明不存在' };
+        if (payload.platform) item.platform = payload.platform === 'taobao' ? 'taobao' : 'xianyu';
+        if (payload.title != null && String(payload.title).trim()) item.title = String(payload.title).trim();
+        if (payload.content != null) item.content = String(payload.content).trim();
+        if (payload.effectType != null) item.effectType = payload.effectType;
+        if (payload.position != null) item.position = payload.position;
+        if (payload.enabled != null) item.enabled = Boolean(payload.enabled);
+        item.updatedAt = nowIso();
+        if (item.isDefault) {
+          dispatch(state, 'kami.statement.save', {
+            platform: item.platform,
+            title: item.title,
+            content: item.content,
+            effectType: item.effectType,
+            position: item.position,
+            enabled: item.enabled
+          });
+        }
+        return { ok: true, statement: item };
+      }
+      case 'kami.statement.setDefault': {
+        const item = state.kami.statementList.find(s => s.id === payload.id);
+        if (!item) return { ok: false, error: '发货声明不存在' };
+        state.kami.statementList.forEach(s => {
+          if (s.platform === item.platform) s.isDefault = (s.id === item.id);
+        });
+        dispatch(state, 'kami.statement.save', {
+          platform: item.platform,
+          title: item.title,
+          content: item.content,
+          effectType: item.effectType,
+          position: item.position,
+          enabled: true
+        });
+        return { ok: true, statement: item };
+      }
+      case 'kami.statement.toggle': {
+        const item = state.kami.statementList.find(s => s.id === payload.id);
+        if (!item) return { ok: false };
+        item.enabled = !item.enabled;
+        return { ok: true, statement: item };
+      }
+      case 'kami.statement.delete': {
+        state.kami.statementList = state.kami.statementList.filter(s => s.id !== payload.id);
+        return { ok: true };
       }
 
       // --- 卡密仓库：组合卡种 ---
@@ -1730,11 +2008,15 @@
         const grp = {
           id: nextId(state, 'GP'),
           name: String(payload.name || '新组合卡种').trim(),
+          groupType: payload.groupType || 'normal',
+          remark: String(payload.remark || '').trim(),
           items: Array.isArray(payload.items) && payload.items.length
-            ? payload.items.map(it => ({ kindId: it.kindId, count: Math.max(1, Number(it.count || 1)) }))
+            ? payload.items.filter(it => it && it.kindId).map(it => ({ kindId: it.kindId, count: Math.max(1, Number(it.count || 1)), buyQty: Number(it.buyQty || 1) }))
             : state.kami.kinds.slice(0, 2).map(k => ({ kindId: k.id, count: 1 })),
           dispatchedCount: 0,
-          enabled: true
+          enabled: true,
+          createdAt: nowIso(),
+          updatedAt: nowIso()
         };
         state.kami.groups.push(grp);
         return { ok: true, group: grp };
@@ -1743,9 +2025,12 @@
         const g = state.kami.groups.find(x => x.id === payload.id);
         if (!g) return { ok: false, error: '组合卡种不存在' };
         if (payload.name != null) g.name = String(payload.name).trim() || g.name;
+        if (payload.groupType != null) g.groupType = payload.groupType;
+        if (payload.remark != null) g.remark = String(payload.remark).trim();
         if (Array.isArray(payload.items) && payload.items.length) {
-          g.items = payload.items.map(it => ({ kindId: it.kindId, count: Math.max(1, Number(it.count || 1)) }));
+          g.items = payload.items.filter(it => it && it.kindId).map(it => ({ kindId: it.kindId, count: Math.max(1, Number(it.count || 1)), buyQty: Number(it.buyQty || 1) }));
         }
+        g.updatedAt = nowIso();
         return { ok: true, group: g };
       }
       case 'kami.group.toggle': {
@@ -1773,8 +2058,10 @@
           scene: payload.scene || 'paid',
           name: String(payload.name || '新消息模板').trim(),
           content: String(payload.content || '订单 {order_no}｜卡号：{card_no}｜卡密：{card_pwd}').trim(),
+          joinRandom: payload.joinRandom != null ? Boolean(payload.joinRandom) : true,
           isDefault: Boolean(payload.isDefault),
-          enabled: true
+          enabled: true,
+          updatedAt: nowIso()
         };
         state.kami.templates.push(tpl);
         return { ok: true, template: tpl };
@@ -1786,7 +2073,42 @@
         if (payload.type != null) t.type = payload.type;
         if (payload.scene != null) t.scene = payload.scene;
         if (payload.content != null) t.content = String(payload.content).trim();
+        if (payload.joinRandom != null) t.joinRandom = Boolean(payload.joinRandom);
+        if (payload.isDefault) {
+          const tType = t.type || 'message';
+          state.kami.templates.forEach(x => {
+            if ((x.type || 'message') === tType) x.isDefault = (x.id === t.id);
+          });
+        }
+        t.updatedAt = nowIso();
         return { ok: true, template: t };
+      }
+      case 'kami.template.toggleRandom': {
+        const target = state.kami.templates.find(x => x.id === payload.id);
+        if (!target) return { ok: false };
+        target.joinRandom = !target.joinRandom;
+        return { ok: true, template: target };
+      }
+      case 'kami.template.importPresets': {
+        const presets = [
+          { type: 'message', scene: 'paid', name: '闲管家豪华变量发卡模板', content: '🎉 感谢购买【{$商品标题}】\n订单编号：{$订单编号}\n实付金额：￥{$实付金额}（数量：{$购买数量}）\n----------------\n您的卡密信息如下：\n{$卡密信息}\n----------------\n温馨提示：{$发货附言}', joinRandom: true },
+          { type: 'message', scene: 'paid', name: '网盘链接与提取码交付模板', content: '您好，您购买的【{$商品标题}】已自动发货！\n资源链接与提取码：{card_no} {card_pwd}\n如遇链接失效请随时留言，24小时包补发！', joinRandom: true },
+          { type: 'direct', scene: 'paid', name: '直充订单充值成功通知模板', content: '订单 {$订单编号} 直充已完成！充值商品：{$商品标题}，数量：{$购买数量}，请登录对应账号查收权益。', joinRandom: false }
+        ];
+        let addedCount = 0;
+        for (const p of presets) {
+          if (!state.kami.templates.some(t => t.name === p.name)) {
+            state.kami.templates.push({
+              id: nextId(state, 'TP'),
+              ...p,
+              isDefault: false,
+              enabled: true,
+              updatedAt: nowIso()
+            });
+            addedCount++;
+          }
+        }
+        return { ok: true, addedCount };
       }
       case 'kami.template.copy': {
         const src = state.kami.templates.find(x => x.id === payload.id);
@@ -1850,6 +2172,27 @@
         state.kami.recycle = state.kami.recycle.filter(r => r.id !== payload.id);
         return { ok: true };
       }
+      case 'kami.recycle.restoreAll': {
+        const count = state.kami.recycle.length;
+        const items = [...state.kami.recycle];
+        for (const it of items) {
+          dispatch(state, 'kami.recycle.restore', { id: it.id });
+        }
+        return { ok: true, restoredCount: count };
+      }
+      case 'kami.recycle.clearAll': {
+        const count = state.kami.recycle.length;
+        state.kami.recycle = [];
+        return { ok: true, clearedCount: count };
+      }
+      case 'kami.record.returnToKind': {
+        const rec = state.kami.records.find(r => r.id === payload.id);
+        if (!rec) return { ok: false, error: '发卡记录不存在' };
+        const targetKindId = payload.kindId || (state.kami.kinds[0] && state.kami.kinds[0].id);
+        if (!targetKindId) return { ok: false, error: '请先创建目标卡种' };
+        const rawText = String(rec.cardSummary || '').replace(/\s*＋\s*/g, '\n').replace(/\s*\/\s*/g, ' ');
+        return dispatch(state, 'kami.stock.import', { kindId: targetKindId, rawText, priority: 1, allowDuplicates: true });
+      }
 
       // --- 常用功能：自动回复 ---
       case 'common.autoreply.create': {
@@ -1903,6 +2246,17 @@
         r.enabled = !r.enabled;
         return { ok: true, rule: r };
       }
+      case 'common.autoreply.update': {
+        const r = state.common.autoReplies.find(x => x.id === payload.id);
+        if (!r) return { ok: false, error: '自动回复规则不存在' };
+        if (payload.scene != null) r.scene = payload.scene;
+        if (payload.keyword != null) r.keyword = String(payload.keyword).trim();
+        if (payload.matchType != null) r.matchType = payload.matchType;
+        if (payload.reply != null) r.reply = String(payload.reply).trim();
+        if (payload.shopId != null) r.shopId = payload.shopId;
+        if (payload.productId != null) r.productId = payload.productId;
+        return { ok: true, rule: r };
+      }
 
       case 'common.autoreply.delete': {
         state.common.autoReplies = state.common.autoReplies.filter(x => x.id !== payload.id);
@@ -1917,14 +2271,32 @@
       case 'common.buylimit.create': {
         const rule = {
           id: nextId(state, 'BL'),
+          name: String(payload.name || '商品防刷限购活动').trim(),
+          shopId: payload.shopId || 'ALL',
           productId: payload.productId || (state.sales.products[0] && state.sales.products[0].id),
+          periodType: payload.periodType || 'day',
           periodDays: Number(payload.periodDays || 7),
           maxQuantity: Number(payload.maxQuantity || 1),
+          startTime: String(payload.startTime || nowIso()).trim(),
+          endTime: String(payload.endTime || '2027-12-31 23:59:59').trim(),
           interceptedCount: 0,
           enabled: true
         };
         state.common.buyLimits.unshift(rule);
         return { ok: true, rule };
+      }
+      case 'common.buylimit.update': {
+        const r = state.common.buyLimits.find(x => x.id === payload.id);
+        if (!r) return { ok: false, error: '限购活动不存在' };
+        if (payload.name != null) r.name = String(payload.name).trim();
+        if (payload.shopId != null) r.shopId = payload.shopId;
+        if (payload.productId != null) r.productId = payload.productId;
+        if (payload.periodType != null) r.periodType = payload.periodType;
+        if (payload.periodDays != null) r.periodDays = Number(payload.periodDays);
+        if (payload.maxQuantity != null) r.maxQuantity = Math.max(1, Number(payload.maxQuantity));
+        if (payload.startTime != null) r.startTime = String(payload.startTime).trim();
+        if (payload.endTime != null) r.endTime = String(payload.endTime).trim();
+        return { ok: true, rule: r };
       }
 
       case 'common.buylimit.toggle': {
@@ -1944,12 +2316,25 @@
         const item = {
           id: nextId(state, 'BK'),
           buyerNick: String(payload.buyerNick || '').trim(),
+          shopScope: payload.shopScope || 'ALL',
+          handleMode: payload.handleMode || 'close_order',
+          notifyBuyer: Boolean(payload.notifyBuyer),
           reason: String(payload.reason || '风控拉黑').trim(),
           interceptedCount: 0,
           createdAt: nowIso()
         };
         state.common.blacklist.unshift(item);
         return { ok: true, item };
+      }
+      case 'common.blacklist.update': {
+        const b = state.common.blacklist.find(x => x.id === payload.id);
+        if (!b) return { ok: false, error: '黑名单记录不存在' };
+        if (payload.buyerNick != null) b.buyerNick = String(payload.buyerNick).trim();
+        if (payload.shopScope != null) b.shopScope = payload.shopScope;
+        if (payload.handleMode != null) b.handleMode = payload.handleMode;
+        if (payload.notifyBuyer != null) b.notifyBuyer = Boolean(payload.notifyBuyer);
+        if (payload.reason != null) b.reason = String(payload.reason).trim();
+        return { ok: true, item: b };
       }
 
       case 'common.blacklist.delete': {
@@ -1986,6 +2371,8 @@
           id: payload.id || nextId(state, 'RP'),
           productId: payload.productId || (state.sales.products[0] && state.sales.products[0].id) || '',
           shopId: payload.shopId || (state.sales.shops[0] && state.sales.shops[0].id) || '',
+          republishType: payload.republishType || 'polish_orig',
+          intervalDays: Number(payload.intervalDays || 1),
           intervalHours: Number(payload.intervalHours || 24),
           timeWindow: String(payload.timeWindow || '09:00 - 23:00').trim(),
           deleteOld: payload.deleteOld !== false,
@@ -2013,6 +2400,8 @@
           id: payload.id || nextId(state, 'AT'),
           name: String(payload.name || '定时上下架任务').trim(),
           shopId: payload.shopId || 'ALL',
+          productId: payload.productId || 'ALL',
+          restockQty: Math.max(1, Number(payload.restockQty || 1)),
           upTime: String(payload.upTime || '08:30').trim(),
           downTime: String(payload.downTime || '01:00').trim(),
           restockOnSoldOut: payload.restockOnSoldOut !== false,
@@ -2115,8 +2504,18 @@
         const rule = {
           id: payload.id || nextId(state, 'AF'),
           name: String(payload.name || '未发货仅退款自动同意').trim(),
+          actionType: payload.actionType || 'agree',
+          shopId: payload.shopId || 'ALL',
           refundType: payload.refundType || 'wait-deliver',
+          delayValue: Number(payload.delayValue || 0),
+          delayUnit: payload.delayUnit || 'sec',
+          shipStatusLimit: payload.shipStatusLimit || 'unshipped',
+          amountLimitEnabled: payload.amountLimitEnabled !== false,
+          minAmount: Number(payload.minAmount || 0),
           maxAmount: Number(payload.maxAmount || 100),
+          reasonLimitEnabled: Boolean(payload.reasonLimitEnabled),
+          reasons: Array.isArray(payload.reasons) ? payload.reasons : ['拍错/多拍/不喜欢', '协商一致退款'],
+          rejectReason: String(payload.rejectReason || '虚拟卡密已自动发放，请查看聊天窗口核实使用').trim(),
           returnCardToStock: payload.returnCardToStock !== false,
           enabled: payload.enabled !== false,
           updatedAt: nowIso()
@@ -2125,6 +2524,12 @@
         if (idx >= 0) state.sales.autoRefundRules[idx] = rule;
         else state.sales.autoRefundRules.unshift(rule);
         return { ok: true, rule };
+      }
+      case 'refund.autoConfig.toggle': {
+        const r = state.sales.autoRefundRules.find(x => x.id === payload.id);
+        if (!r) return { ok: false };
+        r.enabled = !r.enabled;
+        return { ok: true, rule: r };
       }
       case 'refund.autoConfig.delete': {
         state.sales.autoRefundRules = state.sales.autoRefundRules.filter(x => x.id !== payload.id);
@@ -2171,6 +2576,27 @@
         Object.assign(state.common.worryFree, payload || {});
         return { ok: true, worryFree: state.common.worryFree };
       }
+      case 'common.worryfree.enrollProduct': {
+        const p = state.sales.products.find(x => x.id === payload.id);
+        if (!p) return { ok: false, error: '商品不存在' };
+        p.worryFreeStatus = 'enrolled';
+        p.worryFreeAutoRenew = payload.autoRenew !== false;
+        if (payload.enrollStock != null) p.worryFreeStock = Number(payload.enrollStock);
+        return { ok: true, product: p };
+      }
+      case 'common.worryfree.exitProduct': {
+        const p = state.sales.products.find(x => x.id === payload.id);
+        if (!p) return { ok: false, error: '商品不存在' };
+        p.worryFreeStatus = 'exited';
+        return { ok: true, product: p };
+      }
+      case 'common.worryfree.batchAction': {
+        const status = payload.status || 'enrolled';
+        for (const p of state.sales.products) {
+          p.worryFreeStatus = status;
+        }
+        return { ok: true, count: state.sales.products.length };
+      }
       case 'common.forms.record': {
         const rec = {
           id: nextId(state, 'FM'),
@@ -2205,6 +2631,18 @@
       case 'settings.sound.save': {
         Object.assign(state.common.soundConfig, payload || {});
         return { ok: true, soundConfig: state.common.soundConfig };
+      }
+      case 'settings.dispose.save': {
+        if (payload.soundConfig) Object.assign(state.common.soundConfig, payload.soundConfig);
+        if (payload.securityConfig) Object.assign(state.common.securityConfig, payload.securityConfig);
+        if (payload.orderAutoMsgConfig) Object.assign(state.common.orderAutoMsgConfig, payload.orderAutoMsgConfig);
+        if (payload.automation) Object.assign(state.common.automation, payload.automation);
+        return {
+          ok: true,
+          soundConfig: state.common.soundConfig,
+          securityConfig: state.common.securityConfig,
+          orderAutoMsgConfig: state.common.orderAutoMsgConfig
+        };
       }
 
       case 'state.replace': {

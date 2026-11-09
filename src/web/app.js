@@ -25,6 +25,9 @@
           const initTpl = Engine.createInitialState();
           if (!parsed.kami.categories) parsed.kami.categories = initTpl.kami.categories;
           if (!parsed.kami.statements) parsed.kami.statements = initTpl.kami.statements;
+          if (!Array.isArray(parsed.kami.statementList) || parsed.kami.statementList.length === 0) {
+            parsed.kami.statementList = initTpl.kami.statementList;
+          }
           if (!parsed.sales.republishRules) parsed.sales.republishRules = [];
           if (!parsed.sales.automaticRules) parsed.sales.automaticRules = [];
           if (!parsed.sales.addressChanges) parsed.sales.addressChanges = [];
@@ -36,6 +39,8 @@
           if (!parsed.common.forms) parsed.common.forms = [];
           if (!parsed.common.accounts) parsed.common.accounts = [];
           if (!parsed.common.soundConfig) parsed.common.soundConfig = initTpl.common.soundConfig;
+          if (!parsed.common.securityConfig) parsed.common.securityConfig = initTpl.common.securityConfig;
+          if (!parsed.common.orderAutoMsgConfig) parsed.common.orderAutoMsgConfig = initTpl.common.orderAutoMsgConfig;
           for (const tpl of initTpl.kami.templates) {
             if (!parsed.kami.templates.some(t => t.id === tpl.id)) {
               parsed.kami.templates.push(tpl);
@@ -59,7 +64,14 @@
   let editingGroupId = '';
   let editingTemplateId = '';
   let editingOrderId = '';
+  let editingStmtId = '';
+  let editingAutoReplyId = '';
+  let editingBuyLimitId = '';
   let preselectedProductIdForConsign = '';
+  let consignDraft = null;
+  let showInlineAddTpl = false;
+  let showInlineAddStmt = false;
+  let showInlineAddKind = false;
   let shopPlatFilter = 'ALL';
   let prodPlatFilter = 'ALL';
   let prodShopFilter = 'ALL';
@@ -71,6 +83,7 @@
   let stockKindFilter = 'ALL';
   let templateTypeFilter = 'ALL';
   let autoReplySceneFilter = 'ALL';
+  let selectedSpecProductId = '';
   let lastTakenCardsText = '';
   let statusNotice = '闲管家工作台就绪 · 实时守护中';
   let autoReplyTestInput = '';
@@ -418,7 +431,8 @@
         title: '系统配置',
         items: [
           { id: 'general', label: '基础参数设置' },
-          { id: 'sound', label: '声音提醒配置' }
+          { id: 'sound', label: '声音提醒配置' },
+          { id: 'security', label: '安全密码设置' }
         ]
       };
     }
@@ -447,7 +461,6 @@
       ]
     };
   }
-
   function renderBrandLogoSvg(size = 36) {
     return `
       <svg class="brand-logo-svg" width="${size}" height="${size}" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
@@ -983,12 +996,574 @@
   }
 
   // ==================== 销售管理 1：统计总览 (overview) ====================
-  function renderOverview() {
-    const m = Engine.getOverviewMetrics(state);
-    const shops = state.sales.shops.filter(s => matchPlatformScope(s.platform));
-    const recentRecords = state.kami.records.slice(0, 8);
+
+  // ==================== 辅助函数：发货设置草稿同步与实时消息预览 ====================
+  function getConsignDraft(defaultPlatform) {
+    if (consignDraft) return consignDraft;
+    const existing = state.kami.consignRules.find(r => r.id === editingConsignId) ||
+      (preselectedProductIdForConsign ? state.kami.consignRules.find(r => r.productId === preselectedProductIdForConsign) : null) || {};
+    const prodId = existing.productId || preselectedProductIdForConsign || (state.sales.products[0] && state.sales.products[0].id) || '';
+    const defaultTpl = state.kami.templates.find(t => t.isDefault) || state.kami.templates[0] || {};
+    const defaultKindId = (state.kami.kinds[0] && state.kami.kinds[0].id) || '';
+    const plat = existing.platform || defaultPlatform || 'xianyu';
+    consignDraft = {
+      id: existing.id || editingConsignId || '',
+      platform: plat,
+      productId: prodId,
+      name: existing.name || '标准三段式自动发货',
+      deliveryMode: existing.deliveryMode || 'virtual_and_im',
+      paidEnabled: existing.paidEnabled !== false,
+      contentMode: existing.contentMode || existing.targetType || 'kind',
+      targetId: existing.targetId || defaultKindId,
+      fixedText: existing.fixedText || '',
+      apiUrl: existing.apiUrl || '',
+      quantityMode: existing.quantityMode || 'match_buy',
+      sendMultiple: existing.sendMultiple != null ? existing.sendMultiple : 1,
+      sendLimitMin: existing.sendLimitMin != null ? existing.sendLimitMin : 1,
+      sendLimitMax: existing.sendLimitMax != null ? existing.sendLimitMax : 10,
+      againSend: Boolean(existing.againSend),
+      isCheckPrice: Boolean(existing.isCheckPrice),
+      isFailedRefund: Boolean(existing.isFailedRefund),
+      exUrlStatus: Boolean(existing.exUrlStatus),
+      exUrlPrefix: existing.exUrlPrefix || 'https://',
+      templateId: existing.templateId || defaultTpl.id || 'tpl-default-msg',
+      postscript: existing.postscript || '',
+      receiveGiftEnabled: Boolean(existing.receiveGiftEnabled),
+      receiveGiftType: existing.receiveGiftType || 'kind',
+      receiveGiftTargetId: existing.receiveGiftTargetId || defaultKindId,
+      receiveGiftText: existing.receiveGiftText || '',
+      receiveGiftTemplateId: existing.receiveGiftTemplateId || existing.templateId || defaultTpl.id || 'tpl-default-msg',
+      receiveGiftPostscript: existing.receiveGiftPostscript || '感谢确认收货！这是您的收货专属赠礼',
+      rateGiftEnabled: Boolean(existing.rateGiftEnabled),
+      rateGiftType: existing.rateGiftType || 'kind',
+      rateGiftTargetId: existing.rateGiftTargetId || defaultKindId,
+      rateGiftText: existing.rateGiftText || '',
+      rateGiftTemplateId: existing.rateGiftTemplateId || existing.templateId || defaultTpl.id || 'tpl-default-msg',
+      rateGiftPostscript: existing.rateGiftPostscript || '感谢五星好评！这是您的好评专属福利',
+      statementEnabled: existing.statementEnabled !== false,
+      statementId: existing.statementId || '',
+      statement: existing.statement || '',
+      autoRestock: existing.autoRestock !== false,
+      autoCancelOrder: Boolean(existing.autoCancelOrder)
+    };
+    return consignDraft;
+  }
+
+  function syncConsignDraftFromDom() {
+    if (!document.getElementById('m-cs-name') && !document.getElementById('m-cs-templateId')) return;
+    const d = getConsignDraft();
+    const val = (id, fallback) => {
+      const el = document.getElementById(id);
+      return el ? el.value : fallback;
+    };
+    const chk = (id, fallback) => {
+      const el = document.getElementById(id);
+      return el ? Boolean(el.checked) : fallback;
+    };
+    d.productId = val('m-cs-productId', d.productId);
+    d.name = val('m-cs-name', d.name);
+    d.deliveryMode = val('m-cs-deliveryMode', d.deliveryMode);
+    d.paidEnabled = chk('m-cs-paidEnabled', d.paidEnabled);
+    d.contentMode = val('m-cs-contentMode', d.contentMode);
+    d.targetId = val('m-cs-targetId', d.targetId);
+    d.fixedText = val('m-cs-fixedText', d.fixedText);
+    d.apiUrl = val('m-cs-apiUrl', d.apiUrl);
+    d.quantityMode = val('m-cs-quantityMode', d.quantityMode);
+    d.sendMultiple = Math.max(1, Number(val('m-cs-sendMultiple', d.sendMultiple)) || 1);
+    d.sendLimitMin = Math.max(1, Number(val('m-cs-sendLimitMin', d.sendLimitMin)) || 1);
+    d.sendLimitMax = Math.max(1, Number(val('m-cs-sendLimitMax', d.sendLimitMax)) || 10);
+    d.againSend = chk('m-cs-againSend', d.againSend);
+    d.isCheckPrice = chk('m-cs-isCheckPrice', d.isCheckPrice);
+    d.isFailedRefund = chk('m-cs-isFailedRefund', d.isFailedRefund);
+    d.exUrlStatus = chk('m-cs-exUrlStatus', d.exUrlStatus);
+    d.exUrlPrefix = val('m-cs-exUrlPrefix', d.exUrlPrefix);
+    d.templateId = val('m-cs-templateId', d.templateId);
+    d.postscript = val('m-cs-postscript', d.postscript);
+    d.receiveGiftEnabled = chk('m-cs-receiveGiftEnabled', d.receiveGiftEnabled);
+    d.receiveGiftType = val('m-cs-receiveGiftType', d.receiveGiftType);
+    d.receiveGiftTargetId = val('m-cs-receiveGiftTargetId', d.receiveGiftTargetId);
+    d.receiveGiftText = val('m-cs-receiveGiftText', d.receiveGiftText);
+    d.receiveGiftTemplateId = val('m-cs-receiveGiftTemplateId', d.receiveGiftTemplateId);
+    d.receiveGiftPostscript = val('m-cs-receiveGiftPostscript', d.receiveGiftPostscript);
+    d.rateGiftEnabled = chk('m-cs-rateGiftEnabled', d.rateGiftEnabled);
+    d.rateGiftType = val('m-cs-rateGiftType', d.rateGiftType);
+    d.rateGiftTargetId = val('m-cs-rateGiftTargetId', d.rateGiftTargetId);
+    d.rateGiftText = val('m-cs-rateGiftText', d.rateGiftText);
+    d.rateGiftTemplateId = val('m-cs-rateGiftTemplateId', d.rateGiftTemplateId);
+    d.rateGiftPostscript = val('m-cs-rateGiftPostscript', d.rateGiftPostscript);
+    d.statementEnabled = chk('m-cs-statementEnabled', d.statementEnabled);
+    d.statementId = val('m-cs-statementId', d.statementId);
+    d.statement = val('m-cs-statement', d.statement);
+    d.autoRestock = chk('m-cs-autoRestock', d.autoRestock);
+    d.autoCancelOrder = chk('m-cs-autoCancelOrder', d.autoCancelOrder);
+  }
+
+  function renderConsignLivePreview(d) {
+    const tpl = d.templateId === 'RANDOM'
+      ? (state.kami.templates.find(t => t.joinRandom) || state.kami.templates[0])
+      : (state.kami.templates.find(t => t.id === d.templateId) || state.kami.templates[0]);
+    const prod = state.sales.products.find(p => p.id === d.productId);
+    const sampleOrder = {
+      orderNo: 'XY202611098888',
+      buyerNick: '买家示例',
+      amount: prod ? prod.price : 19.9,
+      quantity: 1
+    };
+    const sampleCard = d.contentMode === 'text' && d.fixedText
+      ? { cardNo: d.fixedText, cardPwd: '' }
+      : { cardNo: 'VIP-CARD-889900', cardPwd: 'PASS-667788' };
+    const mainMsg = Engine.renderTemplate(
+      tpl ? tpl.content : '订单 {order_no}｜卡号：{card_no}｜卡密：{card_pwd}',
+      sampleOrder,
+      prod || { title: '自动发货虚拟商品', specName: '默认规格' },
+      sampleCard,
+      d.postscript || ''
+    );
+    const stmtList = state.kami.statementList || [];
+    const selectedStmtObj = d.statementId ? stmtList.find(s => s.id === d.statementId) : null;
+    const platStmt = (state.kami.statements && state.kami.statements[d.platform || 'xianyu']) || { content: '' };
+    const rawStmt = d.statement || (selectedStmtObj && selectedStmtObj.content) || platStmt.content || '';
+    const renderedStmt = rawStmt
+      .replace(/\{\$订单编号\}/g, sampleOrder.orderNo)
+      .replace(/\{\$发货确认链接\}/g, 'https://h5.m.goofish.com/item?id=' + sampleOrder.orderNo);
 
     return `
+      <div class="xgj-card" style="background:#f8fafc;border:1px dashed #cbd5e1;margin-top:12px">
+        <div class="xgj-card-header" style="margin-bottom:8px;padding-bottom:6px">
+          <div class="xgj-card-title" style="font-size:13px">💬 闲管家实时发货消息预览（所见即所得）</div>
+          <span class="xgj-tag blue">模板：${esc(d.templateId === 'RANDOM' ? '随机模板池' : (tpl ? tpl.name : '默认模板'))}</span>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:8px;font-size:12.5px">
+          ${d.againSend ? `
+            <div style="background:#fff9db;border:1px solid #ffe066;padding:8px 12px;border-radius:6px">
+              <strong>[气泡1 · 卡密单发（方便买家复制）]：</strong>
+              <span class="mono">${esc(sampleCard.cardNo)} ${esc(sampleCard.cardPwd)}</span>
+            </div>
+          ` : ''}
+          <div style="background:#ffffff;border:1px solid #e2e8f0;padding:8px 12px;border-radius:6px;white-space:pre-wrap">
+            <strong>[气泡${d.againSend ? '2' : '1'} · 阶段一付款后发货消息]：</strong>
+${esc(mainMsg)}
+          </div>
+          ${d.statementEnabled && renderedStmt ? `
+            <div style="background:#f1f5f9;border:1px solid #cbd5e1;padding:8px 12px;border-radius:6px;color:#475569;white-space:pre-wrap">
+              <strong>[独立发货声明消息（${esc(selectedStmtObj ? selectedStmtObj.title : '全局/单品防骗免责声明')}）]：</strong>
+${esc(renderedStmt)}
+            </div>
+          ` : '<div style="color:#94a3b8;font-size:12px">当前未启用发货声明或声明内容为空</div>'}
+        </div>
+      </div>
+    `;
+  }
+
+  function renderConsignEditorCore(platKey, isModal) {
+    const d = getConsignDraft(platKey);
+    const templates = state.kami.templates || [];
+    const stmtList = state.kami.statementList || [];
+    const platName = d.platform === 'taobao' ? '淘宝' : '闲鱼';
+
+    return `
+      <div class="consign-editor-wrap">
+        <div class="form-grid-2">
+          <div class="form-row">
+            <label>关联在售商品（留空则作为${platName}店铺通用默认发货规则）</label>
+            <select class="xgj-select" id="m-cs-productId">
+              <option value="">-- 作为${platName}全店通用默认发货规则 --</option>
+              ${state.sales.products.map(p => `<option value="${p.id}" ${p.id === d.productId ? 'selected' : ''}>[${p.platform === 'taobao' ? '淘宝' : '闲鱼'}] ${esc(p.title)} (¥${p.price})</option>`).join('')}
+            </select>
+          </div>
+          <div class="form-row">
+            <label>规则名称与发货方式（1:1 复刻闲管家发货模式）</label>
+            <div style="display:flex;gap:8px">
+              <input class="xgj-input" id="m-cs-name" value="${esc(d.name)}" placeholder="输入发货规则名称" style="flex:1" />
+              <select class="xgj-select" id="m-cs-deliveryMode" style="width:240px">
+                <option value="virtual_and_im" ${d.deliveryMode === 'virtual_and_im' ? 'selected' : ''}>自动无需物流发货 + 聊天窗口发卡</option>
+                <option value="manual_and_im" ${d.deliveryMode === 'manual_and_im' ? 'selected' : ''}>手动确认无需物流 + 聊天窗口发卡</option>
+                <option value="im_only" ${d.deliveryMode === 'im_only' ? 'selected' : ''}>仅聊天窗口发卡（不改订单状态）</option>
+                <option value="status_only" ${d.deliveryMode === 'status_only' ? 'selected' : ''}>仅修改发货状态（不发卡密）</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <!-- 快捷新建内容模板 / 新建发货声明 / 新建卡种 工具栏 -->
+        <div class="xgj-filter-bar" style="margin:10px 0;padding:10px 14px;background:#fffef2;border:1px solid #ffe58f">
+          <div class="filter-group">
+            <strong style="color:#d48806">⚡ 发货设置快捷操作栏：</strong>
+            <span style="font-size:12px;color:#666">无需离开当前页面，可直接添加内容模板、发货声明或卡种并立即选中</span>
+          </div>
+          <div class="filter-group">
+            <button type="button" class="btn btn-sm ${showInlineAddTpl ? 'btn-primary' : ''}" id="btn-inline-toggle-add-tpl">+ 添加内容模板</button>
+            <button type="button" class="btn btn-sm ${showInlineAddStmt ? 'btn-primary' : ''}" id="btn-inline-toggle-add-stmt">+ 添加发货声明</button>
+            <button type="button" class="btn btn-sm ${showInlineAddKind ? 'btn-primary' : ''}" id="btn-inline-toggle-add-kind">+ 快速新建卡种</button>
+          </div>
+        </div>
+
+        <!-- 页内内联面板 1：快速添加内容模板 -->
+        ${showInlineAddTpl ? `
+          <div class="xgj-card" id="inline-add-tpl-panel" style="border:1.5px solid #ffac05;background:#fffdf5;margin-bottom:12px">
+            <div class="xgj-card-header">
+              <div class="xgj-card-title">✨ 在发货设置中直接新建内容模板（保存后自动选中）</div>
+              <button type="button" class="btn btn-sm" id="btn-close-inline-tpl">收起</button>
+            </div>
+            <div class="form-grid-2">
+              <div class="form-row">
+                <label>新模板名称</label>
+                <input class="xgj-input" id="inline-tpl-name" placeholder="例如：VIP卡密尊享发货模板" value="自定义自动发货模板" />
+              </div>
+              <div class="form-row">
+                <label>模板类型与随机池设置</label>
+                <div style="display:flex;gap:10px;align-items:center">
+                  <select class="xgj-select" id="inline-tpl-type" style="flex:1">
+                    <option value="message">发货消息模板</option>
+                    <option value="description">商品详情模板</option>
+                    <option value="autorate">自动回评模板</option>
+                  </select>
+                  <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;white-space:nowrap">
+                    <input type="checkbox" id="inline-tpl-random" checked />
+                    <span>加入随机模板池</span>
+                  </label>
+                </div>
+              </div>
+            </div>
+            <div class="form-row">
+              <label style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:4px">
+                <span>模板内容（点击右侧按钮一键插入闲管家变量）</span>
+                <span style="display:inline-flex;gap:4px;flex-wrap:wrap">
+                  <button type="button" class="btn btn-sm" data-insert-target="inline-tpl-content" data-insert-var="{$订单编号}">+订单编号</button>
+                  <button type="button" class="btn btn-sm" data-insert-target="inline-tpl-content" data-insert-var="{$商品标题}">+商品标题</button>
+                  <button type="button" class="btn btn-sm" data-insert-target="inline-tpl-content" data-insert-var="{$实付金额}">+实付金额</button>
+                  <button type="button" class="btn btn-sm" data-insert-target="inline-tpl-content" data-insert-var="{$购买数量}">+购买数量</button>
+                  <button type="button" class="btn btn-sm" data-insert-target="inline-tpl-content" data-insert-var="{$卡密信息}">+卡密信息</button>
+                  <button type="button" class="btn btn-sm" data-insert-target="inline-tpl-content" data-insert-var="{$发货附言}">+发货附言</button>
+                  <button type="button" class="btn btn-sm" data-insert-target="inline-tpl-content" data-insert-var="{$分段符}">+分段符</button>
+                </span>
+              </label>
+              <textarea class="xgj-textarea" id="inline-tpl-content">订单号：{$订单编号}\n商品：{$商品标题}\n您的卡密信息：{$卡密信息}\n{$发货附言}</textarea>
+            </div>
+            <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:8px">
+              <button type="button" class="btn btn-primary" id="btn-inline-save-tpl">保存模板并立即在发货设置中选用</button>
+            </div>
+          </div>
+        ` : ''}
+
+        <!-- 页内内联面板 2：快速添加发货声明 -->
+        ${showInlineAddStmt ? `
+          <div class="xgj-card" id="inline-add-stmt-panel" style="border:1.5px solid #0984e3;background:#f4faff;margin-bottom:12px">
+            <div class="xgj-card-header">
+              <div class="xgj-card-title">🛡️ 在发货设置中直接添加发货声明（保存后自动选中并启用）</div>
+              <button type="button" class="btn btn-sm" id="btn-close-inline-stmt">收起</button>
+            </div>
+            <div class="form-grid-2">
+              <div class="form-row">
+                <label>发货声明标题</label>
+                <input class="xgj-input" id="inline-stmt-title" placeholder="例如：虚拟卡密防骗与免责声明" value="虚拟商品防骗与售后免责声明" />
+              </div>
+              <div class="form-row">
+                <label>发送位置与默认设置</label>
+                <div style="display:flex;gap:10px;align-items:center">
+                  <select class="xgj-select" id="inline-stmt-position" style="flex:1">
+                    <option value="bottom">在发货消息之后发送（底部追加）</option>
+                    <option value="top">在发货消息之前发送（顶部前置）</option>
+                  </select>
+                  <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;white-space:nowrap">
+                    <input type="checkbox" id="inline-stmt-default" checked />
+                    <span>设为默认声明</span>
+                  </label>
+                </div>
+              </div>
+            </div>
+            <div class="form-row">
+              <label style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:4px">
+                <span>发货声明内容（支持插入订单编号与发货确认链接）</span>
+                <span style="display:inline-flex;gap:4px">
+                  <button type="button" class="btn btn-sm" data-insert-target="inline-stmt-content" data-insert-var="{$订单编号}">+ {$订单编号}</button>
+                  <button type="button" class="btn btn-sm" data-insert-target="inline-stmt-content" data-insert-var="{$发货确认链接}">+ {$发货确认链接}</button>
+                </span>
+              </label>
+              <textarea class="xgj-textarea" id="inline-stmt-content">【防骗与售后声明】订单 {$订单编号} 为自动发货虚拟数字商品，请勿将卡密泄露给第三方。确认收货链接：{$发货确认链接}</textarea>
+            </div>
+            <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:8px">
+              <button type="button" class="btn btn-primary" id="btn-inline-save-stmt">保存发货声明并立即选用</button>
+            </div>
+          </div>
+        ` : ''}
+
+        <!-- 页内内联面板 3：快速新建卡种 -->
+        ${showInlineAddKind ? `
+          <div class="xgj-card" id="inline-add-kind-panel" style="border:1.5px solid #27ae60;background:#f4fbf7;margin-bottom:12px">
+            <div class="xgj-card-header">
+              <div class="xgj-card-title">📦 在发货设置中快速新建卡种并导入初始卡密</div>
+              <button type="button" class="btn btn-sm" id="btn-close-inline-kind">收起</button>
+            </div>
+            <div class="form-grid-2">
+              <div class="form-row">
+                <label>新卡种名称</label>
+                <input class="xgj-input" id="inline-kind-name" placeholder="如：会员月卡自动发卡" value="新建自动发卡卡种" />
+              </div>
+              <div class="form-row">
+                <label>卡种类型</label>
+                <select class="xgj-select" id="inline-kind-type">
+                  <option value="fixed">固定卡密（一卡一发）</option>
+                  <option value="cycle">循环卡密（同一卡密重复发）</option>
+                  <option value="text">图文直发（免导卡）</option>
+                </select>
+              </div>
+            </div>
+            <div class="form-row">
+              <label>初始卡密列表（选填，每行一张「卡号 密码」）</label>
+              <textarea class="xgj-textarea" id="inline-kind-cards" placeholder="CARD8801 PASS1101&#10;CARD8802 PASS1102"></textarea>
+            </div>
+            <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:8px">
+              <button type="button" class="btn btn-primary" id="btn-inline-save-kind">保存卡种并立即选中</button>
+            </div>
+          </div>
+        ` : ''}
+
+        <div class="stage-grid">
+          <!-- 阶段一：付款后发货 -->
+          <div class="stage-card ${d.paidEnabled ? 'active-stage' : ''}">
+            <div class="stage-card-head">
+              <span>阶段一：付款后发货</span>
+              <input type="checkbox" id="m-cs-paidEnabled" ${d.paidEnabled ? 'checked' : ''} />
+            </div>
+            <div class="form-row">
+              <label>内容方式</label>
+              <select class="xgj-select" id="m-cs-contentMode">
+                <option value="kind" ${d.contentMode === 'kind' ? 'selected' : ''}>卡种发卡（单卡种）</option>
+                <option value="group" ${d.contentMode === 'group' ? 'selected' : ''}>组合卡种发卡（多卡种打包）</option>
+                <option value="text" ${d.contentMode === 'text' ? 'selected' : ''}>固定文本 / 网盘口令</option>
+                <option value="api" ${d.contentMode === 'api' ? 'selected' : ''}>自定义 API 接口取卡</option>
+                <option value="none" ${d.contentMode === 'none' ? 'selected' : ''}>无卡密（仅发通知或改状态）</option>
+              </select>
+            </div>
+            <div class="form-row">
+              <label style="display:flex;justify-content:space-between;align-items:center">
+                <span>选择主发卡种 / 组合</span>
+                <button type="button" class="link-btn" id="btn-stage1-add-kind">+ 新建卡种</button>
+              </label>
+              <select class="xgj-select" id="m-cs-targetId">
+                <option value="">-- 请选择卡种或组合 --</option>
+                ${state.kami.kinds.map(k => `<option value="${k.id}" ${d.targetId === k.id ? 'selected' : ''}>[卡种] ${esc(k.name)}</option>`).join('')}
+                ${state.kami.groups.map(g => `<option value="${g.id}" ${d.targetId === g.id ? 'selected' : ''}>[组合] ${esc(g.name)}</option>`).join('')}
+              </select>
+            </div>
+            <div class="form-row">
+              <label>固定文本或网盘口令（当内容方式选固定文本时生效）</label>
+              <input class="xgj-input" id="m-cs-fixedText" value="${esc(d.fixedText)}" placeholder="输入网盘链接、提取码或固定发货文案..." />
+              <input type="hidden" id="m-cs-apiUrl" value="${esc(d.apiUrl)}" />
+            </div>
+            <div class="form-grid-2">
+              <div class="form-row">
+                <label>发卡数量策略</label>
+                <select class="xgj-select" id="m-cs-quantityMode">
+                  <option value="match_buy" ${d.quantityMode !== 'fixed_one' ? 'selected' : ''}>按买家购买数量发卡</option>
+                  <option value="fixed_one" ${d.quantityMode === 'fixed_one' ? 'selected' : ''}>固定发放 1 份</option>
+                </select>
+              </div>
+              <div class="form-row">
+                <label>单件发卡倍数</label>
+                <input class="xgj-input" id="m-cs-sendMultiple" type="number" min="1" value="${d.sendMultiple || 1}" />
+              </div>
+            </div>
+            <div class="form-row">
+              <label style="display:flex;justify-content:space-between;align-items:center">
+                <span>选择内容模板</span>
+                <button type="button" class="link-btn" id="btn-stage1-add-tpl">+ 添加模板</button>
+              </label>
+              <select class="xgj-select" id="m-cs-templateId">
+                <option value="RANDOM" ${d.templateId === 'RANDOM' ? 'selected' : ''}>🎲 随机使用内容模板（从随机池抽取）</option>
+                ${templates.map(t => `<option value="${t.id}" ${d.templateId === t.id ? 'selected' : ''}>${t.isDefault ? '[默认] ' : ''}${t.joinRandom ? '[随机池] ' : ''}${esc(t.name)}</option>`).join('')}
+              </select>
+            </div>
+            <div class="form-row">
+              <label>发货附言（替换模板中的 {$发货附言} 或追加在消息末尾）</label>
+              <input class="xgj-input" id="m-cs-postscript" placeholder="追加在卡密后的附言..." value="${esc(d.postscript)}" />
+            </div>
+          </div>
+
+          <!-- 阶段二：收货后赠送 -->
+          <div class="stage-card ${d.receiveGiftEnabled ? 'active-stage' : ''}">
+            <div class="stage-card-head">
+              <span>阶段二：收货后赠送</span>
+              <input type="checkbox" id="m-cs-receiveGiftEnabled" ${d.receiveGiftEnabled ? 'checked' : ''} />
+            </div>
+            <div class="form-row">
+              <label>赠送内容方式</label>
+              <select class="xgj-select" id="m-cs-receiveGiftType">
+                <option value="kind" ${d.receiveGiftType === 'kind' ? 'selected' : ''}>赠送卡种</option>
+                <option value="group" ${d.receiveGiftType === 'group' ? 'selected' : ''}>赠送组合卡种</option>
+                <option value="text" ${d.receiveGiftType === 'text' ? 'selected' : ''}>固定赠礼文本</option>
+                <option value="api" ${d.receiveGiftType === 'api' ? 'selected' : ''}>自定义API接口</option>
+              </select>
+            </div>
+            <div class="form-row">
+              <label>选择收货赠品卡种 / 组合</label>
+              <select class="xgj-select" id="m-cs-receiveGiftTargetId">
+                <option value="">-- 请选择赠品卡种或组合 --</option>
+                ${state.kami.kinds.map(k => `<option value="${k.id}" ${d.receiveGiftTargetId === k.id ? 'selected' : ''}>[卡种] ${esc(k.name)}</option>`).join('')}
+                ${state.kami.groups.map(g => `<option value="${g.id}" ${d.receiveGiftTargetId === g.id ? 'selected' : ''}>[组合] ${esc(g.name)}</option>`).join('')}
+              </select>
+            </div>
+            <div class="form-row">
+              <label>固定赠礼文本（选填）</label>
+              <input class="xgj-input" id="m-cs-receiveGiftText" value="${esc(d.receiveGiftText)}" placeholder="如网盘赠品链接..." />
+            </div>
+            <div class="form-row">
+              <label style="display:flex;justify-content:space-between;align-items:center">
+                <span>收货赠送内容模板</span>
+                <button type="button" class="link-btn" id="btn-stage2-add-tpl">+ 添加模板</button>
+              </label>
+              <select class="xgj-select" id="m-cs-receiveGiftTemplateId">
+                <option value="RANDOM" ${d.receiveGiftTemplateId === 'RANDOM' ? 'selected' : ''}>🎲 随机使用内容模板</option>
+                ${templates.map(t => `<option value="${t.id}" ${d.receiveGiftTemplateId === t.id ? 'selected' : ''}>${t.isDefault ? '[默认] ' : ''}${esc(t.name)}</option>`).join('')}
+              </select>
+            </div>
+            <div class="form-row">
+              <label>收货赠礼附言</label>
+              <input class="xgj-input" id="m-cs-receiveGiftPostscript" value="${esc(d.receiveGiftPostscript)}" />
+            </div>
+          </div>
+
+          <!-- 阶段三：好评后赠送 -->
+          <div class="stage-card ${d.rateGiftEnabled ? 'active-stage' : ''}">
+            <div class="stage-card-head">
+              <span>阶段三：好评后赠送</span>
+              <input type="checkbox" id="m-cs-rateGiftEnabled" ${d.rateGiftEnabled ? 'checked' : ''} />
+            </div>
+            <div class="form-row">
+              <label>赠送内容方式</label>
+              <select class="xgj-select" id="m-cs-rateGiftType">
+                <option value="kind" ${d.rateGiftType === 'kind' ? 'selected' : ''}>赠送卡种</option>
+                <option value="group" ${d.rateGiftType === 'group' ? 'selected' : ''}>赠送组合卡种</option>
+                <option value="text" ${d.rateGiftType === 'text' ? 'selected' : ''}>固定福利文本</option>
+                <option value="api" ${d.rateGiftType === 'api' ? 'selected' : ''}>自定义API接口</option>
+              </select>
+            </div>
+            <div class="form-row">
+              <label>选择好评赠品卡种 / 组合</label>
+              <select class="xgj-select" id="m-cs-rateGiftTargetId">
+                <option value="">-- 请选择好评赠品卡种或组合 --</option>
+                ${state.kami.kinds.map(k => `<option value="${k.id}" ${d.rateGiftTargetId === k.id ? 'selected' : ''}>[卡种] ${esc(k.name)}</option>`).join('')}
+                ${state.kami.groups.map(g => `<option value="${g.id}" ${d.rateGiftTargetId === g.id ? 'selected' : ''}>[组合] ${esc(g.name)}</option>`).join('')}
+              </select>
+            </div>
+            <div class="form-row">
+              <label>固定福利文本（选填）</label>
+              <input class="xgj-input" id="m-cs-rateGiftText" value="${esc(d.rateGiftText)}" placeholder="如VIP加赠福利码..." />
+            </div>
+            <div class="form-row">
+              <label style="display:flex;justify-content:space-between;align-items:center">
+                <span>好评赠送内容模板</span>
+                <button type="button" class="link-btn" id="btn-stage3-add-tpl">+ 添加模板</button>
+              </label>
+              <select class="xgj-select" id="m-cs-rateGiftTemplateId">
+                <option value="RANDOM" ${d.rateGiftTemplateId === 'RANDOM' ? 'selected' : ''}>🎲 随机使用内容模板</option>
+                ${templates.map(t => `<option value="${t.id}" ${d.rateGiftTemplateId === t.id ? 'selected' : ''}>${t.isDefault ? '[默认] ' : ''}${esc(t.name)}</option>`).join('')}
+              </select>
+            </div>
+            <div class="form-row">
+              <label>好评赠礼附言</label>
+              <input class="xgj-input" id="m-cs-rateGiftPostscript" value="${esc(d.rateGiftPostscript)}" />
+            </div>
+          </div>
+        </div>
+
+        <!-- 发货声明选择、添加与自定义模块 -->
+        <div class="xgj-card" style="margin-top:12px;background:#fcfcfd">
+          <div class="xgj-card-header" style="margin-bottom:10px;padding-bottom:8px">
+            <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+              <label style="display:inline-flex;align-items:center;gap:6px;font-weight:700;cursor:pointer">
+                <input type="checkbox" id="m-cs-statementEnabled" ${d.statementEnabled !== false ? 'checked' : ''} />
+                <span>启用发货声明（防骗与售后免责声明）</span>
+              </label>
+              <select class="xgj-select" id="m-cs-statementId" style="width:260px">
+                <option value="" ${!d.statementId ? 'selected' : ''}>使用${platName}全局默认发货声明</option>
+                ${stmtList.map(st => `<option value="${st.id}" ${d.statementId === st.id ? 'selected' : ''}>${st.isDefault ? '[默认] ' : ''}${esc(st.title)} (${st.position === 'top' ? '前置' : '后置'})</option>`).join('')}
+              </select>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <button type="button" class="btn btn-sm btn-primary" id="btn-stmt-bar-add">+ 添加发货声明</button>
+              <button type="button" class="btn btn-sm" id="btn-fill-default-stmt">填入默认声明文案</button>
+              <button type="button" class="btn btn-sm" data-insert-target="m-cs-statement" data-insert-var="{$订单编号}">+ {$订单编号}</button>
+              <button type="button" class="btn btn-sm" data-insert-target="m-cs-statement" data-insert-var="{$发货确认链接}">+ {$发货确认链接}</button>
+            </div>
+          </div>
+          <div class="form-row" style="margin-bottom:0">
+            <label>单品专属/自定义发货声明内容（可直接编辑，留空则自动使用上方所选声明模板或平台全局声明）</label>
+            <textarea class="xgj-textarea" id="m-cs-statement" style="min-height:68px" placeholder="例如：【防骗与售后声明】订单 {$订单编号} 为自动发货虚拟商品，确认收货链接：{$发货确认链接}">${esc(d.statement)}</textarea>
+          </div>
+        </div>
+
+        <!-- 闲管家高级防刷与风控设置 (1:1 chunk_144.js) -->
+        <div class="xgj-card" style="margin-top:12px;background:#fcfcfd">
+          <div class="xgj-card-header" style="margin-bottom:8px;padding-bottom:6px">
+            <div class="xgj-card-title" style="font-size:13px">🛡️ 闲管家高级发货规则与风控保护</div>
+          </div>
+          <div class="form-grid-2">
+            <div class="form-row">
+              <label>单笔订单允许自动发货数量区间（超出范围转人工审核）</label>
+              <div style="display:flex;align-items:center;gap:8px">
+                <span>最少</span>
+                <input class="xgj-input" id="m-cs-sendLimitMin" type="number" min="1" value="${d.sendLimitMin || 1}" style="width:80px" />
+                <span>件 ～ 最多</span>
+                <input class="xgj-input" id="m-cs-sendLimitMax" type="number" min="1" value="${d.sendLimitMax || 10}" style="width:80px" />
+                <span>件</span>
+              </div>
+            </div>
+            <div class="form-row">
+              <label>自助提卡 / 点餐兑换链接设置</label>
+              <div style="display:flex;align-items:center;gap:8px">
+                <label style="display:inline-flex;align-items:center;gap:4px;white-space:nowrap">
+                  <input type="checkbox" id="m-cs-exUrlStatus" ${d.exUrlStatus ? 'checked' : ''} />
+                  <span>开启兑换链接</span>
+                </label>
+                <input class="xgj-input" id="m-cs-exUrlPrefix" value="${esc(d.exUrlPrefix || 'https://')}" placeholder="链接前缀 https://..." style="flex:1" />
+              </div>
+            </div>
+          </div>
+          <div style="display:flex;gap:18px;flex-wrap:wrap;margin-top:6px;font-size:12.5px">
+            <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer">
+              <input type="checkbox" id="m-cs-againSend" ${d.againSend ? 'checked' : ''} />
+              <span><strong>卡密单发</strong>（额外独立发送纯卡密消息，方便买家复制）</span>
+            </label>
+            <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer">
+              <input type="checkbox" id="m-cs-isCheckPrice" ${d.isCheckPrice ? 'checked' : ''} />
+              <span><strong>亏损拦截</strong>（实付金额低于卡种成本价时拦截发卡）</span>
+            </label>
+            <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer">
+              <input type="checkbox" id="m-cs-isFailedRefund" ${d.isFailedRefund ? 'checked' : ''} />
+              <span><strong>失败自动关单</strong>（缺货或发卡失败时自动关闭订单）</span>
+            </label>
+            <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer">
+              <input type="checkbox" id="m-cs-autoRestock" ${d.autoRestock !== false ? 'checked' : ''} />
+              <span><strong>退款自动回库</strong>（退单后自动回收卡密并置为优先发卡）</span>
+            </label>
+            <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer">
+              <input type="checkbox" id="m-cs-autoCancelOrder" ${d.autoCancelOrder ? 'checked' : ''} />
+              <span><strong>售后自动撤单</strong>（申请售后时自动阻断后续阶段赠卡）</span>
+            </label>
+          </div>
+        </div>
+
+        ${renderConsignLivePreview(d)}
+
+        <div class="modal-foot" style="margin-top:14px">
+          ${isModal ? '<button type="button" class="btn" id="modal-close-2">取消</button>' : '<button type="button" class="btn" id="btn-cancel-page-consign">返回发货设置列表</button>'}
+          <button type="button" class="btn btn-primary" id="modal-submit-consign">保存三段式发货设置</button>
+        </div>
+      </div>
+    `;
+  }
+
+
+  // ==================== 销售管理 1：统计总览 (overview: dashboard / shop-rank / realtime-flow) ====================
+  function renderOverview() {
+    const sub = state.meta.activeSubView || 'dashboard';
+    const m = Engine.getOverviewMetrics(state);
+    const shops = state.sales.shops.filter(s => matchPlatformScope(s.platform));
+    const recentRecords = state.kami.records.slice(0, 12);
+
+    const kpiHtml = `
       <div class="kpi-grid">
         <div class="kpi-card">
           <div class="kpi-label"><span>今日成交额 (GMV)</span><span class="xgj-tag yellow">实时</span></div>
@@ -1011,7 +1586,102 @@
           <div class="kpi-foot">待处理退款 ${m.pendingRefunds} 笔 · 自动回复 ${state.common.autoReplies.length} 条</div>
         </div>
       </div>
+    `;
 
+    if (sub === 'shop-rank') {
+      return `
+        ${kpiHtml}
+        <div class="xgj-card">
+          <div class="xgj-card-header">
+            <div class="xgj-card-title">各授权店铺营收与自动发卡效能报表</div>
+            <div class="filter-group">
+              <button class="btn btn-sm" data-sub-nav="dashboard">返回总览</button>
+              <button class="btn btn-sm btn-primary" id="btn-ov-sync">同步全部店铺数据</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="xgj-table">
+              <thead>
+                <tr>
+                  <th>排名</th>
+                  <th>平台</th>
+                  <th>店铺名称</th>
+                  <th>在售商品数</th>
+                  <th>累计订单数</th>
+                  <th>已自动发卡单数</th>
+                  <th>累计成交额 (GMV)</th>
+                  <th>平均客单价</th>
+                  <th>售后退款数</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${shops.length === 0 ? `<tr><td colspan="9" style="text-align:center;color:#999;padding:24px">暂无已授权店铺，请先扫码授权店铺</td></tr>` : shops.map((s, idx) => {
+                  const sProds = state.sales.products.filter(p => p.shopId === s.id);
+                  const sOrds = state.sales.orders.filter(o => o.shopId === s.id);
+                  const sDelivered = sOrds.filter(o => o.deliveredCard);
+                  const sRev = sOrds.reduce((acc, o) => acc + Number(o.amount || 0), 0) || Number(s.todayRevenue || 0);
+                  const avg = sOrds.length ? (sRev / sOrds.length) : 0;
+                  const sRfs = state.sales.refunds.filter(r => sOrds.some(o => o.orderNo === r.orderNo));
+                  return `
+                    <tr>
+                      <td><span class="xgj-tag ${idx === 0 ? 'yellow' : 'gray'}">TOP ${idx + 1}</span></td>
+                      <td><span class="xgj-tag ${s.platform === 'taobao' ? 'orange' : 'yellow'}">${s.platform === 'taobao' ? '淘宝' : '闲鱼'}</span></td>
+                      <td><strong>${esc(s.nick)}</strong></td>
+                      <td>${sProds.length} 件</td>
+                      <td>${sOrds.length} 单</td>
+                      <td><strong style="color:#27ae60">${sDelivered.length}</strong> 单</td>
+                      <td class="price-red">¥${sRev.toFixed(2)}</td>
+                      <td class="mono">¥${avg.toFixed(2)}</td>
+                      <td>${sRfs.length} 笔</td>
+                    </tr>
+                  `;
+                }).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    }
+
+    if (sub === 'realtime-flow') {
+      const paidCnt = state.kami.records.filter(r => r.stage === 'paid').length;
+      const rcvCnt = state.kami.records.filter(r => r.stage === 'receive_gift').length;
+      const rateCnt = state.kami.records.filter(r => r.stage === 'rate_gift').length;
+      return `
+        ${kpiHtml}
+        <div class="xgj-card">
+          <div class="xgj-card-header">
+            <div class="xgj-card-title">毫秒级三段式自动发货引擎实时监控（阶段1: ${paidCnt}次 · 阶段2: ${rcvCnt}次 · 阶段3: ${rateCnt}次）</div>
+            <button class="btn btn-sm btn-primary" data-nav="kami:consign:xianyu-list">配置三段式发货设置</button>
+          </div>
+          <div class="table-wrap">
+            <table class="xgj-table">
+              <thead>
+                <tr><th>流水号</th><th>触发阶段</th><th>订单号</th><th>买家昵称</th><th>商品标题</th><th>发卡卡种</th><th>发放卡密摘要</th><th>响应耗时</th><th>时间</th></tr>
+              </thead>
+              <tbody>
+                ${recentRecords.length === 0 ? `<tr><td colspan="9" style="text-align:center;color:#999;padding:24px">实时监控就绪，等待新订单触发三段式发卡</td></tr>` : recentRecords.map(r => `
+                  <tr>
+                    <td class="mono">${esc(r.id)}</td>
+                    <td><span class="xgj-tag ${r.stage === 'receive_gift' ? 'blue' : r.stage === 'rate_gift' ? 'orange' : 'green'}">${esc(r.trigger || '付款后发货')}</span></td>
+                    <td class="mono">${esc(r.orderNo)}</td>
+                    <td>${esc(r.buyerNick)}</td>
+                    <td>${esc(r.productTitle)}</td>
+                    <td>${esc(r.kindName)}</td>
+                    <td class="mono" style="font-size:12px">${esc(r.cardSummary)}</td>
+                    <td class="mono">${r.latencyMs || 1}ms</td>
+                    <td style="font-size:12px;color:#888">${esc(r.createdAt)}</td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    }
+
+    return `
+      ${kpiHtml}
       <div class="xgj-card">
         <div class="xgj-card-header">
           <div class="xgj-card-title">已授权店铺实时运行状态</div>
@@ -1093,7 +1763,7 @@
                 </tr>
               </thead>
               <tbody>
-                ${recentRecords.map(r => `
+                ${recentRecords.slice(0, 8).map(r => `
                   <tr>
                     <td><span class="xgj-tag ${r.stage === 'receive_gift' ? 'blue' : r.stage === 'rate_gift' ? 'orange' : 'green'}">${esc(r.trigger || '付款后发货')}</span></td>
                     <td class="mono">${esc(r.orderNo)}</td>
@@ -1113,7 +1783,7 @@
     `;
   }
 
-  // ==================== 销售管理 2：店铺管理 (shops) ====================
+  // ==================== 销售管理 2：店铺管理 (shops: xianyu / taobao / detail) ====================
   function renderShops() {
     const sub = state.meta.activeSubView || 'xianyu';
     const list = state.sales.shops.filter(s => {
@@ -1127,7 +1797,7 @@
         <div class="filter-group">
           <button class="btn ${sub === 'xianyu' ? 'btn-primary' : ''}" data-sub-nav="xianyu">闲鱼店铺 (${state.sales.shops.filter(s => (s.platform || 'xianyu') === 'xianyu').length})</button>
           <button class="btn ${sub === 'taobao' ? 'btn-primary' : ''}" data-sub-nav="taobao">淘宝店铺 (${state.sales.shops.filter(s => s.platform === 'taobao').length})</button>
-          <button class="btn ${sub === 'detail' ? 'btn-primary' : ''}" data-sub-nav="detail">店铺详情与授权凭证</button>
+          <button class="btn ${sub === 'detail' ? 'btn-primary' : ''}" data-sub-nav="detail">店铺详情配置</button>
         </div>
         <div class="filter-group">
           <button class="btn btn-primary" id="btn-shop-qr-xianyu">+ 扫码授权闲鱼</button>
@@ -1136,67 +1806,123 @@
         </div>
       </div>
 
-      <div class="xgj-card">
-        <div class="xgj-card-header">
-          <div class="xgj-card-title">${sub === 'taobao' ? '淘宝授权店铺列表' : sub === 'detail' ? '店铺授权详情与接口参数' : '闲鱼授权店铺列表'}</div>
-          <span style="font-size:12px;color:#888">支持手机 APP 扫码免密登录与 Cookie 持久化自动续期</span>
-        </div>
-        ${list.length === 0 ? `
-          <div class="empty-box">
-            <div class="empty-title">当前分类下暂无已授权店铺</div>
-            <div class="empty-desc">点击右上角扫码授权按钮，使用闲鱼或手机淘宝 APP 扫码即可自动绑定店铺并拉取在售商品。</div>
+      ${sub === 'detail' ? `
+        <div class="xgj-card">
+          <div class="xgj-card-header">
+            <div class="xgj-card-title">店铺授权详情、MTOP 令牌与自动化策略配置</div>
           </div>
-        ` : `
-          <div class="table-wrap">
-            <table class="xgj-table">
-              <thead>
-                <tr>
-                  <th>平台</th>
-                  <th>店铺名称</th>
-                  <th>会员账号 / UID</th>
-                  <th>授权状态</th>
-                  <th>在售商品</th>
-                  <th>自动发货</th>
-                  <th>自动擦亮</th>
-                  <th>最近同步</th>
-                  <th>操作</th>
-                </tr>
-              </thead>
-              <tbody>
-                ${list.map(s => {
-                  const prodCount = state.sales.products.filter(p => p.shopId === s.id).length;
-                  return `
+          ${list.length === 0 ? `
+            <div class="empty-box">
+              <div class="empty-title">暂无已授权店铺</div>
+              <div class="empty-desc">请先点击右上角「+ 扫码授权闲鱼」或「+ 扫码授权淘宝」绑定您的真实店铺。</div>
+            </div>
+          ` : `
+            <div class="table-wrap">
+              <table class="xgj-table">
+                <thead>
+                  <tr>
+                    <th>店铺ID / 平台</th>
+                    <th>店铺名称</th>
+                    <th>卖家UID / 会员号</th>
+                    <th>鉴权方式</th>
+                    <th>Cookie / Token 状态</th>
+                    <th>付款自动发货</th>
+                    <th>每日自动擦亮</th>
+                    <th>操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${list.map(s => `
                     <tr>
-                      <td><span class="xgj-tag ${s.platform === 'taobao' ? 'orange' : 'yellow'}">${s.platform === 'taobao' ? '淘宝' : '闲鱼'}</span></td>
+                      <td class="mono">${esc(s.id)} <span class="xgj-tag ${s.platform === 'taobao' ? 'orange' : 'yellow'}">${s.platform === 'taobao' ? '淘宝' : '闲鱼'}</span></td>
                       <td><strong>${esc(s.nick)}</strong></td>
-                      <td class="mono">${esc(s.memberId)} ${s.sellerId ? `<span style="color:#999">(${esc(s.sellerId)})</span>` : ''}</td>
-                      <td><span class="xgj-tag ${s.online ? 'green' : 'red'}">${s.online ? '已授权在线' : '已离线'}</span></td>
-                      <td><strong>${prodCount}</strong> 件</td>
+                      <td class="mono">${esc(s.sellerId || s.memberId || '—')}</td>
+                      <td><span class="xgj-tag blue">${s.authMode === 'cookie' ? 'Cookie直连' : 'APP扫码免密'}</span></td>
+                      <td><span class="xgj-tag ${s.cookies ? 'green' : 'gray'}">${s.cookies ? '凭证有效 (已加密持久化)' : '待更新凭证'}</span></td>
                       <td>
                         <button class="btn btn-sm ${s.autoDeliver ? 'btn-primary' : ''}" data-action="shop.toggleAutoDeliver" data-id="${s.id}">
-                          ${s.autoDeliver ? '自动发货:开' : '自动发货:关'}
+                          ${s.autoDeliver ? '开启中' : '已关闭'}
                         </button>
                       </td>
                       <td>
                         <button class="btn btn-sm ${s.autoPolish ? 'btn-primary' : ''}" data-action="shop.toggleAutoPolish" data-id="${s.id}">
-                          ${s.autoPolish ? '自动擦亮:开' : '自动擦亮:关'}
+                          ${s.autoPolish ? '开启中' : '已关闭'}
                         </button>
                       </td>
-                      <td style="font-size:12px;color:#888">${esc(s.lastSyncAt || '—')}</td>
                       <td>
                         <button class="link-btn" data-action="sync-one-shop" data-id="${s.id}">立即同步</button>
-                        <button class="link-btn" data-action="reauth-shop" data-id="${s.id}">重绑/更新</button>
-                        <button class="link-btn" data-action="edit-shop" data-id="${s.id}">编辑</button>
-                        <button class="link-btn danger" data-action="shop.delete" data-id="${s.id}">解绑</button>
+                        <button class="link-btn" data-action="reauth-shop" data-id="${s.id}">更新凭证</button>
                       </td>
                     </tr>
-                  `;
-                }).join('')}
-              </tbody>
-            </table>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          `}
+        </div>
+      ` : `
+        <div class="xgj-card">
+          <div class="xgj-card-header">
+            <div class="xgj-card-title">${sub === 'taobao' ? '淘宝授权店铺列表' : '闲鱼授权店铺列表'}</div>
+            <span style="font-size:12px;color:#888">支持手机 APP 扫码免密登录与 Cookie 持久化自动续期</span>
           </div>
-        `}
-      </div>
+          ${list.length === 0 ? `
+            <div class="empty-box">
+              <div class="empty-title">当前分类下暂无已授权店铺</div>
+              <div class="empty-desc">点击右上角扫码授权按钮，使用闲鱼或手机淘宝 APP 扫码即可自动绑定店铺并拉取在售商品。</div>
+            </div>
+          ` : `
+            <div class="table-wrap">
+              <table class="xgj-table">
+                <thead>
+                  <tr>
+                    <th>平台</th>
+                    <th>店铺名称</th>
+                    <th>会员账号 / UID</th>
+                    <th>授权状态</th>
+                    <th>在售商品</th>
+                    <th>自动发货</th>
+                    <th>自动擦亮</th>
+                    <th>最近同步</th>
+                    <th>操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${list.map(s => {
+                    const prodCount = state.sales.products.filter(p => p.shopId === s.id).length;
+                    return `
+                      <tr>
+                        <td><span class="xgj-tag ${s.platform === 'taobao' ? 'orange' : 'yellow'}">${s.platform === 'taobao' ? '淘宝' : '闲鱼'}</span></td>
+                        <td><strong>${esc(s.nick)}</strong></td>
+                        <td class="mono">${esc(s.memberId)} ${s.sellerId ? `<span style="color:#999">(${esc(s.sellerId)})</span>` : ''}</td>
+                        <td><span class="xgj-tag ${s.online ? 'green' : 'red'}">${s.online ? '已授权在线' : '已离线'}</span></td>
+                        <td><strong>${prodCount}</strong> 件</td>
+                        <td>
+                          <button class="btn btn-sm ${s.autoDeliver ? 'btn-primary' : ''}" data-action="shop.toggleAutoDeliver" data-id="${s.id}">
+                            ${s.autoDeliver ? '自动发货:开' : '自动发货:关'}
+                          </button>
+                        </td>
+                        <td>
+                          <button class="btn btn-sm ${s.autoPolish ? 'btn-primary' : ''}" data-action="shop.toggleAutoPolish" data-id="${s.id}">
+                            ${s.autoPolish ? '自动擦亮:开' : '自动擦亮:关'}
+                          </button>
+                        </td>
+                        <td style="font-size:12px;color:#888">${esc(s.lastSyncAt || '—')}</td>
+                        <td>
+                          <button class="link-btn" data-action="sync-one-shop" data-id="${s.id}">立即同步</button>
+                          <button class="link-btn" data-action="reauth-shop" data-id="${s.id}">重绑/更新</button>
+                          <button class="link-btn" data-action="edit-shop" data-id="${s.id}">编辑</button>
+                          <button class="link-btn danger" data-action="shop.delete" data-id="${s.id}">解绑</button>
+                        </td>
+                      </tr>
+                    `;
+                  }).join('')}
+                </tbody>
+              </table>
+            </div>
+          `}
+        </div>
+      `}
     `;
   }
 
@@ -1204,31 +1930,91 @@
   function renderProducts() {
     const sub = state.meta.activeSubView || 'on-sale';
 
+    // 子页面：多规格管理 (specs)
+    if (sub === 'specs') {
+      const targetProd = state.sales.products.find(p => p.id === selectedSpecProductId) || state.sales.products[0];
+      return `
+        <div class="xgj-filter-bar">
+          <div class="filter-group">
+            <strong>商品多规格 SKU 与独立绑卡管理</strong>
+            <select class="xgj-select" id="spec-prod-select" style="width:260px">
+              ${state.sales.products.map(p => `<option value="${p.id}" ${targetProd && targetProd.id === p.id ? 'selected' : ''}>${esc(p.title)} (¥${p.price})</option>`).join('')}
+            </select>
+          </div>
+          <button class="btn" data-sub-nav="on-sale">返回在售商品</button>
+        </div>
+        <div class="xgj-card">
+          <div class="xgj-card-header"><div class="xgj-card-title">新增 / 更新多规格 SKU（支持不同规格对应不同售价、库存与发卡卡种）</div></div>
+          <div class="form-grid-2" style="background:#fafafa;padding:14px;border-radius:8px;margin-bottom:14px">
+            <div class="form-row">
+              <label>规格名称（如：月卡 / 季卡 / 年卡）</label>
+              <input class="xgj-input" id="sp-sku-name" placeholder="输入规格名称..." value="尊享季卡" />
+            </div>
+            <div class="form-row">
+              <label>规格售价 (元)、库存与关联卡种</label>
+              <div style="display:flex;gap:8px">
+                <input class="xgj-input" id="sp-sku-price" type="number" step="0.1" value="39.9" style="width:90px" />
+                <input class="xgj-input" id="sp-sku-stock" type="number" value="50" style="width:90px" />
+                <select class="xgj-select" id="sp-sku-kindId" style="flex:1">
+                  <option value="">-- 默认卡种 --</option>
+                  ${state.kami.kinds.map(k => `<option value="${k.id}">${esc(k.name)}</option>`).join('')}
+                </select>
+                <button class="btn btn-primary" id="btn-save-prod-spec">+ 添加规格</button>
+              </div>
+            </div>
+          </div>
+          <table class="xgj-table">
+            <thead><tr><th>所属商品</th><th>规格名称</th><th>规格售价</th><th>规格库存</th><th>绑定卡种</th></tr></thead>
+            <tbody>
+              ${!targetProd || !Array.isArray(targetProd.specs) || targetProd.specs.length === 0 ? `
+                <tr><td colspan="5" style="text-align:center;color:#999;padding:24px">当前商品使用默认单规格，可在上方添加多规格 SKU</td></tr>
+              ` : targetProd.specs.map(sp => {
+                const k = state.kami.kinds.find(x => x.id === sp.kindId);
+                return `
+                  <tr>
+                    <td><strong>${esc(targetProd.title)}</strong></td>
+                    <td><span class="xgj-tag blue">${esc(sp.name)}</span></td>
+                    <td class="price-red">¥${Number(sp.price || 0).toFixed(2)}</td>
+                    <td>${sp.stock} 件</td>
+                    <td>${esc(k ? k.name : '跟随商品主卡种')}</td>
+                  </tr>
+                `;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>
+      `;
+    }
+
     // 功能操作子页面 1：循环发布 (republish)
     if (sub === 'republish') {
       const rules = state.sales.republishRules || [];
       return `
         <div class="xgj-filter-bar">
           <div class="filter-group">
-            <strong>商品循环发布任务</strong>
-            <span style="color:#888;font-size:12px">定时重发宝贝以获取闲鱼最新曝光流，支持重发后自动删除旧链接</span>
+            <strong>商品循环发布任务（1:1 复刻闲管家擦亮原商品 / 重发新商品引流）</strong>
           </div>
-          <button class="btn btn-primary" id="btn-add-republish">+ 新增循环发布任务</button>
         </div>
         <div class="xgj-card">
           <div class="form-grid-2" style="margin-bottom:14px;background:#fafafa;padding:14px;border-radius:8px">
             <div class="form-row">
-              <label>选择目标商品</label>
-              <select class="xgj-select" id="rp-productId">
-                ${state.sales.products.map(p => `<option value="${p.id}">${esc(p.title)} (¥${p.price})</option>`).join('')}
-              </select>
+              <label>选择目标商品与循环方式</label>
+              <div style="display:flex;gap:8px">
+                <select class="xgj-select" id="rp-productId" style="flex:1">
+                  ${state.sales.products.map(p => `<option value="${p.id}">${esc(p.title)} (¥${p.price})</option>`).join('')}
+                </select>
+                <select class="xgj-select" id="rp-mode" style="width:170px">
+                  <option value="republish_new">重发新商品并删旧</option>
+                  <option value="polish_only">仅擦亮原商品</option>
+                </select>
+              </div>
             </div>
             <div class="form-row">
               <label>循环间隔 (小时) 与执行时段</label>
               <div style="display:flex;gap:8px">
                 <input class="xgj-input" id="rp-hours" type="number" value="24" style="width:100px" />
                 <input class="xgj-input" id="rp-window" value="09:00 - 23:00" style="flex:1" />
-                <button class="btn btn-primary" id="btn-save-republish">保存循环规则</button>
+                <button class="btn btn-primary" id="btn-save-republish">+ 保存循环规则</button>
               </div>
             </div>
           </div>
@@ -1313,7 +2099,7 @@
       `;
     }
 
-    // 商品常规列表与 12 个状态子视图
+    // 商品常规列表与状态子视图
     const subTitleMap = {
       'on-sale': '销售中商品',
       'drafts': '草稿箱商品',
@@ -1326,7 +2112,6 @@
       'auction-down': '流拍下架商品',
       'restore': '恢复列表',
       'retrieve': '商品回收站',
-      'specs': '多规格库存管理',
       'export': '商品导出记录',
       'import': '商品导入记录'
     };
@@ -1334,7 +2119,7 @@
     const filtered = state.sales.products.filter(p => {
       if (!matchPlatformScope(p.platform)) return false;
       if (prodShopFilter !== 'ALL' && p.shopId !== prodShopFilter) return false;
-      if (sub === 'on-sale' || sub === 'all' || sub === 'specs' || sub === 'export' || sub === 'import') {
+      if (sub === 'on-sale' || sub === 'all' || sub === 'export' || sub === 'import') {
         if (sub === 'on-sale') return p.online !== false;
         return true;
       }
@@ -1362,38 +2147,36 @@
 
         <div class="filter-group">
           <button class="btn btn-primary" id="btn-new-product">+ 发布/登记商品</button>
+          <button class="btn" id="btn-open-batch-edit">批量改价/改库存</button>
           <button class="btn" id="btn-batch-polish-all">一键擦亮全部</button>
           <button class="btn" id="btn-batch-online-all">批量上架</button>
           <button class="btn" id="btn-batch-offline-all">批量下架</button>
-          <button class="btn" id="btn-sync-shop-items">从平台同步商品</button>
         </div>
       </div>
 
       <div class="xgj-card">
         <div class="xgj-card-header">
-          <div class="xgj-card-title">${esc(subTitleMap[sub] || '销售中商品')}（共 ${filtered.length} 件）</div>
-          <div class="filter-group">
-            <span style="font-size:12px;color:#888">支持直接切换绑定发卡卡种与配置三段式自动发货</span>
-          </div>
+          <div class="xgj-card-title">${esc(subTitleMap[sub] || '商品列表')}（共 ${filtered.length} 件）</div>
+          <div style="font-size:12px;color:#888">支持单品直接绑定卡种并开启「付款后发货 + 收货后赠送 + 好评后赠送」</div>
         </div>
         ${filtered.length === 0 ? `
           <div class="empty-box">
-            <div class="empty-title">当前「${esc(subTitleMap[sub] || '商品')}」列表暂无数据</div>
-            <div class="empty-desc">您可以点击「从平台同步商品」拉取已授权店铺的在售宝贝，或点击「+ 发布/登记商品」新建。</div>
+            <div class="empty-title">当前「${esc(subTitleMap[sub] || '商品列表')}」分类下暂无商品</div>
+            <div class="empty-desc">扫码绑定闲鱼或淘宝店铺后会自动拉取在售宝贝；您也可以点击右上角「+ 发布/登记商品」手动添加。</div>
           </div>
         ` : `
           <div class="table-wrap">
             <table class="xgj-table">
               <thead>
                 <tr>
-                  <th>平台 / 店铺</th>
-                  <th>商品标题 / 平台宝贝ID</th>
-                  <th>售价</th>
+                  <th>平台 / 宝贝ID</th>
+                  <th>商品标题</th>
+                  <th>所属店铺</th>
+                  <th>价格</th>
                   <th>库存 / 销量</th>
-                  <th>想要 / 浏览</th>
-                  <th>绑定自动发卡种</th>
-                  <th>三段式发货状态</th>
-                  <th>上架状态</th>
+                  <th>关联发卡规则</th>
+                  <th>状态</th>
+                  <th>最近擦亮</th>
                   <th>操作</th>
                 </tr>
               </thead>
@@ -1401,40 +2184,37 @@
                 ${filtered.map(p => {
                   const shop = state.sales.shops.find(s => s.id === p.shopId);
                   const rule = state.kami.consignRules.find(r => r.productId === p.id);
+                  const kind = state.kami.kinds.find(k => k.id === p.kindId);
                   return `
                     <tr>
                       <td>
                         <span class="xgj-tag ${p.platform === 'taobao' ? 'orange' : 'yellow'}">${p.platform === 'taobao' ? '淘宝' : '闲鱼'}</span>
-                        <div style="font-size:12px;color:#666;margin-top:3px">${esc(shop ? shop.nick : '默认店')}</div>
+                        <div class="mono" style="font-size:11px;color:#999;margin-top:2px">${esc(p.xianyuItemId || p.id)}</div>
                       </td>
                       <td>
-                        <strong>${esc(p.title)}</strong>
-                        <div class="mono" style="font-size:11.5px;color:#999">ID: ${esc(p.xianyuItemId || p.id)} · ${esc(p.specText || '默认规格')}</div>
+                        <div style="font-weight:600;color:#222;max-width:290px">${esc(p.title)}</div>
+                        <div style="font-size:11.5px;color:#888;margin-top:2px">分类：${esc(p.category || '虚拟卡券')} · 规格：${esc(p.specName || '默认规格')}</div>
                       </td>
+                      <td>${esc(shop ? shop.nick : '默认店铺')}</td>
                       <td class="price-red">¥${Number(p.price || 0).toFixed(2)}</td>
-                      <td>库存 <strong>${p.stock}</strong> / 已售 ${p.sales || 0}</td>
-                      <td style="font-size:12px;color:#666">${p.wantCnt || 0}想要 / ${p.browseCnt || 0}浏览</td>
-                      <td>
-                        <select class="xgj-select prod-bind-kind-select" data-id="${p.id}" style="height:28px;font-size:12px;width:145px">
-                          <option value="">-- 未绑定卡种 --</option>
-                          ${state.kami.kinds.map(k => `<option value="${k.id}" ${p.kindId === k.id ? 'selected' : ''}>${esc(k.name)}</option>`).join('')}
-                        </select>
-                      </td>
+                      <td><strong>${p.stock}</strong> 件 / 已售 ${p.sales || 0}</td>
                       <td>
                         ${rule ? `
-                          <span class="xgj-tag green">付款秒发</span>
+                          <span class="xgj-tag green">三段式已配</span>
                           ${rule.receiveGiftEnabled ? '<span class="xgj-tag blue">收货赠</span>' : ''}
                           ${rule.rateGiftEnabled ? '<span class="xgj-tag orange">好评赠</span>' : ''}
-                        ` : '<span class="xgj-tag gray">未配规则</span>'}
+                        ` : kind ? `
+                          <span class="xgj-tag blue">卡种：${esc(kind.name)}</span>
+                        ` : '<span class="xgj-tag gray">未配自动发卡</span>'}
                       </td>
                       <td>
-                        <button class="btn btn-sm ${p.online ? 'btn-primary' : ''}" data-action="product.toggleOnline" data-id="${p.id}">
-                          ${p.online ? '销售中' : '已下架'}
-                        </button>
+                        <span class="xgj-tag ${p.online ? 'green' : 'gray'}">${p.online ? '销售中' : '已下架'}</span>
                       </td>
+                      <td style="font-size:12px;color:#888">${esc(p.lastPolishedAt || '—')}</td>
                       <td>
-                        <button class="link-btn" data-action="config-product-consign" data-id="${p.id}">三段发货</button>
-                        <button class="link-btn" data-action="product.polishOne" data-id="${p.id}">擦亮</button>
+                        <button class="link-btn" data-action="config-product-consign" data-id="${p.id}">发货设置</button>
+                        <button class="link-btn" data-action="product.polish" data-id="${p.id}">擦亮</button>
+                        <button class="link-btn" data-action="product.toggleOnline" data-id="${p.id}">${p.online ? '下架' : '上架'}</button>
                         <button class="link-btn" data-action="edit-product" data-id="${p.id}">编辑</button>
                         <button class="link-btn danger" data-action="product.delete" data-id="${p.id}">删除</button>
                       </td>
@@ -1444,31 +2224,73 @@
               </tbody>
             </table>
           </div>
-          <div class="xgj-pagination">
-            <span>共 ${filtered.length} 条商品记录</span>
-            <div class="pager-btns"><span class="pager-num">1</span></div>
-          </div>
         `}
       </div>
     `;
   }
 
-  // ==================== 销售管理 4：订单管理 (orders, 含 17 个子页面) ====================
+
+  // ==================== 销售管理 4：订单管理 (orders, 含 16 个子页面) ====================
   function renderOrders() {
     const sub = state.meta.activeSubView || 'all';
+
+    // 子页面：修改收货地址审核 (address-change)
+    if (sub === 'address-change') {
+      const list = state.sales.addressChanges || [];
+      return `
+        <div class="xgj-card">
+          <div class="xgj-card-header">
+            <div class="xgj-card-title">买家修改收货地址申请审核（支持登记与一键同意/拒绝改址）</div>
+          </div>
+          <div class="form-grid-2" style="margin-bottom:14px;background:#fafafa;padding:14px;border-radius:8px">
+            <div class="form-row">
+              <label>关联订单号与买家昵称</label>
+              <div style="display:flex;gap:8px">
+                <input class="xgj-input" id="ac-orderNo" placeholder="订单号" value="${esc((state.sales.orders[0] && state.sales.orders[0].orderNo) || 'XY20261109001')}" />
+                <input class="xgj-input" id="ac-buyerNick" placeholder="买家昵称" value="${esc((state.sales.orders[0] && state.sales.orders[0].buyerNick) || '买家_01')}" />
+              </div>
+            </div>
+            <div class="form-row">
+              <label>新收货地址或新接收邮箱/手机号</label>
+              <div style="display:flex;gap:8px">
+                <input class="xgj-input" id="ac-newAddr" placeholder="输入买家申请修改的新地址/接收方式..." value="买家申请改发至备用邮箱" style="flex:1" />
+                <button class="btn btn-primary" id="btn-save-addr-change">+ 登记改址申请</button>
+              </div>
+            </div>
+          </div>
+          <table class="xgj-table">
+            <thead><tr><th>编号</th><th>订单号</th><th>买家昵称</th><th>新收货地址/接收方式</th><th>审核状态</th><th>申请时间</th><th>操作</th></tr></thead>
+            <tbody>
+              ${list.length === 0 ? `<tr><td colspan="7" style="text-align:center;color:#999;padding:20px">暂无改址申请记录</td></tr>` : list.map(item => `
+                <tr>
+                  <td class="mono">${esc(item.id)}</td>
+                  <td class="mono">${esc(item.orderNo)}</td>
+                  <td><strong>${esc(item.buyerNick)}</strong></td>
+                  <td>${esc(item.newAddress)}</td>
+                  <td><span class="xgj-tag ${item.status === 'approved' ? 'green' : item.status === 'rejected' ? 'red' : 'yellow'}">${item.status === 'approved' ? '已同意改址' : item.status === 'rejected' ? '已拒绝' : '待审核'}</span></td>
+                  <td style="font-size:12px;color:#888">${esc(item.createdAt)}</td>
+                  <td>
+                    <button class="link-btn" data-action="order.addressChange.approve" data-id="${item.id}">同意改址</button>
+                    <button class="link-btn danger" data-action="order.addressChange.reject" data-id="${item.id}">拒绝</button>
+                  </td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        </div>
+      `;
+    }
 
     // 功能操作：运费模板 (freight)
     if (sub === 'freight') {
       const list = state.sales.freightTemplates || [];
       return `
         <div class="xgj-card">
-          <div class="xgj-card-header">
-            <div class="xgj-card-title">运费模板管理（虚拟免物流 / 包邮模板）</div>
-          </div>
+          <div class="xgj-card-header"><div class="xgj-card-title">免物流虚拟发货与运费模板设置</div></div>
           <div class="form-grid-2" style="margin-bottom:14px;background:#fafafa;padding:14px;border-radius:8px">
             <div class="form-row">
               <label>模板名称</label>
-              <input class="xgj-input" id="ft-name" value="全国0元包邮 · 虚拟卡密免物流" />
+              <input class="xgj-input" id="ft-name" value="全国包邮·自动发卡免物流" />
             </div>
             <div class="form-row">
               <label>运费金额 (元) 与说明</label>
@@ -1539,7 +2361,6 @@
       `;
     }
 
-    // 常规订单列表（支持全部/待付款/待发货/已发货/退款中/交易成功/已评价/交易关闭/闲鱼订单/淘宝订单/批量发货等）
     const statusMap = {
       'wait-pay': 'wait_pay',
       'wait-send': 'pending_ship',
@@ -1664,32 +2485,51 @@
       const rules = state.sales.autoRefundRules || [];
       return `
         <div class="xgj-card">
-          <div class="xgj-card-header"><div class="xgj-card-title">自动同意退款与退卡回库策略设置</div></div>
+          <div class="xgj-card-header"><div class="xgj-card-title">自动同意/拒绝退款与退卡回库策略设置（1:1 复刻闲管家售后自动化）</div></div>
           <div class="form-grid-2" style="margin-bottom:14px;background:#fafafa;padding:14px;border-radius:8px">
             <div class="form-row">
-              <label>策略名称</label>
-              <input class="xgj-input" id="af-name" value="未发货仅退款自动秒退并回收卡密" />
+              <label>策略名称与处理动作</label>
+              <div style="display:flex;gap:8px">
+                <input class="xgj-input" id="af-name" value="未发货仅退款自动秒退并回收卡密" style="flex:1" />
+                <select class="xgj-select" id="af-actionType" style="width:160px">
+                  <option value="agree">自动同意退款</option>
+                  <option value="reject">自动拒绝退款</option>
+                </select>
+              </div>
             </div>
             <div class="form-row">
-              <label>最大自动退款限额 (元)</label>
-              <div style="display:flex;gap:8px">
-                <input class="xgj-input" id="af-max" type="number" value="100" style="width:120px" />
+              <label>发货状态限制、金额上限 (元) 与自动回库</label>
+              <div style="display:flex;gap:8px;align-items:center">
+                <select class="xgj-select" id="af-shipStatus" style="width:140px">
+                  <option value="unshipped">仅未发货订单</option>
+                  <option value="shipped">已发货订单</option>
+                  <option value="all">全部订单状态</option>
+                </select>
+                <input class="xgj-input" id="af-max" type="number" value="100" style="width:90px" />
+                <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;white-space:nowrap">
+                  <input type="checkbox" id="af-returnCard" checked />
+                  <span>退卡回库</span>
+                </label>
                 <button class="btn btn-primary" id="btn-save-auto-refund">+ 保存自动售后策略</button>
               </div>
             </div>
           </div>
           <table class="xgj-table">
-            <thead><tr><th>编号</th><th>策略名称</th><th>适用类型</th><th>金额上限</th><th>自动退卡回库</th><th>状态</th><th>操作</th></tr></thead>
+            <thead><tr><th>编号</th><th>策略名称</th><th>处理动作</th><th>适用订单状态</th><th>金额上限</th><th>自动退卡回库</th><th>状态</th><th>操作</th></tr></thead>
             <tbody>
-              ${rules.length === 0 ? `<tr><td colspan="7" style="text-align:center;color:#999;padding:20px">已默认开启未发货自动同意退款，可在上方新增自定义规则</td></tr>` : rules.map(r => `
+              ${rules.length === 0 ? `<tr><td colspan="8" style="text-align:center;color:#999;padding:20px">已默认开启未发货自动同意退款，可在上方新增自定义规则</td></tr>` : rules.map(r => `
                 <tr>
                   <td class="mono">${esc(r.id)}</td>
                   <td><strong>${esc(r.name)}</strong></td>
-                  <td>未发货仅退款</td>
+                  <td><span class="xgj-tag ${r.actionType === 'reject' ? 'red' : 'green'}">${r.actionType === 'reject' ? '自动拒绝退款' : '自动同意退款'}</span></td>
+                  <td>${r.shipStatus === 'shipped' ? '已发货订单' : r.shipStatus === 'all' ? '全部状态' : '仅未发货订单'}</td>
                   <td class="price-red">≤ ¥${r.maxAmount}</td>
-                  <td><span class="xgj-tag green">自动回库</span></td>
-                  <td><span class="xgj-tag yellow">已启用</span></td>
-                  <td><button class="link-btn danger" data-action="refund.autoConfig.delete" data-id="${r.id}">删除</button></td>
+                  <td><span class="xgj-tag ${r.autoReturnCard !== false ? 'green' : 'gray'}">${r.autoReturnCard !== false ? '自动回库' : '不回库'}</span></td>
+                  <td><span class="xgj-tag ${r.enabled !== false ? 'yellow' : 'gray'}">${r.enabled !== false ? '已启用' : '已停用'}</span></td>
+                  <td>
+                    <button class="link-btn" data-action="refund.autoConfig.toggle" data-id="${r.id}">${r.enabled !== false ? '停用' : '启用'}</button>
+                    <button class="link-btn danger" data-action="refund.autoConfig.delete" data-id="${r.id}">删除</button>
+                  </td>
                 </tr>
               `).join('')}
             </tbody>
@@ -1823,11 +2663,76 @@
     `;
   }
 
-  // ==================== 卡密仓库 1：卡种管理 (kinds) ====================
+  // ==================== 卡密仓库 1：卡种管理 (kinds: list / create / categories) ====================
   function renderKinds() {
     const sub = state.meta.activeSubView || 'list';
     const categories = state.kami.categories || ['默认分类'];
     const filtered = state.kami.kinds.filter(k => kindCategoryFilter === 'ALL' || k.category === kindCategoryFilter);
+
+    if (sub === 'create') {
+      const k = state.kami.kinds.find(x => x.id === editingKindId) || {};
+      return `
+        <div class="xgj-card">
+          <div class="xgj-card-header">
+            <div class="xgj-card-title">${k.id ? '编辑卡种：' + esc(k.name) : '创建新卡种（1:1 复刻闲管家卡种设置）'}</div>
+            <button class="btn btn-sm" data-sub-nav="list">返回卡种列表</button>
+          </div>
+          <div class="form-grid-2">
+            <div class="form-row">
+              <label>卡种名称（必填）</label>
+              <input class="xgj-input" id="m-kind-name" value="${esc(k.name || '')}" placeholder="如：会员月卡自动发卡" />
+            </div>
+            <div class="form-row">
+              <label>卡种别名 / 所属分类</label>
+              <div style="display:flex;gap:8px">
+                <input class="xgj-input" id="m-kind-alias" value="${esc(k.aliasName || '')}" placeholder="内部备注别名（选填）" style="flex:1" />
+                <input class="xgj-input" id="m-kind-category" value="${esc(k.category || '默认分类')}" style="width:150px" />
+              </div>
+            </div>
+            <div class="form-row">
+              <label>卡种类型</label>
+              <select class="xgj-select" id="m-kind-type">
+                <option value="fixed" ${k.type === 'fixed' ? 'selected' : ''}>固定卡密（一卡一发）</option>
+                <option value="cycle" ${k.type === 'cycle' ? 'selected' : ''}>循环卡密（同一卡密重复发）</option>
+                <option value="text" ${k.type === 'text' ? 'selected' : ''}>图文直发（免导卡）</option>
+                <option value="api" ${k.type === 'api' ? 'selected' : ''}>自定义API接口取卡</option>
+              </select>
+            </div>
+            <div class="form-row">
+              <label>发卡顺序策略</label>
+              <select class="xgj-select" id="m-kind-order">
+                <option value="fifo" ${k.dispatchOrder === 'fifo' ? 'selected' : ''}>顺序发卡（先进先出 FIFO）</option>
+                <option value="lifo" ${k.dispatchOrder === 'lifo' ? 'selected' : ''}>倒序发卡（后进先出 LIFO）</option>
+                <option value="random" ${k.dispatchOrder === 'random' ? 'selected' : ''}>随机发卡</option>
+              </select>
+            </div>
+            <div class="form-row">
+              <label>卡号前缀 / 密码前缀 / 分隔符</label>
+              <div style="display:flex;gap:6px">
+                <input class="xgj-input" id="m-kind-numPrefix" value="${esc(k.numPrefix || '卡号：')}" placeholder="卡号前缀" />
+                <input class="xgj-input" id="m-kind-pwdPrefix" value="${esc(k.pwdPrefix || '卡密：')}" placeholder="密码前缀" />
+                <input class="xgj-input" id="m-kind-separator" value="${esc(k.separator || '｜')}" placeholder="分隔符" style="width:80px" />
+              </div>
+            </div>
+            <div class="form-row">
+              <label>库存预警阈值 / 单张成本价 (元)</label>
+              <div style="display:flex;gap:8px">
+                <input class="xgj-input" id="m-kind-warn" type="number" value="${k.warnThreshold != null ? k.warnThreshold : 5}" />
+                <input class="xgj-input" id="m-kind-cost" type="number" step="0.1" value="${k.cost || 0}" />
+              </div>
+            </div>
+          </div>
+          <div class="form-row">
+            <label>固定文本或 API 接口地址（图文直发 / API 卡种选填）</label>
+            <input class="xgj-input" id="m-kind-extra" value="${esc(k.fixedText || k.apiUrl || '')}" placeholder="输入固定发货文本或外部取卡 API URL..." />
+          </div>
+          <div class="modal-foot">
+            <button class="btn" data-sub-nav="list">取消</button>
+            <button class="btn btn-primary" id="modal-submit-kind">保存卡种</button>
+          </div>
+        </div>
+      `;
+    }
 
     if (sub === 'categories') {
       return `
@@ -1936,9 +2841,66 @@
     `;
   }
 
-  // ==================== 卡密仓库 2：卡密库存与导卡/提卡 (stock) ====================
+  // ==================== 卡密仓库 2：卡密库存与导卡/提卡 (stock: all / unsold / sold / import / take) ====================
   function renderStock() {
     const sub = state.meta.activeSubView || 'all';
+
+    if (sub === 'import') {
+      return `
+        <div class="xgj-card">
+          <div class="xgj-card-header">
+            <div class="xgj-card-title">批量导入卡密入库（支持 MD5 自动去重与多种分隔符）</div>
+            <button class="btn btn-sm" data-sub-nav="all">返回库存列表</button>
+          </div>
+          <div class="form-row">
+            <label>选择目标卡种</label>
+            <select class="xgj-select" id="m-imp-kindId">
+              ${state.kami.kinds.map(k => `<option value="${k.id}" ${editingKindId === k.id ? 'selected' : ''}>${esc(k.name)}</option>`).join('')}
+            </select>
+          </div>
+          <div class="form-row">
+            <label>批量粘贴卡密（每行一张，支持「卡号 密码」或「卡号----密码」）</label>
+            <textarea class="xgj-textarea" id="m-imp-raw" style="min-height:180px" placeholder="CARD001 PASS001&#10;CARD002----PASS002"></textarea>
+          </div>
+          <div class="modal-foot">
+            <button class="btn" data-sub-nav="all">取消</button>
+            <button class="btn btn-primary" id="modal-submit-import">立即导入卡密</button>
+          </div>
+        </div>
+      `;
+    }
+
+    if (sub === 'take') {
+      return `
+        <div class="xgj-card">
+          <div class="xgj-card-header">
+            <div class="xgj-card-title">手动提卡出库（用于线下补发或客服手动发卡）</div>
+            <button class="btn btn-sm" data-sub-nav="all">返回库存列表</button>
+          </div>
+          <div class="form-grid-2">
+            <div class="form-row">
+              <label>选择卡种</label>
+              <select class="xgj-select" id="m-take-kindId">
+                ${state.kami.kinds.map(k => `<option value="${k.id}">${esc(k.name)}</option>`).join('')}
+              </select>
+            </div>
+            <div class="form-row">
+              <label>提取张数</label>
+              <input class="xgj-input" id="m-take-count" type="number" value="1" />
+            </div>
+          </div>
+          <div class="form-row">
+            <label>提取对象 / 备注</label>
+            <input class="xgj-input" id="m-take-buyer" value="客服手动提卡" />
+          </div>
+          <div class="modal-foot">
+            <button class="btn" data-sub-nav="all">取消</button>
+            <button class="btn btn-primary" id="modal-submit-take">确认提取卡密</button>
+          </div>
+        </div>
+      `;
+    }
+
     const effStatus = sub === 'unsold' ? 'unsold' : sub === 'sold' ? 'sold' : stockStatusFilter;
     const list = state.kami.stock.filter(s => {
       if (stockKindFilter !== 'ALL' && s.kindId !== stockKindFilter) return false;
@@ -1963,7 +2925,6 @@
         <div class="filter-group">
           <button class="btn btn-primary" id="btn-stock-import">+ 批量导入卡密</button>
           <button class="btn" id="btn-stock-take">手动提卡出库</button>
-          <button class="btn" id="btn-stock-copy-kind">复制卡密到其他卡种</button>
           <button class="btn btn-danger" id="btn-stock-clear-sold">一键清理已售卡密</button>
         </div>
       </div>
@@ -2035,48 +2996,188 @@
     `;
   }
 
-  // ==================== 卡密仓库 3：自动发货设置（闲鱼发货 + 淘宝发货 + 三段式规则 + 发货声明） ====================
+  // ==================== 卡密仓库 3：自动发货设置（闲鱼发货 + 淘宝发货 + 页内三段式编辑 + 发货声明模板库） ====================
   function renderConsign() {
     const sub = state.meta.activeSubView || 'xianyu-list';
     const isTaobao = sub.startsWith('taobao');
     const platKey = isTaobao ? 'taobao' : 'xianyu';
 
-    // 子视图：闲鱼发货声明 / 淘宝发货声明
-    if (sub === 'xianyu-stmt' || sub === 'taobao-stmt') {
-      const stmt = (state.kami.statements && state.kami.statements[platKey]) || { enabled: true, position: 'bottom', content: '' };
+    // 子视图 1：页内新增/编辑三段式规则 (xianyu-edit / taobao-edit)
+    if (sub === 'xianyu-edit' || sub === 'taobao-edit') {
       return `
+        <div class="xgj-filter-bar">
+          <div class="filter-group">
+            <button class="btn" data-sub-nav="xianyu-list">闲鱼发货设置</button>
+            <button class="btn ${sub === 'xianyu-edit' ? 'btn-primary' : ''}" data-sub-nav="xianyu-edit">新增闲鱼三段式规则</button>
+            <button class="btn" data-sub-nav="taobao-list">淘宝发货设置</button>
+            <button class="btn ${sub === 'taobao-edit' ? 'btn-primary' : ''}" data-sub-nav="taobao-edit">新增淘宝规则</button>
+            <button class="btn" data-sub-nav="xianyu-stmt">闲鱼发货声明</button>
+            <button class="btn" data-sub-nav="taobao-stmt">淘宝发货声明</button>
+          </div>
+        </div>
         <div class="xgj-card">
           <div class="xgj-card-header">
-            <div class="xgj-card-title">${isTaobao ? '淘宝全局发货声明设置' : '闲鱼全局发货声明设置'}</div>
+            <div class="xgj-card-title">${isTaobao ? '淘宝三段式自动发货规则配置' : '闲鱼三段式自动发货规则配置'}（支持直接添加内容模板、添加发货声明、新建卡种与实时预览）</div>
           </div>
-          <div class="form-row">
-            <label>是否开启全局发货声明</label>
-            <div>
-              <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer">
+          ${renderConsignEditorCore(platKey, false)}
+        </div>
+      `;
+    }
+
+    // 子视图 2：闲鱼发货声明 / 淘宝发货声明（含全局声明设置 + 多声明模板库增删改查）
+    if (sub === 'xianyu-stmt' || sub === 'taobao-stmt') {
+      const stmt = (state.kami.statements && state.kami.statements[platKey]) || { enabled: true, effectType: 'all', position: 'bottom', title: '', content: '' };
+      const stmtList = state.kami.statementList || [];
+      const editingStmt = stmtList.find(s => s.id === editingStmtId) || {};
+      return `
+        <div class="xgj-filter-bar">
+          <div class="filter-group">
+            <button class="btn" data-sub-nav="xianyu-list">闲鱼发货设置</button>
+            <button class="btn" data-sub-nav="taobao-list">淘宝发货设置</button>
+            <button class="btn ${sub === 'xianyu-stmt' ? 'btn-primary' : ''}" data-sub-nav="xianyu-stmt">闲鱼发货声明</button>
+            <button class="btn ${sub === 'taobao-stmt' ? 'btn-primary' : ''}" data-sub-nav="taobao-stmt">淘宝发货声明</button>
+          </div>
+        </div>
+
+        <div class="xgj-card">
+          <div class="xgj-card-header">
+            <div class="xgj-card-title">${isTaobao ? '淘宝全局发货声明设置（1:1 复刻闲管家防骗免责声明）' : '闲鱼全局发货声明设置（1:1 复刻闲管家防骗免责声明）'}</div>
+            <div style="display:flex;gap:8px">
+              <button type="button" class="btn btn-sm" id="btn-restore-default-stmt" data-platform="${platKey}">恢复闲管家默认声明文案</button>
+            </div>
+          </div>
+          <div class="form-grid-2">
+            <div class="form-row">
+              <label>是否开启全局发货声明</label>
+              <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;margin-top:6px">
                 <input type="checkbox" id="stmt-enabled" ${stmt.enabled !== false ? 'checked' : ''} />
-                <span>在自动发货消息末尾自动追加防骗与售后免责声明</span>
+                <span>自动向买家发送防骗提醒与虚拟商品售后免责声明</span>
               </label>
+            </div>
+            <div class="form-row">
+              <label>生效范围与发送位置</label>
+              <div style="display:flex;gap:8px">
+                <select class="xgj-select" id="stmt-effectType" style="flex:1">
+                  <option value="all" ${stmt.effectType !== 'selected' ? 'selected' : ''}>全店所有自动发货商品均生效</option>
+                  <option value="selected" ${stmt.effectType === 'selected' ? 'selected' : ''}>仅对单独启用发货声明的商品生效</option>
+                </select>
+                <select class="xgj-select" id="stmt-position" style="width:170px">
+                  <option value="bottom" ${stmt.position !== 'top' ? 'selected' : ''}>在发货消息之后发送</option>
+                  <option value="top" ${stmt.position === 'top' ? 'selected' : ''}>在发货消息之前发送</option>
+                </select>
+              </div>
             </div>
           </div>
           <div class="form-row">
-            <label>发货声明内容</label>
+            <label style="display:flex;justify-content:space-between;align-items:center">
+              <span>全局发货声明内容（支持插入动态变量）</span>
+              <span style="display:inline-flex;gap:6px">
+                <button type="button" class="btn btn-sm" data-insert-target="stmt-content" data-insert-var="{$订单编号}">+ 插入 {$订单编号}</button>
+                <button type="button" class="btn btn-sm" data-insert-target="stmt-content" data-insert-var="{$发货确认链接}">+ 插入 {$发货确认链接}</button>
+              </span>
+            </label>
             <textarea class="xgj-textarea" id="stmt-content">${esc(stmt.content)}</textarea>
           </div>
-          <div style="margin-top:12px">
-            <button class="btn btn-primary" id="btn-save-global-stmt" data-platform="${platKey}">保存${isTaobao ? '淘宝' : '闲鱼'}发货声明</button>
+          <div style="margin-top:10px;display:flex;justify-content:flex-end">
+            <button class="btn btn-primary" id="btn-save-global-stmt" data-platform="${platKey}">保存${isTaobao ? '淘宝' : '闲鱼'}全局发货声明</button>
           </div>
+        </div>
+
+        <!-- 发货声明模板库管理（支持添加多条发货声明） -->
+        <div class="xgj-card">
+          <div class="xgj-card-header">
+            <div class="xgj-card-title">📚 发货声明模板库管理（添加后可在任意商品「发货设置」中下拉选择）</div>
+          </div>
+          <div style="background:#fafafa;padding:14px;border-radius:8px;margin-bottom:14px;border:1px solid #eee">
+            <div class="form-grid-2">
+              <div class="form-row">
+                <label>${editingStmt.id ? '编辑声明标题' : '新增发货声明标题'}</label>
+                <input class="xgj-input" id="lib-stmt-title" value="${esc(editingStmt.title || '')}" placeholder="例如：游戏点卡防刷单免责声明 / 网盘课程发货声明" />
+              </div>
+              <div class="form-row">
+                <label>适用平台、发送位置与默认设置</label>
+                <div style="display:flex;gap:8px;align-items:center">
+                  <select class="xgj-select" id="lib-stmt-platform" style="width:120px">
+                    <option value="all" ${editingStmt.platform === 'all' ? 'selected' : ''}>全平台通用</option>
+                    <option value="xianyu" ${editingStmt.platform === 'xianyu' ? 'selected' : ''}>闲鱼专属</option>
+                    <option value="taobao" ${editingStmt.platform === 'taobao' ? 'selected' : ''}>淘宝专属</option>
+                  </select>
+                  <select class="xgj-select" id="lib-stmt-position" style="flex:1">
+                    <option value="bottom" ${editingStmt.position !== 'top' ? 'selected' : ''}>在发货消息之后发送</option>
+                    <option value="top" ${editingStmt.position === 'top' ? 'selected' : ''}>在发货消息之前发送</option>
+                  </select>
+                  <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;white-space:nowrap">
+                    <input type="checkbox" id="lib-stmt-default" ${editingStmt.isDefault ? 'checked' : ''} />
+                    <span>设为默认</span>
+                  </label>
+                </div>
+              </div>
+            </div>
+            <div class="form-row">
+              <label style="display:flex;justify-content:space-between;align-items:center">
+                <span>发货声明正文内容</span>
+                <span style="display:inline-flex;gap:6px">
+                  <button type="button" class="btn btn-sm" data-insert-target="lib-stmt-content" data-insert-var="{$订单编号}">+ {$订单编号}</button>
+                  <button type="button" class="btn btn-sm" data-insert-target="lib-stmt-content" data-insert-var="{$发货确认链接}">+ {$发货确认链接}</button>
+                </span>
+              </label>
+              <textarea class="xgj-textarea" id="lib-stmt-content" placeholder="输入发货声明文案，如：【防骗提醒】订单 {$订单编号} 切勿向他人透露卡密...">${esc(editingStmt.content || '【防骗与售后声明】订单 {$订单编号} 为自动发货虚拟数字商品，一经发出非卡密本身问题不支持退换。确认收货链接：{$发货确认链接}')}</textarea>
+            </div>
+            <div style="display:flex;justify-content:flex-end;gap:8px">
+              ${editingStmt.id ? '<button type="button" class="btn" id="btn-cancel-edit-stmt">取消编辑</button>' : ''}
+              <button type="button" class="btn btn-primary" id="btn-add-stmt-item">${editingStmt.id ? '保存声明修改' : '+ 添加发货声明'}</button>
+            </div>
+          </div>
+
+          <table class="xgj-table">
+            <thead>
+              <tr>
+                <th>编号</th>
+                <th>声明标题</th>
+                <th>适用平台</th>
+                <th>发送位置</th>
+                <th>声明内容预览</th>
+                <th>默认状态</th>
+                <th>启用状态</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${stmtList.length === 0 ? `<tr><td colspan="8" style="text-align:center;color:#999;padding:20px">暂无发货声明模板，可在上方添加</td></tr>` : stmtList.map(st => `
+                <tr>
+                  <td class="mono">${esc(st.id)}</td>
+                  <td><strong>${esc(st.title)}</strong></td>
+                  <td><span class="xgj-tag ${st.platform === 'taobao' ? 'orange' : st.platform === 'xianyu' ? 'yellow' : 'blue'}">${st.platform === 'taobao' ? '淘宝' : st.platform === 'xianyu' ? '闲鱼' : '通用'}</span></td>
+                  <td>${st.position === 'top' ? '发货消息前' : '发货消息后'}</td>
+                  <td style="max-width:320px;font-size:12px;color:#555">${esc(st.content)}</td>
+                  <td>
+                    ${st.isDefault ? '<span class="xgj-tag yellow">默认声明</span>' : `<button class="link-btn" data-action="kami.statement.setDefault" data-id="${st.id}">设为默认</button>`}
+                  </td>
+                  <td>
+                    <span class="xgj-tag ${st.enabled !== false ? 'green' : 'gray'}">${st.enabled !== false ? '已启用' : '已停用'}</span>
+                  </td>
+                  <td>
+                    <button class="link-btn" data-action="apply-stmt-to-global" data-id="${st.id}" data-platform="${platKey}">应用到全局</button>
+                    <button class="link-btn" data-action="edit-stmt-item" data-id="${st.id}">编辑</button>
+                    <button class="link-btn" data-action="kami.statement.toggle" data-id="${st.id}">${st.enabled !== false ? '停用' : '启用'}</button>
+                    <button class="link-btn danger" data-action="kami.statement.delete" data-id="${st.id}">删除</button>
+                  </td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
         </div>
       `;
     }
 
     const rules = state.kami.consignRules.filter(r => {
-      if (sub === 'taobao-list' || sub === 'taobao-edit') return r.platform === 'taobao';
-      if (sub === 'xianyu-list' || sub === 'xianyu-edit') return (r.platform || 'xianyu') === 'xianyu';
+      if (sub === 'taobao-list') return r.platform === 'taobao';
+      if (sub === 'xianyu-list') return (r.platform || 'xianyu') === 'xianyu';
       return matchPlatformScope(r.platform);
     });
 
-    const contentModeLabel = m => ({ kind: '卡种发卡', group: '组合发卡', text: '固定文本/网盘', api: '自定义API' }[m] || '卡种发卡');
-    const deliveryModeLabel = m => ({ virtual_and_im: '自动发货+聊天发卡', im_only: '仅聊天窗口发卡', status_only: '仅修改发货状态' }[m] || '自动发货+聊天发卡');
+    const contentModeLabel = m => ({ kind: '卡种发卡', group: '组合发卡', text: '固定文本/网盘', api: '自定义API', none: '仅改状态' }[m] || '卡种发卡');
+    const deliveryModeLabel = m => ({ virtual_and_im: '自动发货+聊天发卡', manual_and_im: '手动确认+聊天发卡', im_only: '仅聊天窗口发卡', status_only: '仅修改发货状态' }[m] || '自动发货+聊天发卡');
 
     return `
       <div class="xgj-filter-bar">
@@ -2088,18 +3189,19 @@
         </div>
         <div class="filter-group">
           <button class="btn btn-primary" id="btn-new-consign-rule" data-platform="${platKey}">+ 新增三段式发货设置</button>
+          <button class="btn" id="btn-page-edit-consign" data-platform="${platKey}">进入完整页内编辑器</button>
           <button class="btn" id="btn-sync-postscript-all" data-platform="${platKey}">一键同步发货附言</button>
         </div>
       </div>
 
       <div class="xgj-card">
         <div class="xgj-card-header">
-          <div class="xgj-card-title">${isTaobao ? '淘宝自动发货设置' : '闲鱼自动发货设置'}（完整支持：付款后发货 + 收货后赠送 + 好评后赠送）</div>
+          <div class="xgj-card-title">${isTaobao ? '淘宝自动发货设置' : '闲鱼自动发货设置'}（完整支持：付款后发货 + 收货后赠送 + 好评后赠送 + 内容模板选择 + 发货声明）</div>
         </div>
         ${rules.length === 0 ? `
           <div class="empty-box">
             <div class="empty-title">暂无自动发货设置</div>
-            <div class="empty-desc">点击右上角「+ 新增三段式发货设置」为商品配置付款后发货、收货后自动赠送、好评后自动赠送规则。</div>
+            <div class="empty-desc">点击右上角「+ 新增三段式发货设置」或「进入完整页内编辑器」为商品配置付款后发货、收货赠送、好评赠送、内容模板与发货声明。</div>
           </div>
         ` : `
           <div class="table-wrap">
@@ -2112,7 +3214,7 @@
                   <th>阶段1：付款后发货</th>
                   <th>阶段2：收货后赠送</th>
                   <th>阶段3：好评后赠送</th>
-                  <th>发货附言与声明</th>
+                  <th>内容模板 / 发货声明</th>
                   <th>累计触发</th>
                   <th>操作</th>
                 </tr>
@@ -2124,13 +3226,15 @@
                   const grp = state.kami.groups.find(g => g.id === r.targetId);
                   const rcvKind = state.kami.kinds.find(k => k.id === r.receiveGiftTargetId);
                   const rateKind = state.kami.kinds.find(k => k.id === r.rateGiftTargetId);
+                  const tpl = r.templateId === 'RANDOM' ? { name: '随机模板池' } : state.kami.templates.find(t => t.id === r.templateId);
+                  const stObj = r.statementId ? (state.kami.statementList || []).find(s => s.id === r.statementId) : null;
                   return `
                     <tr>
                       <td>
                         <span class="xgj-tag ${r.platform === 'taobao' ? 'orange' : 'yellow'}">${r.platform === 'taobao' ? '淘宝' : '闲鱼'}</span>
                         <div style="font-weight:600;margin-top:3px">${esc(r.name)}</div>
                       </td>
-                      <td><strong>${esc(prod ? prod.title : '未绑定商品')}</strong></td>
+                      <td><strong>${esc(prod ? prod.title : '全店通用规则')}</strong></td>
                       <td>
                         <span class="xgj-tag blue">${esc(contentModeLabel(r.contentMode || r.targetType))}</span>
                         <div style="font-size:11.5px;color:#666;margin-top:3px">${esc(deliveryModeLabel(r.deliveryMode))}</div>
@@ -2153,9 +3257,10 @@
                         </button>
                         <div style="font-size:11.5px;color:#e67e22;margin-top:3px">${r.rateGiftEnabled ? esc(rateKind ? rateKind.name : r.rateGiftText || '好评赠卡') : '未开启'}</div>
                       </td>
-                      <td style="font-size:12px;max-width:160px">
-                        <div>附言: ${esc(r.postscript || '无')}</div>
-                        <div style="color:#888">声明: ${r.statementEnabled !== false ? '已启用' : '关闭'}</div>
+                      <td style="font-size:12px;max-width:190px">
+                        <div>模板: <strong>${esc(tpl ? tpl.name : '默认发货模板')}</strong></div>
+                        <div>声明: <span style="color:#0984e3">${r.statementEnabled !== false ? esc(stObj ? stObj.title : (r.statement ? '自定义声明' : '全局声明')) : '已关闭'}</span></div>
+                        <div style="color:#888">附言: ${esc(r.postscript || '无')}</div>
                       </td>
                       <td class="mono">发 ${r.hitCount || 0} / 赠 ${(r.receiveGiftCount || 0) + (r.rateGiftCount || 0)}</td>
                       <td>
@@ -2174,21 +3279,73 @@
     `;
   }
 
-  // ==================== 卡密仓库 4：组合卡种 (groups) ====================
+
+  // ==================== 卡密仓库 4：组合卡种 (groups: list / create) ====================
   function renderGroups() {
+    const sub = state.meta.activeSubView || 'list';
     const list = state.kami.groups;
+
+    if (sub === 'create') {
+      return `
+        <div class="xgj-card">
+          <div class="xgj-card-header">
+            <div class="xgj-card-title">创建组合卡种（多卡种 N+M 捆绑自动发货 · 1:1 复刻闲管家发卡组合）</div>
+            <button class="btn btn-sm" data-sub-nav="list">返回组合列表</button>
+          </div>
+          <div class="form-grid-2">
+            <div class="form-row">
+              <label>组合名称（必填）</label>
+              <input class="xgj-input" id="m-grp-name" placeholder="例如：主卡种 + 赠品福利包" />
+            </div>
+            <div class="form-row">
+              <label>组合发放模式</label>
+              <select class="xgj-select" id="m-grp-type">
+                <option value="normal">按固定配比打包发放全部子卡种</option>
+                <option value="by_qty">按买家购买数量阶梯匹配子卡种</option>
+              </select>
+            </div>
+            <div class="form-row">
+              <label>子卡种 1 与单次发放张数</label>
+              <div style="display:flex;gap:8px">
+                <select class="xgj-select" id="m-grp-k1" style="flex:1">
+                  ${state.kami.kinds.map(k => `<option value="${k.id}">${esc(k.name)}</option>`).join('')}
+                </select>
+                <input class="xgj-input" id="m-grp-c1" type="number" min="1" value="1" style="width:90px" />
+              </div>
+            </div>
+            <div class="form-row">
+              <label>子卡种 2 与单次发放张数</label>
+              <div style="display:flex;gap:8px">
+                <select class="xgj-select" id="m-grp-k2" style="flex:1">
+                  ${state.kami.kinds.map((k, idx) => `<option value="${k.id}" ${idx === 1 ? 'selected' : ''}>${esc(k.name)}</option>`).join('')}
+                </select>
+                <input class="xgj-input" id="m-grp-c2" type="number" min="1" value="1" style="width:90px" />
+              </div>
+            </div>
+          </div>
+          <div class="modal-foot">
+            <button class="btn" data-sub-nav="list">取消</button>
+            <button class="btn btn-primary" id="modal-submit-group">保存组合卡种</button>
+          </div>
+        </div>
+      `;
+    }
+
     return `
       <div class="xgj-filter-bar">
         <div class="filter-group">
           <strong>组合卡种管理（多卡种 N+M 捆绑自动发货）</strong>
         </div>
-        <button class="btn btn-primary" id="btn-new-group">+ 创建组合卡种</button>
+        <div class="filter-group">
+          <button class="btn" data-sub-nav="create">页内创建组合</button>
+          <button class="btn btn-primary" id="btn-new-group">+ 创建组合卡种</button>
+        </div>
       </div>
       <div class="xgj-card">
         <table class="xgj-table">
-          <thead><tr><th>组合编号</th><th>组合名称</th><th>包含子卡种与配比</th><th>累计发放次数</th><th>状态</th><th>操作</th></tr></thead>
+          <thead><tr><th>组合编号</th><th>组合名称</th><th>组合模式</th><th>包含子卡种与配比</th><th>累计发放次数</th><th>状态</th><th>操作</th></tr></thead>
           <tbody>
-            ${list.length === 0 ? `<tr><td colspan="6" style="text-align:center;color:#999;padding:24px">暂无组合卡种，点击右上角「+ 创建组合卡种」可将主卡种与赠品卡种打包一次发放</td></tr>` : list.map(g => {
+            ${list.length === 0 ? `<tr><td colspan="7" style="text-align:center;color:#999;padding:24px">暂无组合卡种，点击右上角「+ 创建组合卡种」可将主卡种与赠品卡种打包一次发放</td></tr>` : list.map(g => {
               const desc = (g.items || []).map(it => {
                 const k = state.kami.kinds.find(x => x.id === it.kindId);
                 return `${k ? k.name : it.kindId} × ${it.count}`;
@@ -2197,6 +3354,7 @@
                 <tr>
                   <td class="mono">${esc(g.id)}</td>
                   <td><strong>${esc(g.name)}</strong></td>
+                  <td><span class="xgj-tag blue">${g.groupType === 'by_qty' ? '按数量阶梯' : '固定打包'}</span></td>
                   <td>${esc(desc)}</td>
                   <td class="mono">${g.dispatchedCount || 0} 次</td>
                   <td><span class="xgj-tag ${g.enabled ? 'green' : 'gray'}">${g.enabled ? '已启用' : '已停用'}</span></td>
@@ -2219,6 +3377,7 @@
     const effType = ['message', 'description', 'shipping', 'autorate'].includes(sub) ? sub : templateTypeFilter;
     const list = state.kami.templates.filter(t => effType === 'ALL' || (t.type || 'message') === effType);
     const typeName = t => ({ message: '发货消息模板', description: '商品详情模板', shipping: '免物流运费模板', autorate: '自动回评模板' }[t] || '发货消息模板');
+    const editingTpl = state.kami.templates.find(x => x.id === editingTemplateId) || {};
 
     return `
       <div class="xgj-filter-bar">
@@ -2229,22 +3388,78 @@
           <button class="btn ${effType === 'shipping' ? 'btn-primary' : ''}" data-sub-nav="shipping">免物流运费模板</button>
           <button class="btn ${effType === 'autorate' ? 'btn-primary' : ''}" data-sub-nav="autorate">自动评价模板</button>
         </div>
-        <button class="btn btn-primary" id="btn-new-template">+ 新建内容模板</button>
+        <div class="filter-group">
+          <button class="btn" id="btn-import-preset-templates">从模板库导入标准模板</button>
+          <button class="btn btn-primary" id="btn-new-template">+ 弹窗新建模板</button>
+        </div>
+      </div>
+
+      <!-- 页内快捷创建/编辑内容模板工作台 -->
+      <div class="xgj-card">
+        <div class="xgj-card-header">
+          <div class="xgj-card-title">${editingTpl.id ? '编辑内容模板：' + esc(editingTpl.name) : '✨ 快速添加内容模板（支持一键插入闲管家全部变量，保存后可在发货设置中直接选择）'}</div>
+        </div>
+        <div class="form-grid-2">
+          <div class="form-row">
+            <label>模板名称</label>
+            <input class="xgj-input" id="page-tpl-name" value="${esc(editingTpl.name || '')}" placeholder="输入模板名称，如：VIP自动秒发消息模板" />
+          </div>
+          <div class="form-row">
+            <label>模板分类与随机池设置</label>
+            <div style="display:flex;gap:10px;align-items:center">
+              <select class="xgj-select" id="page-tpl-type" style="flex:1">
+                <option value="message" ${editingTpl.type === 'message' ? 'selected' : ''}>发货消息模板</option>
+                <option value="description" ${editingTpl.type === 'description' ? 'selected' : ''}>商品详情模板</option>
+                <option value="shipping" ${editingTpl.type === 'shipping' ? 'selected' : ''}>免物流运费模板</option>
+                <option value="autorate" ${editingTpl.type === 'autorate' ? 'selected' : ''}>自动回评模板</option>
+              </select>
+              <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;white-space:nowrap">
+                <input type="checkbox" id="page-tpl-random" ${editingTpl.joinRandom !== false ? 'checked' : ''} />
+                <span>加入随机模板列表</span>
+              </label>
+            </div>
+          </div>
+        </div>
+        <div class="form-row">
+          <label style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px">
+            <span>模板内容（点击变量按钮插入到光标处）</span>
+            <span style="display:inline-flex;gap:4px;flex-wrap:wrap">
+              <button type="button" class="btn btn-sm" data-insert-target="page-tpl-content" data-insert-var="{$订单编号}">+{$订单编号}</button>
+              <button type="button" class="btn btn-sm" data-insert-target="page-tpl-content" data-insert-var="{$商品标题}">+{$商品标题}</button>
+              <button type="button" class="btn btn-sm" data-insert-target="page-tpl-content" data-insert-var="{$实付金额}">+{$实付金额}</button>
+              <button type="button" class="btn btn-sm" data-insert-target="page-tpl-content" data-insert-var="{$购买数量}">+{$购买数量}</button>
+              <button type="button" class="btn btn-sm" data-insert-target="page-tpl-content" data-insert-var="{$卡密信息}">+{$卡密信息}</button>
+              <button type="button" class="btn btn-sm" data-insert-target="page-tpl-content" data-insert-var="{$发货附言}">+{$发货附言}</button>
+              <button type="button" class="btn btn-sm" data-insert-target="page-tpl-content" data-insert-var="{$分段符}">+{$分段符}</button>
+              <button type="button" class="btn btn-sm" data-insert-target="page-tpl-content" data-insert-var="{$换行符}">+{$换行符}</button>
+            </span>
+          </label>
+          <textarea class="xgj-textarea" id="page-tpl-content">${esc(editingTpl.content || '订单号：{$订单编号}\n商品：{$商品标题}\n您的卡密信息：{$卡密信息}\n{$发货附言}')}</textarea>
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px">
+          ${editingTpl.id ? '<button class="btn" id="btn-cancel-page-tpl">取消编辑</button>' : ''}
+          <button class="btn btn-primary" id="btn-save-page-tpl">${editingTpl.id ? '保存模板修改' : '+ 保存新内容模板'}</button>
+        </div>
       </div>
 
       <div class="xgj-card">
         <div class="xgj-card-header">
-          <div class="xgj-card-title">内容模板列表（支持中英文变量：{卡号} {卡密} {订单号} {商品标题} {买家昵称} {实付金额}）</div>
+          <div class="xgj-card-title">已保存内容模板列表（共 ${list.length} 个）</div>
         </div>
         <table class="xgj-table">
-          <thead><tr><th>模板编号</th><th>模板类型</th><th>模板名称</th><th>模板内容预览</th><th>默认</th><th>操作</th></tr></thead>
+          <thead><tr><th>模板编号</th><th>模板类型</th><th>模板名称</th><th>模板内容预览</th><th>随机模板池</th><th>默认</th><th>操作</th></tr></thead>
           <tbody>
             ${list.map(t => `
               <tr>
                 <td class="mono">${esc(t.id)}</td>
                 <td><span class="xgj-tag blue">${esc(typeName(t.type))}</span></td>
                 <td><strong>${esc(t.name)}</strong></td>
-                <td class="mono" style="font-size:12px;max-width:360px">${esc(t.content)}</td>
+                <td class="mono" style="font-size:12px;max-width:340px;white-space:pre-wrap">${esc(t.content)}</td>
+                <td>
+                  <button class="btn btn-sm ${t.joinRandom !== false ? 'btn-primary' : ''}" data-action="kami.template.toggleRandom" data-id="${t.id}">
+                    ${t.joinRandom !== false ? '随机池:开' : '随机池:关'}
+                  </button>
+                </td>
                 <td>${t.isDefault ? '<span class="xgj-tag yellow">默认模板</span>' : `<button class="link-btn" data-action="kami.template.setDefault" data-id="${t.id}">设为默认</button>`}</td>
                 <td>
                   <button class="link-btn" data-action="edit-template" data-id="${t.id}">编辑</button>
@@ -2276,9 +3491,9 @@
       </div>
       <div class="xgj-card">
         <table class="xgj-table">
-          <thead><tr><th>流水号</th><th>触发阶段</th><th>订单号</th><th>买家</th><th>商品标题</th><th>卡种/组合</th><th>发放卡密</th><th>耗时</th><th>时间</th></tr></thead>
+          <thead><tr><th>流水号</th><th>触发阶段</th><th>订单号</th><th>买家</th><th>商品标题</th><th>卡种/组合</th><th>发放卡密</th><th>耗时</th><th>时间</th><th>操作</th></tr></thead>
           <tbody>
-            ${list.length === 0 ? `<tr><td colspan="9" style="text-align:center;color:#999;padding:24px">暂无发货记录</td></tr>` : list.map(r => `
+            ${list.length === 0 ? `<tr><td colspan="10" style="text-align:center;color:#999;padding:24px">暂无发货记录</td></tr>` : list.map(r => `
               <tr>
                 <td class="mono">${esc(r.id)}</td>
                 <td><span class="xgj-tag ${r.stage === 'receive_gift' ? 'blue' : r.stage === 'rate_gift' ? 'orange' : 'green'}">${esc(r.trigger)}</span></td>
@@ -2289,6 +3504,9 @@
                 <td class="mono" style="font-size:12px">${esc(r.cardSummary)}</td>
                 <td class="mono">${r.latencyMs || 1}ms</td>
                 <td style="font-size:12px;color:#888">${esc(r.createdAt)}</td>
+                <td>
+                  ${r.returnedToStock ? '<span class="xgj-tag gray">已退回库</span>' : `<button class="link-btn" data-action="kami.record.returnToKind" data-id="${r.id}">退卡回库</button>`}
+                </td>
               </tr>
             `).join('')}
           </tbody>
@@ -2301,10 +3519,16 @@
   function renderRecycle() {
     const list = state.kami.recycle;
     return `
-      <div class="xgj-card">
-        <div class="xgj-card-header">
-          <div class="xgj-card-title">卡密回收站（共 ${list.length} 张可恢复卡密）</div>
+      <div class="xgj-filter-bar">
+        <div class="filter-group">
+          <strong>卡密回收站（共 ${list.length} 张可恢复卡密）</strong>
         </div>
+        <div class="filter-group">
+          <button class="btn btn-primary" id="btn-recycle-restore-all">一键全部还原回库</button>
+          <button class="btn btn-danger" id="btn-recycle-clear-all">一键清空回收站</button>
+        </div>
+      </div>
+      <div class="xgj-card">
         <table class="xgj-table">
           <thead><tr><th>编号</th><th>原卡种</th><th>卡号</th><th>卡密</th><th>回收原因</th><th>回收时间</th><th>操作</th></tr></thead>
           <tbody>
@@ -2401,24 +3625,76 @@
   }
 
   function renderBuyLimit() {
+    const sub = state.meta.activeSubView || 'list';
     const list = state.common.buyLimits;
+
+    if (sub === 'create') {
+      return `
+        <div class="xgj-card">
+          <div class="xgj-card-header">
+            <div class="xgj-card-title">新增商品限购防刷规则（1:1 复刻闲管家商品限购）</div>
+            <button class="btn btn-sm" data-sub-nav="list">返回限购列表</button>
+          </div>
+          <div class="form-grid-2">
+            <div class="form-row">
+              <label>受保护商品（留空则对全店商品生效）</label>
+              <select class="xgj-select" id="m-bl-productId">
+                <option value="">-- 全店全部商品通用限购 --</option>
+                ${state.sales.products.map(p => `<option value="${p.id}">${esc(p.title)}</option>`).join('')}
+              </select>
+            </div>
+            <div class="form-row">
+              <label>限购统计维度</label>
+              <select class="xgj-select" id="m-bl-limitType">
+                <option value="quantity">按累计购买件数限制</option>
+                <option value="times">按累计下单次数限制</option>
+              </select>
+            </div>
+            <div class="form-row">
+              <label>统计周期</label>
+              <div style="display:flex;gap:8px">
+                <input class="xgj-input" id="m-bl-days" type="number" value="7" style="flex:1" />
+                <select class="xgj-select" id="m-bl-unit" style="width:110px">
+                  <option value="day">天内</option>
+                  <option value="hour">小时内</option>
+                  <option value="minute">分钟内</option>
+                </select>
+              </div>
+            </div>
+            <div class="form-row">
+              <label>最大允许购买上限</label>
+              <input class="xgj-input" id="m-bl-max" type="number" value="1" />
+            </div>
+          </div>
+          <div class="modal-foot">
+            <button class="btn" data-sub-nav="list">取消</button>
+            <button class="btn btn-primary" id="modal-submit-buylimit">保存限购规则</button>
+          </div>
+        </div>
+      `;
+    }
+
     return `
       <div class="xgj-filter-bar">
         <div class="filter-group"><strong>恶意拍单限购防刷策略</strong></div>
-        <button class="btn btn-primary" id="btn-new-buylimit">+ 新增商品限购规则</button>
+        <div class="filter-group">
+          <button class="btn" data-sub-nav="create">页内新增限购</button>
+          <button class="btn btn-primary" id="btn-new-buylimit">+ 新增商品限购规则</button>
+        </div>
       </div>
       <div class="xgj-card">
         <table class="xgj-table">
-          <thead><tr><th>规则ID</th><th>受保护商品</th><th>统计周期</th><th>最大允许购买件数</th><th>已拦截恶意单</th><th>状态</th><th>操作</th></tr></thead>
+          <thead><tr><th>规则ID</th><th>受保护商品</th><th>统计周期</th><th>最大允许上限</th><th>已拦截恶意单</th><th>状态</th><th>操作</th></tr></thead>
           <tbody>
             ${list.length === 0 ? `<tr><td colspan="7" style="text-align:center;color:#999;padding:24px">暂无限购规则</td></tr>` : list.map(r => {
               const prod = state.sales.products.find(p => p.id === r.productId);
+              const unitTxt = r.periodUnit === 'hour' ? '小时' : r.periodUnit === 'minute' ? '分钟' : '天';
               return `
                 <tr>
                   <td class="mono">${esc(r.id)}</td>
-                  <td><strong>${esc(prod ? prod.title : '指定商品')}</strong></td>
-                  <td>${r.periodDays} 天内</td>
-                  <td>最多 <strong>${r.maxQuantity}</strong> 件</td>
+                  <td><strong>${esc(prod ? prod.title : '全店通用商品')}</strong></td>
+                  <td>${r.periodValue || r.periodDays || 7} ${unitTxt}内</td>
+                  <td>最多 <strong>${r.maxQuantity}</strong> ${r.limitType === 'times' ? '次' : '件'}</td>
                   <td class="mono">${r.interceptedCount || 0} 单</td>
                   <td><span class="xgj-tag ${r.enabled ? 'green' : 'gray'}">${r.enabled ? '生效中' : '已暂停'}</span></td>
                   <td>
@@ -2435,23 +3711,88 @@
   }
 
   function renderWorryFree() {
+    const sub = state.meta.activeSubView || 'config';
     const wf = state.common.worryFree || {};
+    const enrolledIds = Array.isArray(wf.enrolledProductIds) ? wf.enrolledProductIds : [];
+
+    if (sub === 'products') {
+      return `
+        <div class="xgj-filter-bar">
+          <div class="filter-group">
+            <button class="btn" data-sub-nav="config">无忧卖托管设置</button>
+            <button class="btn btn-primary" data-sub-nav="products">托管商品列表 (${enrolledIds.length} / ${state.sales.products.length})</button>
+          </div>
+          <div class="filter-group">
+            <button class="btn btn-primary" id="btn-wf-enroll-all">全店商品一键加入无忧卖</button>
+            <button class="btn" id="btn-wf-exit-all">一键全部退出</button>
+          </div>
+        </div>
+        <div class="xgj-card">
+          <div class="xgj-card-header">
+            <div class="xgj-card-title">闲鱼无忧卖托管商品列表（支持单品报名/退出全托管）</div>
+          </div>
+          <table class="xgj-table">
+            <thead><tr><th>宝贝ID</th><th>商品标题</th><th>售价</th><th>库存</th><th>无忧卖托管状态</th><th>操作</th></tr></thead>
+            <tbody>
+              ${state.sales.products.length === 0 ? `<tr><td colspan="6" style="text-align:center;color:#999;padding:24px">暂无在售商品</td></tr>` : state.sales.products.map(p => {
+                const isEnrolled = enrolledIds.includes(p.id) || Boolean(p.worryFreeEnrolled);
+                return `
+                  <tr>
+                    <td class="mono">${esc(p.xianyuItemId || p.id)}</td>
+                    <td><strong>${esc(p.title)}</strong></td>
+                    <td class="price-red">¥${Number(p.price || 0).toFixed(2)}</td>
+                    <td>${p.stock} 件</td>
+                    <td><span class="xgj-tag ${isEnrolled ? 'green' : 'gray'}">${isEnrolled ? '无忧卖托管中' : '未报名'}</span></td>
+                    <td>
+                      ${isEnrolled
+                        ? `<button class="link-btn danger" data-action="common.worryfree.exitProduct" data-id="${p.id}">退出无忧卖</button>`
+                        : `<button class="link-btn" data-action="common.worryfree.enrollProduct" data-id="${p.id}">报名加入无忧卖</button>`}
+                    </td>
+                  </tr>
+                `;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>
+      `;
+    }
+
     return `
+      <div class="xgj-filter-bar">
+        <div class="filter-group">
+          <button class="btn btn-primary" data-sub-nav="config">无忧卖托管设置</button>
+          <button class="btn" data-sub-nav="products">托管商品列表 (${enrolledIds.length} / ${state.sales.products.length})</button>
+        </div>
+        <button class="btn btn-primary" id="btn-save-worryfree">保存无忧卖托管配置</button>
+      </div>
       <div class="xgj-card">
         <div class="xgj-card-header">
           <div class="xgj-card-title">闲鱼无忧卖全托管设置（24小时无人值守店群守护）</div>
+          <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer">
+            <input type="checkbox" id="wf-enabled" ${wf.enabled !== false ? 'checked' : ''} />
+            <strong>开启无忧卖总开关</strong>
+          </label>
         </div>
         <div class="stage-grid">
           <div class="stage-card active-stage">
-            <div class="stage-card-head"><span>1. 售罄秒补库存</span><span class="xgj-tag green">已开启</span></div>
+            <div class="stage-card-head">
+              <span>1. 售罄秒补库存</span>
+              <input type="checkbox" id="wf-autoReplenish" ${wf.autoReplenish !== false ? 'checked' : ''} />
+            </div>
             <p style="color:#666;font-size:12.5px;line-height:1.6">买家拍下导致商品库存归零时，自动根据卡密仓库剩余未售卡密数量秒级回填库存，防止宝贝下架断流。</p>
           </div>
           <div class="stage-card active-stage">
-            <div class="stage-card-head"><span>2. 智能流量擦亮</span><span class="xgj-tag yellow">每日定时</span></div>
+            <div class="stage-card-head">
+              <span>2. 智能流量擦亮</span>
+              <input type="checkbox" id="wf-autoPolish" ${wf.autoPolish !== false ? 'checked' : ''} />
+            </div>
             <p style="color:#666;font-size:12.5px;line-height:1.6">在闲鱼早晚流量高峰自动执行全店在售宝贝擦亮与曝光度提升，保持搜索靠前。</p>
           </div>
           <div class="stage-card active-stage">
-            <div class="stage-card-head"><span>3. 风控与售后兜底</span><span class="xgj-tag blue">实时拦截</span></div>
+            <div class="stage-card-head">
+              <span>3. 风控与售后兜底</span>
+              <input type="checkbox" id="wf-autoRefund" ${wf.autoRefundUnshipped !== false ? 'checked' : ''} />
+            </div>
             <p style="color:#666;font-size:12.5px;line-height:1.6">黑名单风险买家拍下自动阻断发卡；未发货申请仅退款自动秒退，避免店铺纠纷率上升。</p>
           </div>
         </div>
@@ -2460,20 +3801,55 @@
   }
 
   function renderBlacklist() {
+    const sub = state.meta.activeSubView || 'list';
     const list = state.common.blacklist;
+
+    if (sub === 'intercepted') {
+      const blockedOrders = state.sales.orders.filter(o => o.status === 'blocked');
+      return `
+        <div class="xgj-filter-bar">
+          <div class="filter-group">
+            <button class="btn" data-sub-nav="list">黑名单列表 (${list.length})</button>
+            <button class="btn btn-primary" data-sub-nav="intercepted">风控拦截日志 (${blockedOrders.length})</button>
+          </div>
+        </div>
+        <div class="xgj-card">
+          <div class="xgj-card-header"><div class="xgj-card-title">黑名单与限购实时拦截订单日志</div></div>
+          <table class="xgj-table">
+            <thead><tr><th>订单号</th><th>被拦截买家</th><th>商品金额</th><th>拦截原因</th><th>时间</th></tr></thead>
+            <tbody>
+              ${blockedOrders.length === 0 ? `<tr><td colspan="5" style="text-align:center;color:#999;padding:24px">暂无风控拦截订单记录</td></tr>` : blockedOrders.map(o => `
+                <tr>
+                  <td class="mono">${esc(o.orderNo)}</td>
+                  <td><strong>${esc(o.buyerNick)}</strong></td>
+                  <td class="price-red">¥${Number(o.amount || 0).toFixed(2)}</td>
+                  <td><span class="xgj-tag red">${esc(o.sellerRemark || '命中风控拦截')}</span></td>
+                  <td style="font-size:12px;color:#888">${esc(o.createdAt)}</td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        </div>
+      `;
+    }
+
     return `
       <div class="xgj-filter-bar">
-        <div class="filter-group"><strong>买家风控黑名单（命中后自动拦截发卡）</strong></div>
+        <div class="filter-group">
+          <button class="btn btn-primary" data-sub-nav="list">黑名单列表 (${list.length})</button>
+          <button class="btn" data-sub-nav="intercepted">风控拦截日志</button>
+        </div>
         <button class="btn btn-primary" id="btn-new-blacklist">+ 添加黑名单买家</button>
       </div>
       <div class="xgj-card">
         <table class="xgj-table">
-          <thead><tr><th>编号</th><th>风险买家昵称</th><th>拉黑原因</th><th>累计拦截次数</th><th>添加时间</th><th>操作</th></tr></thead>
+          <thead><tr><th>编号</th><th>风险买家昵称</th><th>拦截处理方式</th><th>拉黑原因</th><th>累计拦截次数</th><th>添加时间</th><th>操作</th></tr></thead>
           <tbody>
-            ${list.length === 0 ? `<tr><td colspan="6" style="text-align:center;color:#999;padding:24px">暂无黑名单记录</td></tr>` : list.map(b => `
+            ${list.length === 0 ? `<tr><td colspan="7" style="text-align:center;color:#999;padding:24px">暂无黑名单记录</td></tr>` : list.map(b => `
               <tr>
                 <td class="mono">${esc(b.id)}</td>
                 <td><strong>${esc(b.buyerNick)}</strong></td>
+                <td><span class="xgj-tag red">${b.handleMode === 'manual_ship' ? '转手动发货' : b.handleMode === 'warn_only' ? '仅预警' : '自动阻断发卡'}</span></td>
                 <td>${esc(b.reason)}</td>
                 <td class="mono">${b.interceptedCount || 0} 次</td>
                 <td style="font-size:12px;color:#888">${esc(b.createdAt)}</td>
@@ -2551,6 +3927,122 @@
             `).join('')}
           </tbody>
         </table>
+      </div>
+    `;
+  }
+
+  // ==================== 系统其他 1：系统配置 (settings: general / sound / security) ====================
+  function renderSettings() {
+    const sub = state.meta.activeSubView || 'general';
+    const snd = state.common.soundConfig || {};
+    const sec = state.common.securityConfig || {};
+    const msgCfg = state.common.orderAutoMsgConfig || {};
+
+    if (sub === 'sound') {
+      return `
+        <div class="xgj-filter-bar">
+          <div class="filter-group">
+            <button class="btn" data-sub-nav="general">基础参数设置</button>
+            <button class="btn btn-primary" data-sub-nav="sound">声音提醒配置</button>
+            <button class="btn" data-sub-nav="security">安全密码设置</button>
+          </div>
+          <button class="btn btn-primary" id="btn-save-sound-settings">保存声音配置</button>
+        </div>
+        <div class="xgj-card">
+          <div class="xgj-card-header"><div class="xgj-card-title">系统通知与语音播报提醒设置（1:1 复刻闲管家声音配置）</div></div>
+          <div class="form-grid-2">
+            <label style="display:flex;align-items:center;gap:8px;padding:10px;background:#fafafa;border-radius:6px">
+              <input type="checkbox" id="snd-im" ${snd.imSound !== false ? 'checked' : ''} />
+              <span>买家 IM 新消息声音提醒</span>
+            </label>
+            <label style="display:flex;align-items:center;gap:8px;padding:10px;background:#fafafa;border-radius:6px">
+              <input type="checkbox" id="snd-order" ${snd.orderSound !== false ? 'checked' : ''} />
+              <span>新订单拍下付款语音提醒</span>
+            </label>
+            <label style="display:flex;align-items:center;gap:8px;padding:10px;background:#fafafa;border-radius:6px">
+              <input type="checkbox" id="snd-refund" ${snd.refundSound !== false ? 'checked' : ''} />
+              <span>买家发起售后退款警报音</span>
+            </label>
+            <label style="display:flex;align-items:center;gap:8px;padding:10px;background:#fafafa;border-radius:6px">
+              <input type="checkbox" id="snd-lowstock" ${snd.lowStockSound !== false ? 'checked' : ''} />
+              <span>卡密库存低于预警值提示音</span>
+            </label>
+          </div>
+        </div>
+      `;
+    }
+
+    if (sub === 'security') {
+      return `
+        <div class="xgj-filter-bar">
+          <div class="filter-group">
+            <button class="btn" data-sub-nav="general">基础参数设置</button>
+            <button class="btn" data-sub-nav="sound">声音提醒配置</button>
+            <button class="btn btn-primary" data-sub-nav="security">安全密码设置</button>
+          </div>
+          <button class="btn btn-primary" id="btn-save-security-settings">保存安全设置</button>
+        </div>
+        <div class="xgj-card">
+          <div class="xgj-card-header"><div class="xgj-card-title">敏感操作安全锁与二级密码保护</div></div>
+          <div class="form-grid-2">
+            <label style="display:flex;align-items:center;gap:8px;padding:10px;background:#fafafa;border-radius:6px">
+              <input type="checkbox" id="sec-price" ${sec.verifyOnModifyPrice ? 'checked' : ''} />
+              <span>修改订单金额时需验证安全密码</span>
+            </label>
+            <label style="display:flex;align-items:center;gap:8px;padding:10px;background:#fafafa;border-radius:6px">
+              <input type="checkbox" id="sec-refund" ${sec.verifyOnAgreeRefund ? 'checked' : ''} />
+              <span>手动同意售后退款时需验证安全密码</span>
+            </label>
+            <label style="display:flex;align-items:center;gap:8px;padding:10px;background:#fafafa;border-radius:6px">
+              <input type="checkbox" id="sec-viewcard" ${sec.verifyOnViewCard ? 'checked' : ''} />
+              <span>批量导出/查看明文卡密时需验证安全密码</span>
+            </label>
+          </div>
+        </div>
+      `;
+    }
+
+    return `
+      <div class="xgj-filter-bar">
+        <div class="filter-group">
+          <button class="btn btn-primary" data-sub-nav="general">基础参数设置</button>
+          <button class="btn" data-sub-nav="sound">声音提醒配置</button>
+          <button class="btn" data-sub-nav="security">安全密码设置</button>
+        </div>
+        <button class="btn btn-primary" id="btn-save-general-settings">保存基础设置</button>
+      </div>
+      <div class="xgj-card">
+        <div class="xgj-card-header"><div class="xgj-card-title">订单全生命周期买家关怀消息配置（1:1 复刻闲管家基础设置）</div></div>
+        <div class="form-grid-2">
+          <div class="form-row">
+            <label style="display:inline-flex;align-items:center;gap:6px">
+              <input type="checkbox" id="msg-afterPay" ${msgCfg.afterPayEnabled ? 'checked' : ''} />
+              <span>买家付款后自动发送确认问候语</span>
+            </label>
+            <input class="xgj-input" id="msg-afterPayText" value="${esc(msgCfg.afterPayMsg || '亲，已收到您的订单，系统正在为您自动配卡发货~')}" />
+          </div>
+          <div class="form-row">
+            <label style="display:inline-flex;align-items:center;gap:6px">
+              <input type="checkbox" id="msg-afterShip" ${msgCfg.afterShipEnabled !== false ? 'checked' : ''} />
+              <span>自动发货后引导买家确认收货</span>
+            </label>
+            <input class="xgj-input" id="msg-afterShipText" value="${esc(msgCfg.afterShipMsg || '亲，卡密已发出，核对无误后请点击确认收货哦~')}" />
+          </div>
+          <div class="form-row">
+            <label style="display:inline-flex;align-items:center;gap:6px">
+              <input type="checkbox" id="msg-afterRcv" ${msgCfg.afterReceiveEnabled ? 'checked' : ''} />
+              <span>买家确认收货后自动发送好评返礼提醒</span>
+            </label>
+            <input class="xgj-input" id="msg-afterRcvText" value="${esc(msgCfg.afterReceiveMsg || '感谢确认收货！给个五星好评还能触发自动赠礼哦~')}" />
+          </div>
+          <div class="form-row">
+            <label style="display:inline-flex;align-items:center;gap:6px">
+              <input type="checkbox" id="msg-afterRefund" ${msgCfg.afterRefundApplyEnabled !== false ? 'checked' : ''} />
+              <span>买家申请售后时自动发送安抚话术</span>
+            </label>
+            <input class="xgj-input" id="msg-afterRefundText" value="${esc(msgCfg.afterRefundApplyMsg || '亲，请勿着急，客服正在核实您的订单与卡密状态~')}" />
+          </div>
+        </div>
       </div>
     `;
   }
@@ -2639,6 +4131,7 @@
     `;
   }
 
+
   // ==================== 弹窗渲染系统 (renderModal) ====================
   function renderModal() {
     if (!activeModal) return '';
@@ -2699,139 +4192,52 @@
     }
 
     if (activeModal === 'consignModal') {
-      const existing = state.kami.consignRules.find(r => r.id === editingConsignId) ||
-        (preselectedProductIdForConsign ? state.kami.consignRules.find(r => r.productId === preselectedProductIdForConsign) : null) || {};
-      const prodId = existing.productId || preselectedProductIdForConsign || (state.sales.products[0] && state.sales.products[0].id) || '';
+      const platKey = (state.meta.activeSubView || '').startsWith('taobao') ? 'taobao' : 'xianyu';
       return `
         <div class="modal-backdrop">
-          <div class="modal-card wide">
+          <div class="modal-card wide" style="max-width:980px">
             <div class="modal-head">
-              <h3>配置三段式自动发货设置（付款后发货 + 收货后赠送 + 好评后赠送）</h3>
+              <h3>配置三段式自动发货设置（支持选择/添加内容模板 · 选择/添加发货声明 · 付款/收货/好评全流程）</h3>
+              <button class="btn btn-sm" id="modal-close">关闭</button>
+            </div>
+            ${renderConsignEditorCore(platKey, true)}
+          </div>
+        </div>
+      `;
+    }
+
+    if (activeModal === 'batchEditModal') {
+      return `
+        <div class="modal-backdrop">
+          <div class="modal-card">
+            <div class="modal-head">
+              <h3>批量修改在售商品价格与库存（1:1 复刻闲管家批量改价）</h3>
               <button class="btn btn-sm" id="modal-close">关闭</button>
             </div>
             <div class="form-grid-2">
               <div class="form-row">
-                <label>关联在售商品</label>
-                <select class="xgj-select" id="m-cs-productId">
-                  ${state.sales.products.map(p => `<option value="${p.id}" ${p.id === prodId ? 'selected' : ''}>[${p.platform === 'taobao' ? '淘宝' : '闲鱼'}] ${esc(p.title)}</option>`).join('')}
+                <label>修改维度</label>
+                <select class="xgj-select" id="m-be-mode">
+                  <option value="price">批量修改价格</option>
+                  <option value="stock">批量修改库存</option>
                 </select>
               </div>
               <div class="form-row">
-                <label>规则名称与发货方式</label>
-                <div style="display:flex;gap:8px">
-                  <input class="xgj-input" id="m-cs-name" value="${esc(existing.name || '标准三段式自动发货')}" style="flex:1" />
-                  <select class="xgj-select" id="m-cs-deliveryMode">
-                    <option value="virtual_and_im" ${existing.deliveryMode === 'virtual_and_im' ? 'selected' : ''}>自动发货+聊天发卡</option>
-                    <option value="im_only" ${existing.deliveryMode === 'im_only' ? 'selected' : ''}>仅聊天窗口发卡</option>
-                    <option value="status_only" ${existing.deliveryMode === 'status_only' ? 'selected' : ''}>仅修改发货状态</option>
-                  </select>
-                </div>
+                <label>计算方式</label>
+                <select class="xgj-select" id="m-be-op">
+                  <option value="set">直接设为指定数值</option>
+                  <option value="add">在原数值基础上加减</option>
+                  <option value="percent">按百分比调整 (%)</option>
+                </select>
               </div>
             </div>
-
-            <div class="stage-grid">
-              <!-- 阶段一：付款后发货 -->
-              <div class="stage-card active-stage">
-                <div class="stage-card-head">
-                  <span>阶段一：付款后发货</span>
-                  <input type="checkbox" id="m-cs-paidEnabled" ${existing.paidEnabled !== false ? 'checked' : ''} />
-                </div>
-                <div class="form-row">
-                  <label>内容方式</label>
-                  <select class="xgj-select" id="m-cs-contentMode">
-                    <option value="kind" ${(existing.contentMode || existing.targetType) === 'kind' ? 'selected' : ''}>卡种发卡</option>
-                    <option value="group" ${(existing.contentMode || existing.targetType) === 'group' ? 'selected' : ''}>组合卡种发卡</option>
-                    <option value="text" ${(existing.contentMode || existing.targetType) === 'text' ? 'selected' : ''}>固定文本/网盘口令</option>
-                    <option value="api" ${(existing.contentMode || existing.targetType) === 'api' ? 'selected' : ''}>自定义API接口</option>
-                  </select>
-                </div>
-                <div class="form-row">
-                  <label>选择主发卡种 / 组合</label>
-                  <select class="xgj-select" id="m-cs-targetId">
-                    ${state.kami.kinds.map(k => `<option value="${k.id}" ${existing.targetId === k.id ? 'selected' : ''}>[卡种] ${esc(k.name)}</option>`).join('')}
-                    ${state.kami.groups.map(g => `<option value="${g.id}" ${existing.targetId === g.id ? 'selected' : ''}>[组合] ${esc(g.name)}</option>`).join('')}
-                  </select>
-                </div>
-                <div class="form-row">
-                  <label>发卡数量策略</label>
-                  <select class="xgj-select" id="m-cs-quantityMode">
-                    <option value="match_buy" ${existing.quantityMode !== 'fixed_one' ? 'selected' : ''}>按买家拍下数量发卡</option>
-                    <option value="fixed_one" ${existing.quantityMode === 'fixed_one' ? 'selected' : ''}>固定发放 1 份</option>
-                  </select>
-                </div>
-                <div class="form-row">
-                  <label>发货附言</label>
-                  <input class="xgj-input" id="m-cs-postscript" placeholder="追加在卡密后的附言..." value="${esc(existing.postscript || '')}" />
-                </div>
-              </div>
-
-              <!-- 阶段二：收货后赠送 -->
-              <div class="stage-card ${existing.receiveGiftEnabled ? 'active-stage' : ''}">
-                <div class="stage-card-head">
-                  <span>阶段二：收货后赠送</span>
-                  <input type="checkbox" id="m-cs-receiveGiftEnabled" ${existing.receiveGiftEnabled ? 'checked' : ''} />
-                </div>
-                <div class="form-row">
-                  <label>赠送内容方式</label>
-                  <select class="xgj-select" id="m-cs-receiveGiftType">
-                    <option value="kind" ${existing.receiveGiftType === 'kind' ? 'selected' : ''}>赠送卡种</option>
-                    <option value="text" ${existing.receiveGiftType === 'text' ? 'selected' : ''}>固定赠礼文本</option>
-                  </select>
-                </div>
-                <div class="form-row">
-                  <label>选择收货赠品卡种</label>
-                  <select class="xgj-select" id="m-cs-receiveGiftTargetId">
-                    ${state.kami.kinds.map(k => `<option value="${k.id}" ${existing.receiveGiftTargetId === k.id ? 'selected' : ''}>${esc(k.name)}</option>`).join('')}
-                  </select>
-                </div>
-                <div class="form-row">
-                  <label>固定赠礼文本（选填）</label>
-                  <input class="xgj-input" id="m-cs-receiveGiftText" value="${esc(existing.receiveGiftText || '')}" placeholder="如网盘赠品链接..." />
-                </div>
-                <div class="form-row">
-                  <label>收货赠礼附言</label>
-                  <input class="xgj-input" id="m-cs-receiveGiftPostscript" value="${esc(existing.receiveGiftPostscript || '感谢确认收货！这是您的专属赠礼')}" />
-                </div>
-              </div>
-
-              <!-- 阶段三：好评后赠送 -->
-              <div class="stage-card ${existing.rateGiftEnabled ? 'active-stage' : ''}">
-                <div class="stage-card-head">
-                  <span>阶段三：好评后赠送</span>
-                  <input type="checkbox" id="m-cs-rateGiftEnabled" ${existing.rateGiftEnabled ? 'checked' : ''} />
-                </div>
-                <div class="form-row">
-                  <label>赠送内容方式</label>
-                  <select class="xgj-select" id="m-cs-rateGiftType">
-                    <option value="kind" ${existing.rateGiftType === 'kind' ? 'selected' : ''}>赠送卡种</option>
-                    <option value="text" ${existing.rateGiftType === 'text' ? 'selected' : ''}>固定福利文本</option>
-                  </select>
-                </div>
-                <div class="form-row">
-                  <label>选择好评赠品卡种</label>
-                  <select class="xgj-select" id="m-cs-rateGiftTargetId">
-                    ${state.kami.kinds.map(k => `<option value="${k.id}" ${existing.rateGiftTargetId === k.id ? 'selected' : ''}>${esc(k.name)}</option>`).join('')}
-                  </select>
-                </div>
-                <div class="form-row">
-                  <label>固定福利文本（选填）</label>
-                  <input class="xgj-input" id="m-cs-rateGiftText" value="${esc(existing.rateGiftText || '')}" placeholder="如VIP加赠福利码..." />
-                </div>
-                <div class="form-row">
-                  <label>好评赠礼附言</label>
-                  <input class="xgj-input" id="m-cs-rateGiftPostscript" value="${esc(existing.rateGiftPostscript || '感谢五星好评！这是您的好评返礼')}" />
-                </div>
-              </div>
+            <div class="form-row">
+              <label>目标数值</label>
+              <input class="xgj-input" id="m-be-val" type="number" step="0.1" value="19.9" />
             </div>
-
-            <div class="form-row" style="margin-top:12px">
-              <label>单品专属发货声明（留空则使用平台全局发货声明）</label>
-              <input class="xgj-input" id="m-cs-statement" value="${esc(existing.statement || '')}" placeholder="例如：虚拟商品拍下自动发卡，非卡密问题不支持退换" />
-            </div>
-
             <div class="modal-foot">
               <button class="btn" id="modal-close-2">取消</button>
-              <button class="btn btn-primary" id="modal-submit-consign">保存三段式发货设置</button>
+              <button class="btn btn-primary" id="modal-submit-batch-edit">立即执行批量修改</button>
             </div>
           </div>
         </div>
@@ -3052,12 +4458,28 @@
                 </select>
               </div>
               <div class="form-row">
-                <label>模板名称</label>
-                <input class="xgj-input" id="m-tpl-name" value="${esc(t.name || '')}" />
+                <label>模板名称与随机池</label>
+                <div style="display:flex;gap:8px;align-items:center">
+                  <input class="xgj-input" id="m-tpl-name" value="${esc(t.name || '')}" style="flex:1" />
+                  <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;white-space:nowrap">
+                    <input type="checkbox" id="m-tpl-random" ${t.joinRandom !== false ? 'checked' : ''} />
+                    <span>加入随机池</span>
+                  </label>
+                </div>
               </div>
             </div>
             <div class="form-row">
-              <label>模板内容（可用变量：{card_no} {card_pwd} {order_no} {item_title} {buyer_nick}）</label>
+              <label style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:4px">
+                <span>模板内容（支持闲管家全部变量）</span>
+                <span style="display:inline-flex;gap:4px;flex-wrap:wrap">
+                  <button type="button" class="btn btn-sm" data-insert-target="m-tpl-content" data-insert-var="{$订单编号}">+订单编号</button>
+                  <button type="button" class="btn btn-sm" data-insert-target="m-tpl-content" data-insert-var="{$商品标题}">+商品标题</button>
+                  <button type="button" class="btn btn-sm" data-insert-target="m-tpl-content" data-insert-var="{$实付金额}">+实付金额</button>
+                  <button type="button" class="btn btn-sm" data-insert-target="m-tpl-content" data-insert-var="{$购买数量}">+购买数量</button>
+                  <button type="button" class="btn btn-sm" data-insert-target="m-tpl-content" data-insert-var="{$卡密信息}">+卡密信息</button>
+                  <button type="button" class="btn btn-sm" data-insert-target="m-tpl-content" data-insert-var="{$发货附言}">+发货附言</button>
+                </span>
+              </label>
               <textarea class="xgj-textarea" id="m-tpl-content">${esc(t.content || '订单 {order_no}｜卡号：{card_no}｜卡密：{card_pwd}')}</textarea>
             </div>
             <div class="modal-foot">
@@ -3167,6 +4589,14 @@
           <div class="modal-card">
             <div class="modal-head"><h3>添加风控黑名单买家</h3><button class="btn btn-sm" id="modal-close">关闭</button></div>
             <div class="form-row"><label>买家昵称</label><input class="xgj-input" id="m-bk-nick" /></div>
+            <div class="form-row">
+              <label>拦截处理方式</label>
+              <select class="xgj-select" id="m-bk-mode">
+                <option value="close_order">拍下自动阻断发卡并标记拦截</option>
+                <option value="manual_ship">转为人工审核发货</option>
+                <option value="warn_only">仅标记风控预警</option>
+              </select>
+            </div>
             <div class="form-row"><label>拉黑原因</label><input class="xgj-input" id="m-bk-reason" value="恶意仅退款/同行刷单" /></div>
             <div class="modal-foot">
               <button class="btn" id="modal-close-2">取消</button>
@@ -3266,7 +4696,8 @@
     if (vw === 'worryfree') return renderWorryFree();
     if (vw === 'blacklist') return renderBlacklist();
     if (vw === 'forms') return renderForms();
-    if (vw === 'automation' || vw === 'settings') return renderAutomation();
+    if (vw === 'automation') return renderAutomation();
+    if (vw === 'settings') return renderSettings();
     if (vw === 'accounts') return renderAccounts();
     if (vw === 'logs') return renderLogs();
     if (vw === 'portability') return renderPortability();
@@ -3315,10 +4746,15 @@
 
   function bindEvents() {
     const qAll = sel => Array.from(document.querySelectorAll(sel) || []);
+    const bindClick = (id, fn) => {
+      const el = document.getElementById(id);
+      if (el) el.onclick = fn;
+    };
 
     qAll('[data-nav]').forEach(el => {
       el.onclick = () => {
         const [section, view, subView] = el.getAttribute('data-nav').split(':');
+        consignDraft = null;
         execDispatch('nav.set', { section, view, subView: subView || 'all' });
       };
     });
@@ -3326,106 +4762,132 @@
     qAll('[data-sub-nav]').forEach(el => {
       el.onclick = () => {
         const subView = el.getAttribute('data-sub-nav');
-        if (state.meta.activeView === 'kinds' && subView === 'create') {
-          editingKindId = '';
-          activeModal = 'kindModal';
-          render();
-          return;
-        }
         if (state.meta.activeView === 'consign' && (subView === 'xianyu-edit' || subView === 'taobao-edit')) {
           editingConsignId = '';
           preselectedProductIdForConsign = '';
-          activeModal = 'consignModal';
-          render();
-          return;
+          consignDraft = null;
         }
-        if (state.meta.activeView === 'groups' && subView === 'create') {
-          activeModal = 'groupModal';
-          render();
-          return;
-        }
-        if (state.meta.activeView === 'buylimit' && subView === 'create') {
-          activeModal = 'buyLimitModal';
-          render();
-          return;
-        }
-        execDispatch('nav.set', { subView });
+        execDispatch('nav.set', {
+          section: state.meta.activeSection,
+          view: state.meta.activeView,
+          subView
+        });
       };
     });
 
     qAll('[data-plat-scope]').forEach(el => {
       el.onclick = () => {
-        execDispatch('nav.set', { platformScope: el.getAttribute('data-plat-scope') });
+        execDispatch('meta.setPlatformScope', { platformScope: el.getAttribute('data-plat-scope') });
       };
     });
 
-    const foldBtn = document.getElementById('btn-toggle-sec-nav');
-    if (foldBtn) {
-      foldBtn.onclick = () => {
-        secNavCollapsed = !secNavCollapsed;
-        render();
+    // 变量快捷插入按钮
+    qAll('[data-insert-target]').forEach(el => {
+      el.onclick = () => {
+        const targetId = el.getAttribute('data-insert-target');
+        const varText = el.getAttribute('data-insert-var') || '';
+        const input = document.getElementById(targetId);
+        if (input) {
+          input.value = (input.value || '') + varText;
+          syncConsignDraftFromDom();
+          if (targetId === 'm-cs-statement') render();
+        }
       };
-    }
+    });
 
-    const bindClick = (id, fn) => {
-      const el = document.getElementById(id);
-      if (el) el.onclick = fn;
-    };
+    bindClick('btn-toggle-sec-nav', () => {
+      secNavCollapsed = !secNavCollapsed;
+      render();
+    });
 
+    // 顶栏与总览按钮
     bindClick('top-btn-qr-xianyu', () => openQrModal('xianyu'));
     bindClick('top-btn-qr-taobao', () => openQrModal('taobao'));
+    bindClick('top-btn-sync-all', () => syncShopWithRemote('ALL'));
     bindClick('btn-ov-qr-xianyu', () => openQrModal('xianyu'));
     bindClick('btn-ov-qr-taobao', () => openQrModal('taobao'));
     bindClick('btn-empty-qr-xianyu', () => openQrModal('xianyu'));
+    bindClick('btn-ov-sync', () => syncShopWithRemote('ALL'));
     bindClick('btn-shop-qr-xianyu', () => openQrModal('xianyu'));
     bindClick('btn-shop-qr-taobao', () => openQrModal('taobao'));
-
-    bindClick('top-btn-sync-all', () => syncShopWithRemote('ALL'));
-    bindClick('btn-ov-sync', () => syncShopWithRemote('ALL'));
     bindClick('btn-shop-sync-all', () => syncShopWithRemote('ALL'));
-    bindClick('btn-sync-shop-items', () => syncShopWithRemote('ALL'));
 
-    bindClick('modal-close', () => { stopQrPolling(); activeModal = null; render(); });
-    bindClick('modal-close-2', () => { stopQrPolling(); activeModal = null; render(); });
+    // 扫码弹窗事件
+    bindClick('modal-close', () => { stopQrPolling(); activeModal = null; consignDraft = null; render(); });
+    bindClick('modal-close-2', () => { stopQrPolling(); activeModal = null; consignDraft = null; render(); });
     bindClick('btn-refresh-qr', () => initQrSession(qrModalState.platform));
     bindClick('btn-switch-platform-qr', () => initQrSession(qrModalState.platform === 'taobao' ? 'xianyu' : 'taobao'));
     bindClick('tab-qr-mode', () => { qrModalState.mode = 'qr'; render(); });
-    bindClick('tab-cookie-mode', () => { stopQrPolling(); qrModalState.mode = 'cookie'; render(); });
+    bindClick('tab-cookie-mode', () => { qrModalState.mode = 'cookie'; render(); });
     bindClick('modal-submit-qr-auth', () => completeQrAuthorizationAndSync());
 
-    // 商品筛选与新建
+    // 商品筛选与批量操作
     const prodShopSel = document.getElementById('filter-prod-shop');
     if (prodShopSel) prodShopSel.onchange = () => { prodShopFilter = prodShopSel.value; render(); };
+
+    const specProdSel = document.getElementById('spec-prod-select');
+    if (specProdSel) specProdSel.onchange = () => { selectedSpecProductId = specProdSel.value; render(); };
+
+    bindClick('btn-save-prod-spec', () => {
+      const prodSel = document.getElementById('spec-prod-select');
+      const productId = (prodSel && prodSel.value) || (state.sales.products[0] && state.sales.products[0].id);
+      const name = (document.getElementById('sp-sku-name') || {}).value;
+      const price = (document.getElementById('sp-sku-price') || {}).value;
+      const stock = (document.getElementById('sp-sku-stock') || {}).value;
+      const kindId = (document.getElementById('sp-sku-kindId') || {}).value;
+      if (productId && name) {
+        execDispatch('product.spec.save', { productId, name, price, stock, kindId });
+      }
+    });
+
     bindClick('btn-prod-query', () => {
       const inp = document.getElementById('global-search-input');
-      if (inp) searchQuery = inp.value.trim();
+      searchQuery = inp ? inp.value.trim() : '';
       render();
     });
-    bindClick('btn-prod-reset', () => { searchQuery = ''; prodShopFilter = 'ALL'; render(); });
-    bindClick('btn-new-product', () => { editingProductId = ''; activeModal = 'productModal'; render(); });
-    bindClick('btn-batch-polish-all', () => execDispatch('product.batchAction', { batchType: 'polish' }));
-    bindClick('btn-batch-online-all', () => execDispatch('product.batchAction', { batchType: 'online' }));
-    bindClick('btn-batch-offline-all', () => execDispatch('product.batchAction', { batchType: 'offline' }));
-
-    qAll('.prod-bind-kind-select').forEach(sel => {
-      sel.onchange = () => execDispatch('product.bindKind', { id: sel.getAttribute('data-id'), kindId: sel.value });
+    bindClick('btn-prod-reset', () => {
+      searchQuery = '';
+      prodShopFilter = 'ALL';
+      render();
     });
 
-    // 循环发布与自动上下架保存
+    const ordSearchInp = document.getElementById('order-search-input');
+    if (ordSearchInp) {
+      ordSearchInp.onchange = () => { searchQuery = ordSearchInp.value.trim(); render(); };
+    }
+
+    bindClick('btn-new-product', () => { editingProductId = ''; activeModal = 'productModal'; render(); });
+    bindClick('btn-open-batch-edit', () => { activeModal = 'batchEditModal'; render(); });
+    bindClick('modal-submit-batch-edit', () => {
+      const mode = (document.getElementById('m-be-mode') || {}).value;
+      const operator = (document.getElementById('m-be-op') || {}).value;
+      const value = (document.getElementById('m-be-val') || {}).value;
+      activeModal = null;
+      execDispatch('product.batchEdit', { mode, operator, value });
+    });
+    bindClick('btn-batch-polish-all', () => execDispatch('product.batchPolish', {}));
+    bindClick('btn-batch-online-all', () => execDispatch('product.batchOnline', { online: true }));
+    bindClick('btn-batch-offline-all', () => execDispatch('product.batchOnline', { online: false }));
+
+    // 循环发布 / 自动上下架 / 运费模板 / 地址库 / 自动退款 / 搬家
     bindClick('btn-save-republish', () => {
       const productId = (document.getElementById('rp-productId') || {}).value;
       const intervalHours = (document.getElementById('rp-hours') || {}).value;
       const timeWindow = (document.getElementById('rp-window') || {}).value;
-      execDispatch('product.republish.save', { productId, intervalHours, timeWindow });
+      execDispatch('product.republish.save', { productId, intervalHours, timeWindow, deleteOld: true });
     });
     bindClick('btn-save-automatic', () => {
       const name = (document.getElementById('at-name') || {}).value;
       const upTime = (document.getElementById('at-up') || {}).value;
       const downTime = (document.getElementById('at-down') || {}).value;
-      execDispatch('product.automatic.save', { name, upTime, downTime });
+      execDispatch('product.automatic.save', { name, upTime, downTime, autoRestock: true });
     });
-
-    // 运费模板 / 地址库 / 自动售后 / 搬家 / 子账号
+    bindClick('btn-save-addr-change', () => {
+      const orderNo = (document.getElementById('ac-orderNo') || {}).value;
+      const buyerNick = (document.getElementById('ac-buyerNick') || {}).value;
+      const newAddress = (document.getElementById('ac-newAddr') || {}).value;
+      execDispatch('order.addressChange.create', { orderNo, buyerNick, newAddress });
+    });
     bindClick('btn-save-freight', () => {
       const name = (document.getElementById('ft-name') || {}).value;
       const fee = (document.getElementById('ft-fee') || {}).value;
@@ -3440,8 +4902,11 @@
     });
     bindClick('btn-save-auto-refund', () => {
       const name = (document.getElementById('af-name') || {}).value;
+      const actionType = (document.getElementById('af-actionType') || {}).value;
+      const shipStatus = (document.getElementById('af-shipStatus') || {}).value;
       const maxAmount = (document.getElementById('af-max') || {}).value;
-      execDispatch('refund.autoConfig.save', { name, maxAmount });
+      const autoReturnCard = Boolean((document.getElementById('af-returnCard') || {}).checked);
+      execDispatch('refund.autoConfig.save', { name, actionType, shipStatus, maxAmount, autoReturnCard });
     });
     bindClick('btn-submit-transfer', () => {
       const btn = document.getElementById('btn-submit-transfer');
@@ -3478,25 +4943,243 @@
       const name = (document.getElementById('new-cat-name') || {}).value;
       if (name) execDispatch('kami.category.create', { name });
     });
+    bindClick('btn-recycle-restore-all', () => execDispatch('kami.recycle.restoreAll', {}));
+    bindClick('btn-recycle-clear-all', () => execDispatch('kami.recycle.clearAll', {}));
 
     const stockKindSel = document.getElementById('filter-stock-kind');
     if (stockKindSel) stockKindSel.onchange = () => { stockKindFilter = stockKindSel.value; render(); };
 
-    // 发货设置与声明
-    bindClick('btn-new-consign-rule', () => { editingConsignId = ''; preselectedProductIdForConsign = ''; activeModal = 'consignModal'; render(); });
-    bindClick('btn-save-global-stmt', () => {
-      const btn = document.getElementById('btn-save-global-stmt');
-      const platform = btn ? btn.getAttribute('data-platform') : 'xianyu';
-      const enabled = (document.getElementById('stmt-enabled') || {}).checked;
-      const content = (document.getElementById('stmt-content') || {}).value;
-      execDispatch('kami.statement.save', { platform, enabled, content });
-      statusNotice = '已保存全局发货声明';
+    // ==================== 发货设置：模板选择与新建、发货声明选择与新建、卡种新建 ====================
+    bindClick('btn-new-consign-rule', () => {
+      editingConsignId = '';
+      preselectedProductIdForConsign = '';
+      consignDraft = null;
+      activeModal = 'consignModal';
+      render();
+    });
+    bindClick('btn-page-edit-consign', () => {
+      const btn = document.getElementById('btn-page-edit-consign');
+      const plat = btn ? btn.getAttribute('data-platform') : 'xianyu';
+      editingConsignId = '';
+      preselectedProductIdForConsign = '';
+      consignDraft = null;
+      execDispatch('nav.set', { section: 'kami', view: 'consign', subView: plat === 'taobao' ? 'taobao-edit' : 'xianyu-edit' });
+    });
+    bindClick('btn-cancel-page-consign', () => {
+      const isTb = (state.meta.activeSubView || '').startsWith('taobao');
+      consignDraft = null;
+      execDispatch('nav.set', { section: 'kami', view: 'consign', subView: isTb ? 'taobao-list' : 'xianyu-list' });
+    });
+    bindClick('btn-sync-postscript-all', () => {
+      statusNotice = '已将默认发货附言同步至当前平台全部发货规则';
       render();
     });
 
-    // 组合 / 模板 / 自动回复 / 限购 / 黑名单
+    // 切换内联「+ 添加内容模板」面板
+    const toggleInlineTplFn = () => {
+      syncConsignDraftFromDom();
+      showInlineAddTpl = !showInlineAddTpl;
+      render();
+    };
+    bindClick('btn-inline-toggle-add-tpl', toggleInlineTplFn);
+    bindClick('btn-stage1-add-tpl', () => { syncConsignDraftFromDom(); showInlineAddTpl = true; render(); });
+    bindClick('btn-stage2-add-tpl', () => { syncConsignDraftFromDom(); showInlineAddTpl = true; render(); });
+    bindClick('btn-stage3-add-tpl', () => { syncConsignDraftFromDom(); showInlineAddTpl = true; render(); });
+    bindClick('btn-close-inline-tpl', () => { syncConsignDraftFromDom(); showInlineAddTpl = false; render(); });
+
+    bindClick('btn-inline-save-tpl', () => {
+      syncConsignDraftFromDom();
+      const name = ((document.getElementById('inline-tpl-name') || {}).value || '').trim() || '自定义发货模板';
+      const type = (document.getElementById('inline-tpl-type') || {}).value || 'message';
+      const content = ((document.getElementById('inline-tpl-content') || {}).value || '').trim();
+      const joinRandom = Boolean((document.getElementById('inline-tpl-random') || {}).checked);
+      const res = Engine.dispatch(state, 'kami.template.create', { name, type, content, joinRandom });
+      if (res && res.ok && res.template) {
+        const d = getConsignDraft();
+        d.templateId = res.template.id;
+        showInlineAddTpl = false;
+        statusNotice = '已新建内容模板 [' + res.template.name + '] 并在当前发货设置中自动选中';
+        saveState();
+        render();
+      }
+    });
+
+    // 切换内联「+ 添加发货声明」面板
+    const toggleInlineStmtFn = () => {
+      syncConsignDraftFromDom();
+      showInlineAddStmt = !showInlineAddStmt;
+      render();
+    };
+    bindClick('btn-inline-toggle-add-stmt', toggleInlineStmtFn);
+    bindClick('btn-stmt-bar-add', () => { syncConsignDraftFromDom(); showInlineAddStmt = true; render(); });
+    bindClick('btn-close-inline-stmt', () => { syncConsignDraftFromDom(); showInlineAddStmt = false; render(); });
+
+    bindClick('btn-inline-save-stmt', () => {
+      syncConsignDraftFromDom();
+      const d = getConsignDraft();
+      const title = ((document.getElementById('inline-stmt-title') || {}).value || '').trim() || '自定义防骗与售后免责声明';
+      const position = (document.getElementById('inline-stmt-position') || {}).value || 'bottom';
+      const content = ((document.getElementById('inline-stmt-content') || {}).value || '').trim();
+      const isDefault = Boolean((document.getElementById('inline-stmt-default') || {}).checked);
+      const res = Engine.dispatch(state, 'kami.statement.create', {
+        title,
+        platform: d.platform || 'all',
+        position,
+        content,
+        isDefault,
+        enabled: true
+      });
+      if (res && res.ok && res.statement) {
+        d.statementEnabled = true;
+        d.statementId = res.statement.id;
+        d.statement = res.statement.content;
+        showInlineAddStmt = false;
+        statusNotice = '已添加发货声明 [' + res.statement.title + '] 并在当前发货设置中选中';
+        saveState();
+        render();
+      }
+    });
+
+    // 切换内联「+ 快速新建卡种」面板
+    bindClick('btn-inline-toggle-add-kind', () => { syncConsignDraftFromDom(); showInlineAddKind = !showInlineAddKind; render(); });
+    bindClick('btn-stage1-add-kind', () => { syncConsignDraftFromDom(); showInlineAddKind = true; render(); });
+    bindClick('btn-close-inline-kind', () => { syncConsignDraftFromDom(); showInlineAddKind = false; render(); });
+
+    bindClick('btn-inline-save-kind', () => {
+      syncConsignDraftFromDom();
+      const name = ((document.getElementById('inline-kind-name') || {}).value || '').trim() || '新建自动发卡卡种';
+      const type = (document.getElementById('inline-kind-type') || {}).value || 'fixed';
+      const rawCards = ((document.getElementById('inline-kind-cards') || {}).value || '').trim();
+      const res = Engine.dispatch(state, 'kami.kind.create', {
+        name,
+        type,
+        fixedText: type === 'text' ? rawCards : ''
+      });
+      if (res && res.ok && res.kind) {
+        if (rawCards && type !== 'text') {
+          Engine.dispatch(state, 'kami.stock.import', { kindId: res.kind.id, rawText: rawCards });
+        }
+        const d = getConsignDraft();
+        d.targetId = res.kind.id;
+        showInlineAddKind = false;
+        statusNotice = '已新建卡种 [' + res.kind.name + '] 并绑定到当前发货规则';
+        saveState();
+        render();
+      }
+    });
+
+    // 发货设置下拉框联动实时预览
+    const csTplSel = document.getElementById('m-cs-templateId');
+    if (csTplSel) {
+      csTplSel.onchange = () => {
+        syncConsignDraftFromDom();
+        render();
+      };
+    }
+    const csStmtSel = document.getElementById('m-cs-statementId');
+    if (csStmtSel) {
+      csStmtSel.onchange = () => {
+        syncConsignDraftFromDom();
+        const d = getConsignDraft();
+        const found = (state.kami.statementList || []).find(s => s.id === csStmtSel.value);
+        if (found) {
+          d.statementEnabled = true;
+          d.statement = found.content;
+        }
+        render();
+      };
+    }
+    const csStmtChk = document.getElementById('m-cs-statementEnabled');
+    if (csStmtChk) {
+      csStmtChk.onchange = () => {
+        syncConsignDraftFromDom();
+        render();
+      };
+    }
+    const csAgainChk = document.getElementById('m-cs-againSend');
+    if (csAgainChk) {
+      csAgainChk.onchange = () => {
+        syncConsignDraftFromDom();
+        render();
+      };
+    }
+
+    bindClick('btn-fill-default-stmt', () => {
+      syncConsignDraftFromDom();
+      const d = getConsignDraft();
+      const platStmt = (state.kami.statements && state.kami.statements[d.platform || 'xianyu']) || {};
+      d.statementEnabled = true;
+      d.statement = platStmt.content || '【防骗与售后声明】订单 {$订单编号} 为自动发货虚拟数字商品，一经发出非卡密本身问题不支持退换。确认收货链接：{$发货确认链接}';
+      render();
+    });
+
+    // 全局发货声明与声明模板库操作
+    bindClick('btn-save-global-stmt', () => {
+      const btn = document.getElementById('btn-save-global-stmt');
+      const platform = btn ? btn.getAttribute('data-platform') : 'xianyu';
+      const enabled = Boolean((document.getElementById('stmt-enabled') || {}).checked);
+      const effectType = (document.getElementById('stmt-effectType') || {}).value || 'all';
+      const position = (document.getElementById('stmt-position') || {}).value || 'bottom';
+      const content = (document.getElementById('stmt-content') || {}).value;
+      execDispatch('kami.statement.save', { platform, enabled, effectType, position, content });
+      statusNotice = '已保存全局发货声明配置';
+      render();
+    });
+
+    bindClick('btn-restore-default-stmt', () => {
+      const inp = document.getElementById('stmt-content');
+      if (inp) {
+        inp.value = '【防骗与售后声明】订单 {$订单编号} 为自动发货虚拟数字商品，请勿将卡密泄露给他人。确认收货链接：{$发货确认链接}';
+      }
+    });
+
+    bindClick('btn-add-stmt-item', () => {
+      const title = ((document.getElementById('lib-stmt-title') || {}).value || '').trim();
+      const platform = (document.getElementById('lib-stmt-platform') || {}).value || 'all';
+      const position = (document.getElementById('lib-stmt-position') || {}).value || 'bottom';
+      const content = ((document.getElementById('lib-stmt-content') || {}).value || '').trim();
+      const isDefault = Boolean((document.getElementById('lib-stmt-default') || {}).checked);
+      if (editingStmtId) {
+        const id = editingStmtId;
+        editingStmtId = '';
+        execDispatch('kami.statement.update', { id, title, platform, position, content, isDefault });
+      } else {
+        execDispatch('kami.statement.create', { title: title || '标准虚拟商品发货声明', platform, position, content, isDefault });
+      }
+      statusNotice = '已保存发货声明至模板库';
+      render();
+    });
+
+    bindClick('btn-cancel-edit-stmt', () => {
+      editingStmtId = '';
+      render();
+    });
+
+    // 组合 / 模板 / 自动回复 / 限购 / 黑名单 / 无忧卖 / 系统设置
     bindClick('btn-new-group', () => { activeModal = 'groupModal'; render(); });
     bindClick('btn-new-template', () => { editingTemplateId = ''; activeModal = 'templateModal'; render(); });
+    bindClick('btn-import-preset-templates', () => {
+      execDispatch('kami.template.importPresets', {});
+      statusNotice = '已从闲管家标准模板库导入预设模板';
+      render();
+    });
+    bindClick('btn-save-page-tpl', () => {
+      const name = ((document.getElementById('page-tpl-name') || {}).value || '').trim() || '自定义发货消息模板';
+      const type = (document.getElementById('page-tpl-type') || {}).value || 'message';
+      const content = ((document.getElementById('page-tpl-content') || {}).value || '').trim();
+      const joinRandom = Boolean((document.getElementById('page-tpl-random') || {}).checked);
+      if (editingTemplateId) {
+        const id = editingTemplateId;
+        editingTemplateId = '';
+        execDispatch('kami.template.update', { id, name, type, content, joinRandom });
+      } else {
+        execDispatch('kami.template.create', { name, type, content, joinRandom });
+      }
+      statusNotice = '已保存内容模板';
+      render();
+    });
+    bindClick('btn-cancel-page-tpl', () => { editingTemplateId = ''; render(); });
+
     bindClick('btn-new-autoreply', () => { activeModal = 'autoReplyModal'; render(); });
     bindClick('btn-import-preset-autoreply', () => execDispatch('common.autoreply.importPresets'));
     bindClick('btn-test-autoreply', () => {
@@ -3508,14 +5191,70 @@
     bindClick('btn-new-buylimit', () => { activeModal = 'buyLimitModal'; render(); });
     bindClick('btn-new-blacklist', () => { activeModal = 'blacklistModal'; render(); });
 
-    // 弹窗表单提交
+    bindClick('btn-save-worryfree', () => {
+      const enabled = Boolean((document.getElementById('wf-enabled') || {}).checked);
+      const autoReplenish = Boolean((document.getElementById('wf-autoReplenish') || {}).checked);
+      const autoPolish = Boolean((document.getElementById('wf-autoPolish') || {}).checked);
+      const autoRefundUnshipped = Boolean((document.getElementById('wf-autoRefund') || {}).checked);
+      execDispatch('common.worryfree.save', { enabled, autoReplenish, autoPolish, autoRefundUnshipped });
+      statusNotice = '已保存闲鱼无忧卖全托管设置';
+      render();
+    });
+    bindClick('btn-wf-enroll-all', () => execDispatch('common.worryfree.batchAction', { action: 'enroll' }));
+    bindClick('btn-wf-exit-all', () => execDispatch('common.worryfree.batchAction', { action: 'exit' }));
+
+    bindClick('btn-save-general-settings', () => {
+      execDispatch('settings.dispose.save', {
+        orderAutoMsgConfig: {
+          afterPayEnabled: Boolean((document.getElementById('msg-afterPay') || {}).checked),
+          afterPayMsg: (document.getElementById('msg-afterPayText') || {}).value,
+          afterShipEnabled: Boolean((document.getElementById('msg-afterShip') || {}).checked),
+          afterShipMsg: (document.getElementById('msg-afterShipText') || {}).value,
+          afterReceiveEnabled: Boolean((document.getElementById('msg-afterRcv') || {}).checked),
+          afterReceiveMsg: (document.getElementById('msg-afterRcvText') || {}).value,
+          afterRefundApplyEnabled: Boolean((document.getElementById('msg-afterRefund') || {}).checked),
+          afterRefundApplyMsg: (document.getElementById('msg-afterRefundText') || {}).value
+        }
+      });
+      statusNotice = '已保存基础订单消息设置';
+      render();
+    });
+    bindClick('btn-save-sound-settings', () => {
+      execDispatch('settings.dispose.save', {
+        soundConfig: {
+          imSound: Boolean((document.getElementById('snd-im') || {}).checked),
+          orderSound: Boolean((document.getElementById('snd-order') || {}).checked),
+          refundSound: Boolean((document.getElementById('snd-refund') || {}).checked),
+          lowStockSound: Boolean((document.getElementById('snd-lowstock') || {}).checked)
+        }
+      });
+      statusNotice = '已保存声音提醒配置';
+      render();
+    });
+    bindClick('btn-save-security-settings', () => {
+      execDispatch('settings.dispose.save', {
+        securityConfig: {
+          verifyOnModifyPrice: Boolean((document.getElementById('sec-price') || {}).checked),
+          verifyOnAgreeRefund: Boolean((document.getElementById('sec-refund') || {}).checked),
+          verifyOnViewCard: Boolean((document.getElementById('sec-viewcard') || {}).checked)
+        }
+      });
+      statusNotice = '已保存安全密码保护配置';
+      render();
+    });
+
+    // 弹窗及页内表单提交
     bindClick('modal-submit-kind', () => {
       const payload = {
         id: editingKindId || undefined,
         name: (document.getElementById('m-kind-name') || {}).value,
+        aliasName: (document.getElementById('m-kind-alias') || {}).value,
         category: (document.getElementById('m-kind-category') || {}).value,
         type: (document.getElementById('m-kind-type') || {}).value,
         dispatchOrder: (document.getElementById('m-kind-order') || {}).value,
+        numPrefix: (document.getElementById('m-kind-numPrefix') || {}).value,
+        pwdPrefix: (document.getElementById('m-kind-pwdPrefix') || {}).value,
+        separator: (document.getElementById('m-kind-separator') || {}).value,
         warnThreshold: (document.getElementById('m-kind-warn') || {}).value,
         cost: (document.getElementById('m-kind-cost') || {}).value,
         fixedText: (document.getElementById('m-kind-extra') || {}).value,
@@ -3523,6 +5262,9 @@
       };
       activeModal = null;
       execDispatch(editingKindId ? 'kami.kind.update' : 'kami.kind.create', payload);
+      if (state.meta.activeView === 'kinds' && state.meta.activeSubView === 'create') {
+        execDispatch('nav.set', { section: 'kami', view: 'kinds', subView: 'list' });
+      }
     });
 
     bindClick('modal-submit-import', () => {
@@ -3530,6 +5272,9 @@
       const rawText = (document.getElementById('m-imp-raw') || {}).value;
       activeModal = null;
       execDispatch('kami.stock.import', { kindId, rawText });
+      if (state.meta.activeView === 'stock' && state.meta.activeSubView === 'import') {
+        execDispatch('nav.set', { section: 'kami', view: 'stock', subView: 'all' });
+      }
     });
 
     bindClick('modal-submit-take', () => {
@@ -3540,35 +5285,28 @@
       const res = execDispatch('kami.stock.take', { kindId, count, buyerNick });
       if (res && res.ok) {
         lastTakenCardsText = res.text;
-        render();
+        if (state.meta.activeView === 'stock' && state.meta.activeSubView === 'take') {
+          execDispatch('nav.set', { section: 'kami', view: 'stock', subView: 'all' });
+        } else {
+          render();
+        }
       }
     });
 
     bindClick('modal-submit-consign', () => {
-      const payload = {
-        id: editingConsignId || undefined,
-        productId: (document.getElementById('m-cs-productId') || {}).value,
-        name: (document.getElementById('m-cs-name') || {}).value,
-        deliveryMode: (document.getElementById('m-cs-deliveryMode') || {}).value,
-        paidEnabled: Boolean((document.getElementById('m-cs-paidEnabled') || {}).checked),
-        contentMode: (document.getElementById('m-cs-contentMode') || {}).value,
-        targetId: (document.getElementById('m-cs-targetId') || {}).value,
-        quantityMode: (document.getElementById('m-cs-quantityMode') || {}).value,
-        postscript: (document.getElementById('m-cs-postscript') || {}).value,
-        receiveGiftEnabled: Boolean((document.getElementById('m-cs-receiveGiftEnabled') || {}).checked),
-        receiveGiftType: (document.getElementById('m-cs-receiveGiftType') || {}).value,
-        receiveGiftTargetId: (document.getElementById('m-cs-receiveGiftTargetId') || {}).value,
-        receiveGiftText: (document.getElementById('m-cs-receiveGiftText') || {}).value,
-        receiveGiftPostscript: (document.getElementById('m-cs-receiveGiftPostscript') || {}).value,
-        rateGiftEnabled: Boolean((document.getElementById('m-cs-rateGiftEnabled') || {}).checked),
-        rateGiftType: (document.getElementById('m-cs-rateGiftType') || {}).value,
-        rateGiftTargetId: (document.getElementById('m-cs-rateGiftTargetId') || {}).value,
-        rateGiftText: (document.getElementById('m-cs-rateGiftText') || {}).value,
-        rateGiftPostscript: (document.getElementById('m-cs-rateGiftPostscript') || {}).value,
-        statement: (document.getElementById('m-cs-statement') || {}).value
-      };
+      syncConsignDraftFromDom();
+      const d = getConsignDraft();
+      const payload = Object.assign({}, d, {
+        id: editingConsignId || d.id || undefined
+      });
       activeModal = null;
+      consignDraft = null;
+      editingConsignId = '';
       execDispatch('kami.consign.saveForProduct', payload);
+      if (state.meta.activeView === 'consign' && (state.meta.activeSubView === 'xianyu-edit' || state.meta.activeSubView === 'taobao-edit')) {
+        const isTb = state.meta.activeSubView === 'taobao-edit';
+        execDispatch('nav.set', { section: 'kami', view: 'consign', subView: isTb ? 'taobao-list' : 'xianyu-list' });
+      }
     });
 
     bindClick('modal-submit-product', () => {
@@ -3597,7 +5335,8 @@
         id: editingTemplateId || undefined,
         type: (document.getElementById('m-tpl-type') || {}).value,
         name: (document.getElementById('m-tpl-name') || {}).value,
-        content: (document.getElementById('m-tpl-content') || {}).value
+        content: (document.getElementById('m-tpl-content') || {}).value,
+        joinRandom: Boolean((document.getElementById('m-tpl-random') || {}).checked)
       };
       activeModal = null;
       execDispatch(editingTemplateId ? 'kami.template.update' : 'kami.template.create', payload);
@@ -3605,10 +5344,16 @@
 
     bindClick('modal-submit-group', () => {
       const name = (document.getElementById('m-grp-name') || {}).value;
+      const groupType = (document.getElementById('m-grp-type') || {}).value || 'normal';
       const k1 = (document.getElementById('m-grp-k1') || {}).value;
       const k2 = (document.getElementById('m-grp-k2') || {}).value;
+      const c1 = Number((document.getElementById('m-grp-c1') || {}).value || 1);
+      const c2 = Number((document.getElementById('m-grp-c2') || {}).value || 1);
       activeModal = null;
-      execDispatch('kami.group.create', { name, items: [{ kindId: k1, count: 1 }, { kindId: k2, count: 1 }] });
+      execDispatch('kami.group.create', { name, groupType, items: [{ kindId: k1, count: c1 }, { kindId: k2, count: c2 }] });
+      if (state.meta.activeView === 'groups' && state.meta.activeSubView === 'create') {
+        execDispatch('nav.set', { section: 'kami', view: 'groups', subView: 'list' });
+      }
     });
 
     bindClick('modal-submit-autoreply', () => {
@@ -3621,17 +5366,23 @@
 
     bindClick('modal-submit-buylimit', () => {
       const productId = (document.getElementById('m-bl-productId') || {}).value;
+      const limitType = (document.getElementById('m-bl-limitType') || {}).value || 'quantity';
       const periodDays = (document.getElementById('m-bl-days') || {}).value;
+      const periodUnit = (document.getElementById('m-bl-unit') || {}).value || 'day';
       const maxQuantity = (document.getElementById('m-bl-max') || {}).value;
       activeModal = null;
-      execDispatch('common.buylimit.create', { productId, periodDays, maxQuantity });
+      execDispatch('common.buylimit.create', { productId, limitType, periodDays, periodValue: periodDays, periodUnit, maxQuantity });
+      if (state.meta.activeView === 'buylimit' && state.meta.activeSubView === 'create') {
+        execDispatch('nav.set', { section: 'common', view: 'buylimit', subView: 'list' });
+      }
     });
 
     bindClick('modal-submit-blacklist', () => {
       const buyerNick = (document.getElementById('m-bk-nick') || {}).value;
+      const handleMode = (document.getElementById('m-bk-mode') || {}).value || 'close_order';
       const reason = (document.getElementById('m-bk-reason') || {}).value;
       activeModal = null;
-      execDispatch('common.blacklist.create', { buyerNick, reason });
+      execDispatch('common.blacklist.create', { buyerNick, handleMode, reason });
     });
 
     bindClick('modal-submit-order-remark', () => {
@@ -3683,6 +5434,7 @@
         if (act === 'config-product-consign') {
           preselectedProductIdForConsign = id;
           editingConsignId = '';
+          consignDraft = null;
           activeModal = 'consignModal';
           return render();
         }
@@ -3711,6 +5463,7 @@
         }
         if (act === 'edit-consign') {
           editingConsignId = id;
+          consignDraft = null;
           activeModal = 'consignModal';
           return render();
         }
@@ -3721,6 +5474,24 @@
           editingTemplateId = id;
           activeModal = 'templateModal';
           return render();
+        }
+        if (act === 'edit-stmt-item') {
+          editingStmtId = id;
+          return render();
+        }
+        if (act === 'apply-stmt-to-global') {
+          const st = (state.kami.statementList || []).find(s => s.id === id);
+          const plat = el.getAttribute('data-platform') || 'xianyu';
+          if (st) {
+            return execDispatch('kami.statement.save', {
+              platform: plat,
+              enabled: true,
+              position: st.position || 'bottom',
+              title: st.title,
+              content: st.content
+            });
+          }
+          return;
         }
         if (act === 'open-order-remark') {
           editingOrderId = id;
@@ -3808,6 +5579,9 @@
     confirmRate: (id, rateText) => execDispatch('order.confirmRate', { id, rateText }),
     swapOrderCard: id => execDispatch('order.swapCard', { id }),
     saveConsignForProduct: opts => execDispatch('kami.consign.saveForProduct', opts || {}),
+    createTemplate: opts => execDispatch('kami.template.create', opts || {}),
+    createStatement: opts => execDispatch('kami.statement.create', opts || {}),
+    saveGlobalStatement: opts => execDispatch('kami.statement.save', opts || {}),
     importCards: (kindId, rawText) => execDispatch('kami.stock.import', { kindId, rawText }),
     takeCards: opts => execDispatch('kami.stock.take', opts || {}),
     recoverSessions: () => autoRecoverNativeSessions(),
