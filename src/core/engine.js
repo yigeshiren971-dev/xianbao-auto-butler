@@ -306,6 +306,9 @@
     const orderNo = vars.order_no || '';
     const confirmUrl = vars.confirm_url || `https://m.goofish.pro/kami/confirm/${orderNo || 'ORD'}`;
     return String(templateStr || '')
+      .replace(/'\s*\.\s*"\\n\\n/g, '\n\n')
+      .replace(/\\n"\s*\.\s*'/g, '\n')
+      .replace(/'\s*\.\s*"/g, '')
       .replace(/\{\$?卡密信息\}|\{card_info\}/g, cardInfo)
       .replace(/\{card_no\}|\{\$?卡号\}/g, cardNo)
       .replace(/\{card_pwd\}|\{\$?卡密\}|\{\$?密码\}/g, cardPwd)
@@ -597,8 +600,13 @@
     const templateId = rule ? rule.templateId : 'TP-01';
     const tpl = resolveTemplateById(state, templateId, 'TP-01');
     const cardNoJoined = allocatedCards.map(c => c.cardNo).join(' ; ');
-    const cardPwdJoined = allocatedCards.map(c => c.cardPwd).join(' ; ');
-    const cardSummary = allocatedCards.map(c => `${c.cardNo} / ${c.cardPwd}`).join(' ＋ ');
+    const cardPwdJoined = allocatedCards
+      .map(c => (c.cardPwd && c.cardPwd !== '免密直享' && c.cardPwd !== '免卡密' ? c.cardPwd : ''))
+      .filter(Boolean)
+      .join(' ; ');
+    const cardSummary = allocatedCards
+      .map(c => (c.cardPwd && c.cardPwd !== '免密直享' && c.cardPwd !== '免卡密' ? `${c.cardNo} / ${c.cardPwd}` : c.cardNo))
+      .join(' ＋ ');
     const stamp = nowIso();
     const tplContent = tpl ? tpl.content : '{card_no} {card_pwd}';
     const tplVars = {
@@ -615,11 +623,31 @@
       send_time: stamp
     };
 
-    let message = renderTemplate(tplContent, tplVars);
+    let mainCardMessage = renderTemplate(tplContent, tplVars).replace(/\s*密码：(?=，|,|\s|$)/g, '');
     if (rule && rule.postscript && !/\{\$?发货附言\}|\{postscript\}/.test(tplContent)) {
-      message += `｜${rule.postscript}`;
+      mainCardMessage += `｜${rule.postscript}`;
     }
+    let message = mainCardMessage;
     const stmtText = resolveStatementText(state, rule, platform, tplVars);
+    const stmtPos = (rule && rule.statementPosition) || (state.kami.statements && state.kami.statements[platform] && state.kami.statements[platform].position) || 'bottom';
+    const deliveryMessages = [];
+    if (rule && rule.againSend) {
+      for (const c of allocatedCards) {
+        const singleStr = (c.cardPwd && c.cardPwd !== '免密直享' && c.cardPwd !== '免卡密')
+          ? `${c.cardNo} ${c.cardPwd}`
+          : String(c.cardNo || '');
+        if (singleStr) deliveryMessages.push(singleStr);
+      }
+    }
+    if (stmtText && stmtPos === 'top') {
+      deliveryMessages.push(stmtText);
+    }
+    if (mainCardMessage) {
+      deliveryMessages.push(mainCardMessage);
+    }
+    if (stmtText && stmtPos !== 'top') {
+      deliveryMessages.push(stmtText);
+    }
     if (stmtText) {
       message += `\n【发货声明】${stmtText}`;
     }
@@ -642,6 +670,7 @@
     order.deliveredCard = cardSummary;
     order.deliveredMessage = message;
     order.statementMessage = stmtText || '';
+    order.deliveryMessages = deliveryMessages;
     order.latencyMs = latencyMs;
     order.shippedAt = stamp;
 
@@ -682,7 +711,7 @@
     };
     state.kami.records.unshift(record);
 
-    return { ok: true, order, record, allocatedCards };
+    return { ok: true, order, record, allocatedCards, deliveryMode, deliveryMessages };
   }
 
   function executeOrderStageGift(state, order, stage) {
@@ -1000,37 +1029,95 @@
     const remoteOrders = Array.isArray(payload.remoteOrders) ? payload.remoteOrders : [];
     for (const ro of remoteOrders) {
       if (!ro.orderNo) continue;
-      const exists = state.sales.orders.find(o => o.orderNo === ro.orderNo);
-      if (exists) continue;
       const currentShopProds = state.sales.products.filter(p => p.shopId === shop.id);
-      const matchedProd = currentShopProds.find(p => p.xianyuItemId === ro.xianyuItemId || p.title === ro.itemTitle) || currentShopProds[0] || state.sales.products[0];
+      const matchedProd =
+        currentShopProds.find(p => (ro.xianyuItemId && p.xianyuItemId === String(ro.xianyuItemId)) || (ro.itemTitle && p.title === ro.itemTitle)) ||
+        state.sales.products.find(p => (ro.xianyuItemId && p.xianyuItemId === String(ro.xianyuItemId)) || (ro.itemTitle && p.title === ro.itemTitle)) ||
+        currentShopProds[0] ||
+        state.sales.products[0];
+      const targetShop = (matchedProd && state.sales.shops.find(s => s.id === matchedProd.shopId)) || shop;
+      const exists = state.sales.orders.find(o => o.orderNo === String(ro.orderNo));
+      if (exists) {
+        if (ro.sessionId) exists.sessionId = String(ro.sessionId);
+        if (ro.cid) exists.cid = String(ro.cid);
+        if (ro.buyerUserId) exists.buyerUserId = String(ro.buyerUserId);
+        if (ro.sellerUserId) exists.sellerUserId = String(ro.sellerUserId);
+        if (ro.buyerNick && (!exists.buyerNick || exists.buyerNick === exists.buyerUserId)) {
+          exists.buyerNick = String(ro.buyerNick);
+        }
+        if (exists.status === 'pending_ship' && targetShop.autoDeliver && !exists.deliveredMessage) {
+          const dRes = executeOrderAutoDelivery(state, exists.id, platform === 'taobao' ? '淘宝付款自动发' : '闲鱼付款自动发');
+          if (dRes.ok) {
+            autoDeliveredOrders++;
+            autoDeliveredList.push({
+              shopId: targetShop.id,
+              orderId: exists.id,
+              orderNo: exists.orderNo,
+              xianyuItemId: exists.xianyuItemId || '',
+              sessionId: exists.sessionId || '',
+              cid: exists.cid || '',
+              buyerUserId: exists.buyerUserId || '',
+              sellerUserId: exists.sellerUserId || targetShop.sellerId || '',
+              buyerNick: exists.buyerNick,
+              deliveryMode: dRes.deliveryMode || 'virtual_and_im',
+              message: exists.deliveredMessage,
+              messages: dRes.deliveryMessages || [exists.deliveredMessage]
+            });
+          }
+        } else if (ro.status === 'completed' && exists.status === 'shipped') {
+          exists.status = 'completed';
+          executeOrderStageGift(state, exists, 'receive');
+        }
+        continue;
+      }
       const ord = {
         id: nextId(state, 'OD'),
         platform,
         orderNo: String(ro.orderNo),
-        shopId: shop.id,
+        shopId: targetShop.id,
         productId: matchedProd ? matchedProd.id : '',
+        xianyuItemId: String(ro.xianyuItemId || (matchedProd ? matchedProd.xianyuItemId : '') || ''),
+        itemTitle: String(ro.itemTitle || (matchedProd ? matchedProd.title : '') || ''),
+        sessionId: String(ro.sessionId || ''),
+        cid: String(ro.cid || ''),
+        buyerUserId: String(ro.buyerUserId || ''),
+        sellerUserId: String(ro.sellerUserId || targetShop.sellerId || ''),
         buyerNick: String(ro.buyerNick || ''),
         amount: Number(ro.amount || (matchedProd ? matchedProd.price : 0)),
         quantity: Number(ro.quantity || 1),
         status: ro.status || 'pending_ship',
         flagColor: ro.flagColor || '',
         sellerRemark: ro.sellerRemark || '',
-        deliveredCard: '',
-        deliveredMessage: '',
+        deliveredCard: ro.deliveredCard || '',
+        deliveredMessage: ro.deliveredMessage || '',
+        statementMessage: ro.statementMessage || '',
+        deliveryMessages: Array.isArray(ro.deliveryMessages) ? ro.deliveryMessages : [],
         receiveGiftCard: '',
         rateGiftCard: '',
         latencyMs: 0,
-        createdAt: nowIso(),
-        shippedAt: ''
+        createdAt: ro.createdAt || nowIso(),
+        shippedAt: ro.shippedAt || ''
       };
       state.sales.orders.unshift(ord);
       syncedOrders++;
-      if (ord.status === 'pending_ship' && shop.autoDeliver) {
+      if (ord.status === 'pending_ship' && targetShop.autoDeliver) {
         const dRes = executeOrderAutoDelivery(state, ord.id, platform === 'taobao' ? '淘宝付款自动发' : '闲鱼付款自动发');
         if (dRes.ok) {
           autoDeliveredOrders++;
-          autoDeliveredList.push({ shopId: shop.id, orderId: ord.id, orderNo: ord.orderNo, message: ord.deliveredMessage });
+          autoDeliveredList.push({
+            shopId: targetShop.id,
+            orderId: ord.id,
+            orderNo: ord.orderNo,
+            xianyuItemId: ord.xianyuItemId || '',
+            sessionId: ord.sessionId || '',
+            cid: ord.cid || '',
+            buyerUserId: ord.buyerUserId || '',
+            sellerUserId: ord.sellerUserId || targetShop.sellerId || '',
+            buyerNick: ord.buyerNick,
+            deliveryMode: dRes.deliveryMode || 'virtual_and_im',
+            message: ord.deliveredMessage,
+            messages: dRes.deliveryMessages || [ord.deliveredMessage]
+          });
         }
       }
     }
@@ -1261,7 +1348,8 @@
             syncedProducts: results.reduce((a, b) => a + (b.syncedProducts || 0), 0),
             syncedOrders: results.reduce((a, b) => a + (b.syncedOrders || 0), 0),
             syncedRefunds: results.reduce((a, b) => a + (b.syncedRefunds || 0), 0),
-            autoDeliveredOrders: results.reduce((a, b) => a + (b.autoDeliveredOrders || 0), 0)
+            autoDeliveredOrders: results.reduce((a, b) => a + (b.autoDeliveredOrders || 0), 0),
+            autoDeliveredList: results.reduce((acc, b) => acc.concat(b.autoDeliveredList || []), [])
           };
         }
         const targetShop = state.sales.shops.find(x => x.id === payload.id);

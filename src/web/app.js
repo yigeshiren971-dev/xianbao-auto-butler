@@ -657,14 +657,34 @@
   }
 
   async function pushAutoDeliveredOrders(shop, autoDeliveredList) {
-    if (!Platform || !shop || !Array.isArray(autoDeliveredList) || !autoDeliveredList.length) return;
+    if (!Platform || !Array.isArray(autoDeliveredList) || !autoDeliveredList.length) return;
     for (const item of autoDeliveredList) {
-      const ord = state.sales.orders.find(o => o.id === item.orderId || o.orderNo === item.orderNo);
-      if (ord) {
+      const ord = state.sales.orders.find(o => o.id === item.orderId || o.orderNo === item.orderNo) || item;
+      const ordShop = state.sales.shops.find(s => s.id === (ord && ord.shopId));
+      const activeShop = (ordShop && ordShop.cookies) ? ordShop : ((shop && shop.cookies) ? shop : state.sales.shops.find(s => s.cookies));
+      if (ord && activeShop) {
         try {
-          await Platform.deliverRemoteOrder(shop, ord, item.message);
+          await Platform.deliverRemoteOrder(activeShop, {
+            ...ord,
+            ...item,
+            messages: item.messages || ord.deliveryMessages || (item.message ? [item.message] : [])
+          }, item.message || ord.deliveryMessage || '');
         } catch (_) {}
       }
+    }
+  }
+
+  function healShopAuthenticatedCookies(rem) {
+    if (!rem || (!rem.authenticatedUserId && !rem.authenticatedNick) || !rem.authenticatedCookies) return;
+    const authUid = String(rem.authenticatedUserId || '');
+    const authNick = String(rem.authenticatedNick || '');
+    const matchedShop = state.sales.shops.find(sh =>
+      (authUid && (String(sh.sellerId || '') === authUid || String(sh.memberId || '') === authUid)) ||
+      (authNick && String(sh.nick || '') === authNick)
+    );
+    if (matchedShop) {
+      matchedShop.cookies = rem.authenticatedCookies;
+      matchedShop.online = true;
     }
   }
 
@@ -684,9 +704,10 @@
         if (Platform) {
           try {
             const rem = await Platform.fetchShopRemoteData(s);
+            healShopAuthenticatedCookies(rem);
             const sOut = Engine.dispatch(state, 'shop.sync', {
               id: s.id,
-              cookies: rem.cookies,
+              cookies: (!s.sellerId || !rem.authenticatedUserId || String(s.sellerId) === String(rem.authenticatedUserId)) ? rem.cookies : s.cookies,
               remoteProfile: rem.remoteProfile,
               remoteItems: rem.remoteItems,
               remoteOrders: rem.remoteOrders,
@@ -714,11 +735,12 @@
     if (Platform) {
       try {
         rem = await Platform.fetchShopRemoteData(shop);
+        healShopAuthenticatedCookies(rem);
       } catch (_) {}
     }
     const out = execDispatch('shop.sync', {
       id: shop.id,
-      cookies: rem.cookies,
+      cookies: (!shop.sellerId || !rem.authenticatedUserId || String(shop.sellerId) === String(rem.authenticatedUserId)) ? rem.cookies : shop.cookies,
       remoteProfile: rem.remoteProfile,
       remoteItems: rem.remoteItems,
       remoteOrders: rem.remoteOrders,
@@ -778,14 +800,18 @@
         if (s.cookies || s.sellerId || s.memberId) {
           try {
             const rem = await Platform.fetchShopRemoteData(s);
-            Engine.dispatch(state, 'shop.sync', {
+            healShopAuthenticatedCookies(rem);
+            const sOut = Engine.dispatch(state, 'shop.sync', {
               id: s.id,
-              cookies: rem.cookies || s.cookies,
+              cookies: (!s.sellerId || !rem.authenticatedUserId || String(s.sellerId) === String(rem.authenticatedUserId)) ? (rem.cookies || s.cookies) : s.cookies,
               remoteProfile: rem.remoteProfile,
               remoteItems: rem.remoteItems,
               remoteOrders: rem.remoteOrders,
               remoteRefunds: rem.remoteRefunds
             });
+            if (sOut && sOut.autoDeliveredList && sOut.autoDeliveredList.length > 0) {
+              await pushAutoDeliveredOrders(s, sOut.autoDeliveredList);
+            }
             saveState();
             render();
           } catch (_) {}
@@ -793,6 +819,59 @@
       }
     }
     return { ok: true, recovered };
+  }
+
+  let bgOrderPollBusy = false;
+  async function pollRemoteOrdersAndAutoDeliver() {
+    if (bgOrderPollBusy || !Platform || qrModalState.syncing || state.sales.shops.length === 0) return;
+    bgOrderPollBusy = true;
+    try {
+      let changed = false;
+      let deliveredCount = 0;
+      const seenCookieFingerprints = new Set();
+      const sortedShops = [...state.sales.shops].sort((a, b) => (b.cookies ? 1 : 0) - (a.cookies ? 1 : 0));
+      for (const s of sortedShops) {
+        if (!s.cookies) continue;
+        const fp = String(s.cookies).slice(0, 120);
+        if (seenCookieFingerprints.has(fp)) continue;
+        seenCookieFingerprints.add(fp);
+        try {
+          const rem = await Platform.fetchShopRemoteData(s);
+          healShopAuthenticatedCookies(rem);
+          const prevOrderSnapshot = state.sales.orders.map(o => `${o.orderNo}:${o.status}`).join('|');
+          const sOut = Engine.dispatch(state, 'shop.sync', {
+            id: s.id,
+            cookies: (!s.sellerId || !rem.authenticatedUserId || String(s.sellerId) === String(rem.authenticatedUserId)) ? (rem.cookies || s.cookies) : s.cookies,
+            remoteProfile: rem.remoteProfile,
+            remoteItems: rem.remoteItems,
+            remoteOrders: rem.remoteOrders,
+            remoteRefunds: rem.remoteRefunds
+          });
+          if (sOut && Array.isArray(sOut.autoDeliveredList) && sOut.autoDeliveredList.length > 0) {
+            await pushAutoDeliveredOrders(s, sOut.autoDeliveredList);
+            deliveredCount += sOut.autoDeliveredList.length;
+            changed = true;
+          }
+          const nextOrderSnapshot = state.sales.orders.map(o => `${o.orderNo}:${o.status}`).join('|');
+          if (nextOrderSnapshot !== prevOrderSnapshot) {
+            changed = true;
+          }
+        } catch (_) {}
+      }
+      if (changed) {
+        if (deliveredCount > 0) {
+          statusNotice = `⚡ 已自动同步并完成 ${deliveredCount} 笔订单自动发货`;
+        }
+        saveState();
+        const activeTag = document.activeElement && document.activeElement.tagName;
+        const isTyping = activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT';
+        if (!activeModal && !isTyping) {
+          render();
+        }
+      }
+    } finally {
+      bgOrderPollBusy = false;
+    }
   }
 
   function saveState() {
@@ -810,6 +889,13 @@
 
   function execDispatch(action, payload) {
     const res = Engine.dispatch(state, action, payload);
+    if (action === 'order.ship' && res && res.ok && res.order && Platform) {
+      const ord = res.order;
+      const shop = state.sales.shops.find(s => s.id === ord.shopId && s.cookies) || state.sales.shops.find(s => s.cookies);
+      if (shop) {
+        Platform.deliverRemoteOrder(shop, ord, ord.deliveryMessage || ord.deliveredCard || '').catch(() => {});
+      }
+    }
     saveState();
     render();
     return res;
@@ -5604,5 +5690,11 @@ ${esc(renderedStmt)}
     setTimeout(() => {
       autoRecoverNativeSessions().catch(() => {});
     }, 120);
+  }
+  if (typeof setInterval === 'function' && typeof window !== 'undefined' && window.navigator && !window.__XIANBAO_TEST_MODE__) {
+    const bgTimer = setInterval(() => {
+      pollRemoteOrdersAndAutoDeliver().catch(() => {});
+    }, 10000);
+    if (bgTimer && typeof bgTimer.unref === 'function') bgTimer.unref();
   }
 })();

@@ -465,10 +465,26 @@
     const map = parseCookieString(existingStr);
     const headers = splitSetCookieHeader(setCookieHeaders);
     for (const h of headers) {
-      const firstPart = String(h || '').split(';')[0].trim();
-      const idx = firstPart.indexOf('=');
-      if (idx > 0) {
-        map[firstPart.slice(0, idx).trim()] = firstPart.slice(idx + 1).trim();
+      const raw = String(h || '').trim();
+      if (!raw) continue;
+      const hasCookieAttrs = /;\s*(path|domain|expires|max-age|samesite|httponly|secure|priority|partitioned)\b/i.test(raw);
+      if (hasCookieAttrs) {
+        const firstPart = raw.split(';')[0].trim();
+        const idx = firstPart.indexOf('=');
+        if (idx > 0) {
+          const k = firstPart.slice(0, idx).trim();
+          const v = firstPart.slice(idx + 1).trim();
+          if (k && v && v !== 'deleted' && v !== '""') {
+            map[k] = v;
+          }
+        }
+      } else {
+        const subMap = parseCookieString(raw);
+        for (const [k, v] of Object.entries(subMap)) {
+          if (k && v && v !== 'deleted' && v !== '""') {
+            map[k] = v;
+          }
+        }
       }
     }
     return Object.entries(map).map(([k, v]) => `${k}=${v}`).join('; ');
@@ -1007,6 +1023,355 @@
   // ============================================================================
   // 7. Full Shop Synchronization (Profile + Products + Orders)
   // ============================================================================
+  function utf8ToBase64(str) {
+    const s = String(str || '');
+    if (typeof Buffer !== 'undefined') {
+      return Buffer.from(s, 'utf8').toString('base64');
+    }
+    try {
+      return btoa(unescape(encodeURIComponent(s)));
+    } catch (_) {
+      return '';
+    }
+  }
+
+  async function fetchXianyuImOrdersAndSessions(cookies, sellerId) {
+    const WsCtor = (typeof WebSocket !== 'undefined' && WebSocket) || (typeof global !== 'undefined' && global.WebSocket);
+    if (!WsCtor || !cookies) return { ok: false, orders: [], sessions: [] };
+
+    const map = parseCookieString(cookies);
+    const cna = map.cna || 'xianbao001';
+    const uid = String(sellerId || map.unb || '');
+    const deviceId = `${cna}-${uid || 'xy'}`;
+    const appKey = '444e9908a51d1cb236a27862abc769c9';
+
+    const tokenRes = await callMtopApi({
+      platform: 'xianyu',
+      api: 'mtop.taobao.idlemessage.pc.login.token',
+      version: '1.0',
+      method: 'POST',
+      data: { appKey, deviceId },
+      cookies
+    });
+    if (!tokenRes.ok || !tokenRes.data || !tokenRes.data.accessToken) {
+      return { ok: false, orders: [], sessions: [], cookies: tokenRes.cookies || cookies };
+    }
+    const accessToken = tokenRes.data.accessToken;
+    const updatedCookies = tokenRes.cookies || cookies;
+
+    const rawConvs = await new Promise((resolve) => {
+      let settled = false;
+      const finish = (list) => {
+        if (settled) return;
+        settled = true;
+        resolve(Array.isArray(list) ? list : []);
+      };
+      let ws;
+      try {
+        ws = new WsCtor('wss://wss-goofish.dingtalk.com:443');
+      } catch (_) {
+        return finish([]);
+      }
+      const timer = setTimeout(() => {
+        try { ws.close(); } catch (_) {}
+        finish([]);
+      }, 6500);
+
+      const regMid = `${Math.floor(Math.random() * 9000000 + 1000000)} 0`;
+      const listMid = `${Math.floor(Math.random() * 9000000 + 1000000)} 0`;
+      let regUid = '';
+
+      ws.addEventListener('open', () => {
+        try {
+          ws.send(JSON.stringify({
+            lwp: '/reg',
+            headers: {
+              'cache-header': 'app-key token ua wv',
+              'app-key': appKey,
+              token: accessToken,
+              ua: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36',
+              dt: 'j',
+              wv: 'im:3,au:3,sy:6',
+              sync: '0,0;0;0;',
+              did: deviceId,
+              mid: regMid
+            }
+          }));
+        } catch (_) {}
+      });
+
+      ws.addEventListener('message', (evt) => {
+        try {
+          const raw = typeof evt.data === 'string' ? evt.data : String(evt.data || '');
+          const msg = JSON.parse(raw);
+          if (msg.headers && msg.headers.mid === regMid && msg.code === 200) {
+            if (msg.headers['reg-uid']) {
+              regUid = String(msg.headers['reg-uid']).replace(/@goofish$/i, '');
+            }
+            ws.send(JSON.stringify({
+              lwp: '/r/Conversation/listNewestPagination',
+              headers: { mid: listMid },
+              body: [Number.MAX_SAFE_INTEGER, 30]
+            }));
+          } else if (msg.headers && msg.headers.mid === listMid) {
+            clearTimeout(timer);
+            const convs = (msg.body && msg.body.userConvs) || [];
+            convs._regUid = regUid;
+            try { ws.close(); } catch (_) {}
+            finish(convs);
+          }
+        } catch (_) {}
+      });
+
+      ws.addEventListener('error', () => {
+        clearTimeout(timer);
+        finish([]);
+      });
+      ws.addEventListener('close', () => {
+        clearTimeout(timer);
+        finish([]);
+      });
+    });
+
+    const orders = [];
+    const seenOrders = new Set();
+
+    for (const c of rawConvs.slice(0, 15)) {
+      const s = c && c.singleChatUserConversation;
+      const sc = (s && s.singleChatConversation) || s;
+      if (!sc || !sc.cid) continue;
+      const sessionId = String(sc.cid).replace(/@goofish$/i, '');
+      const ext = sc.extension || (s && s.extension) || {};
+      const lastMsg = (s.lastMessage && s.lastMessage.message) || {};
+      const lastExt = lastMsg.extension || {};
+      const itemId = String(ext.itemId || lastExt.itemId || '');
+      if (!itemId || !sessionId) continue;
+
+      try {
+        const headInfoRes = await callMtopApi({
+          platform: 'xianyu',
+          api: 'mtop.idle.trade.pc.message.headinfo',
+          version: '1.0',
+          method: 'POST',
+          data: { itemId, sessionId: Number(sessionId), sessionType: 1 },
+          cookies: updatedCookies
+        });
+        const hData = (headInfoRes && headInfoRes.data) || {};
+        const utArgs = (hData.commonData && hData.commonData.utArgs) || {};
+        const orderId = String(utArgs.orderId || ext.orderId || lastExt.orderId || '');
+        if (!orderId || seenOrders.has(orderId)) continue;
+        seenOrders.add(orderId);
+
+        const peerUserId = String(ext.extUserId || utArgs.peerUserId || '');
+        const itemSellerId = String(ext.itemSellerId || sellerId || '');
+        let buyerNick = String(lastExt.reminderTitle || ext.PeerNick || '');
+        if (peerUserId) {
+          try {
+            const uRes = await callMtopApi({
+              platform: 'xianyu',
+              api: 'mtop.taobao.idlemessage.pc.user.query',
+              version: '4.0',
+              method: 'POST',
+              data: { userId: Number(peerUserId) || peerUserId, type: 0, sessionId: String(sessionId), isOwner: false },
+              cookies: updatedCookies
+            });
+            if (uRes && uRes.data && uRes.data.userInfo) {
+              buyerNick = String(uRes.data.userInfo.fishNick || uRes.data.userInfo.tbNick || buyerNick);
+            }
+          } catch (_) {}
+        }
+
+        const rawStatus = String(utArgs.orderStatus || '');
+        let mappedStatus = 'shipped';
+        if (rawStatus === '1') mappedStatus = 'pending_pay';
+        else if (rawStatus === '2') mappedStatus = 'pending_ship';
+        else if (rawStatus === '3') mappedStatus = 'shipped';
+        else if (rawStatus === '4' || rawStatus === '5') mappedStatus = 'completed';
+        else if (rawStatus === '6' || rawStatus === '0') mappedStatus = 'closed';
+
+        const midData = (hData.middle && hData.middle.data) || {};
+        const priceNum = Number(String(midData.price || '0').replace(/[^\d.]/g, '') || 0);
+
+        orders.push({
+          platform: 'xianyu',
+          orderNo: orderId,
+          buyerNick: buyerNick || (peerUserId ? `闲鱼买家_${peerUserId.slice(-4)}` : '闲鱼买家'),
+          buyerUserId: peerUserId,
+          sellerUserId: itemSellerId,
+          sessionId: String(sessionId),
+          cid: String(sc.cid),
+          amount: priceNum,
+          quantity: 1,
+          itemTitle: String(ext.itemTitle || ''),
+          xianyuItemId: itemId,
+          status: mappedStatus,
+          rawOrderStatus: rawStatus,
+          statusTips: String(midData.tips || '')
+        });
+      } catch (_) {}
+    }
+
+    return {
+      ok: true,
+      orders,
+      regUid: String(rawConvs._regUid || ''),
+      accessToken,
+      deviceId,
+      cookies: updatedCookies
+    };
+  }
+
+  async function sendXianyuImMessages(cookies, order, messages) {
+    const WsCtor = (typeof WebSocket !== 'undefined' && WebSocket) || (typeof global !== 'undefined' && global.WebSocket);
+    const msgList = (Array.isArray(messages) ? messages : [messages])
+      .map((m) => String(m || '').trim())
+      .filter(Boolean);
+    if (!WsCtor || !cookies || msgList.length === 0) return { ok: false, reason: '缺少聊天消息或连接上下文' };
+
+    let sessionId = String((order && order.sessionId) || '').replace(/@goofish$/i, '');
+    let buyerUserId = String((order && order.buyerUserId) || '');
+    let sellerUserId = String((order && order.sellerUserId) || '');
+
+    if (!sessionId || !buyerUserId) {
+      const synced = await fetchXianyuImOrdersAndSessions(cookies, sellerUserId);
+      if (synced && Array.isArray(synced.orders)) {
+        const found = synced.orders.find((o) =>
+          (order && order.orderNo && String(o.orderNo) === String(order.orderNo)) ||
+          (order && order.xianyuItemId && String(o.xianyuItemId) === String(order.xianyuItemId))
+        );
+        if (found) {
+          sessionId = found.sessionId || sessionId;
+          buyerUserId = found.buyerUserId || buyerUserId;
+          sellerUserId = found.sellerUserId || sellerUserId;
+        }
+      }
+    }
+
+    if (!sessionId || !buyerUserId) {
+      return { ok: false, reason: '未匹配到买家会话 sessionId' };
+    }
+
+    const map = parseCookieString(cookies);
+    const cna = map.cna || 'xianbao001';
+    const uid = String(sellerUserId || map.unb || '');
+    const deviceId = `${cna}-${uid || 'xy'}`;
+    const appKey = '444e9908a51d1cb236a27862abc769c9';
+
+    const tokenRes = await callMtopApi({
+      platform: 'xianyu',
+      api: 'mtop.taobao.idlemessage.pc.login.token',
+      version: '1.0',
+      method: 'POST',
+      data: { appKey, deviceId },
+      cookies
+    });
+    if (!tokenRes.ok || !tokenRes.data || !tokenRes.data.accessToken) {
+      return { ok: false, reason: '获取闲鱼 IM Token 失败', ret: tokenRes.ret };
+    }
+    const accessToken = tokenRes.data.accessToken;
+
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (res) => {
+        if (settled) return;
+        settled = true;
+        resolve(res);
+      };
+      let ws;
+      try {
+        ws = new WsCtor('wss://wss-goofish.dingtalk.com:443');
+      } catch (err) {
+        return finish({ ok: false, reason: String(err && err.message || err) });
+      }
+      const timer = setTimeout(() => {
+        try { ws.close(); } catch (_) {}
+        finish({ ok: false, reason: 'IM WebSocket 发送超时' });
+      }, 7500);
+
+      const regMid = `${Math.floor(Math.random() * 9000000 + 1000000)} 0`;
+      const sendMids = new Set();
+      const sentResults = [];
+
+      ws.addEventListener('open', () => {
+        try {
+          ws.send(JSON.stringify({
+            lwp: '/reg',
+            headers: {
+              'cache-header': 'app-key token ua wv',
+              'app-key': appKey,
+              token: accessToken,
+              ua: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36',
+              dt: 'j',
+              wv: 'im:3,au:3,sy:6',
+              sync: '0,0;0;0;',
+              did: deviceId,
+              mid: regMid
+            }
+          }));
+        } catch (_) {}
+      });
+
+      ws.addEventListener('message', (evt) => {
+        try {
+          const raw = typeof evt.data === 'string' ? evt.data : String(evt.data || '');
+          const msg = JSON.parse(raw);
+          const mid = msg.headers && msg.headers.mid;
+          if (mid === regMid && msg.code === 200) {
+            msgList.forEach((text, idx) => {
+              const sMid = `${Math.floor(Math.random() * 9000000 + 1000000)} 0`;
+              sendMids.add(sMid);
+              const payloadData = utf8ToBase64(JSON.stringify({
+                contentType: 1,
+                text: { text }
+              }));
+              const receivers = [`${buyerUserId}@goofish`];
+              if (uid) receivers.push(`${uid}@goofish`);
+              ws.send(JSON.stringify({
+                lwp: '/r/MessageSend/sendByReceiverScope',
+                headers: { mid: sMid },
+                body: [
+                  {
+                    uuid: `-${Date.now()}${idx}${Math.floor(Math.random() * 900 + 100)}`,
+                    cid: `${sessionId}@goofish`,
+                    conversationType: 1,
+                    content: {
+                      contentType: 101,
+                      custom: {
+                        type: 1,
+                        data: payloadData
+                      }
+                    },
+                    redPointPolicy: 0,
+                    extension: { extJson: '{}' },
+                    ctx: { appVersion: '1.0', platform: 'web' },
+                    mtags: {},
+                    msgReadStatusSetting: 1
+                  },
+                  {
+                    actualReceivers: receivers
+                  }
+                ]
+              }));
+            });
+          } else if (mid && sendMids.has(mid)) {
+            sentResults.push({ mid, code: msg.code, body: msg.body });
+            if (sentResults.length >= sendMids.size) {
+              clearTimeout(timer);
+              try { ws.close(); } catch (_) {}
+              const allOk = sentResults.every((r) => r.code === 200);
+              finish({ ok: allOk, sentCount: sentResults.length, results: sentResults });
+            }
+          }
+        } catch (_) {}
+      });
+
+      ws.addEventListener('error', () => {
+        clearTimeout(timer);
+        finish({ ok: false, reason: 'IM WebSocket 连接错误' });
+      });
+    });
+  }
+
   async function fetchShopRemoteData(shop) {
     const platform = shop && shop.platform === 'taobao' ? 'taobao' : 'xianyu';
     let cookies = String((shop && shop.cookies) || '');
@@ -1018,41 +1383,60 @@
       }
     }
 
-    const boot = await bootstrapMtopSession(platform, cookies);
-    cookies = boot.cookies;
+    let boot = { ok: true, cookies, mtopToken: extractProfileFromCookies(cookies, platform).mtopToken };
+    if (!boot.mtopToken) {
+      boot = await bootstrapMtopSession(platform, cookies);
+      cookies = boot.cookies;
+    }
 
     const cookieProfile = extractProfileFromCookies(cookies, platform);
-    const initialUid = String(
-      cookieProfile.userId ||
-      (shop && shop.sellerId) ||
+    const shopIntendedUid = String(
+      (shop && shop.sellerId && /^\d+$/.test(String(shop.sellerId)) ? shop.sellerId : '') ||
       (shop && shop.memberId && /^\d+$/.test(String(shop.memberId)) ? shop.memberId : '') ||
+      ''
+    );
+    const initialUid = String(
+      shopIntendedUid ||
+      cookieProfile.userId ||
       ''
     );
 
     let headRes = { ok: false, data: {}, ret: [] };
+    let selfHeadUid = '';
+    let selfHeadNick = '';
+    let fixedSelfCookies = cookies;
     if (platform === 'xianyu') {
-      headRes = await callMtopApi({
+      const selfHead = await callMtopApi({
         platform,
         api: 'mtop.idle.web.user.page.head',
         version: '1.0',
         method: 'POST',
-        data: initialUid ? { self: false, userId: initialUid } : { self: true },
+        data: { self: true },
         cookies
       });
-      cookies = headRes.cookies || cookies;
+      if (selfHead.ok) {
+        cookies = selfHead.cookies || cookies;
+        const selfBase = (selfHead.data && selfHead.data.module && selfHead.data.module.base) || {};
+        selfHeadUid = String(selfBase.kcUserId || selfBase.userId || '');
+        selfHeadNick = String(selfBase.displayName || '');
+        if (selfHeadUid) {
+          fixedSelfCookies = mergeCookies(cookies, [`unb=${selfHeadUid}`]);
+        }
+        if (!shopIntendedUid || shopIntendedUid === selfHeadUid || (shop && shop.nick && selfHeadNick && shop.nick === selfHeadNick)) {
+          headRes = selfHead;
+          cookies = fixedSelfCookies;
+        }
+      }
       if (!headRes.ok && initialUid) {
-        const selfHead = await callMtopApi({
+        headRes = await callMtopApi({
           platform,
           api: 'mtop.idle.web.user.page.head',
           version: '1.0',
           method: 'POST',
-          data: { self: true },
+          data: { self: false, userId: initialUid },
           cookies
         });
-        if (selfHead.ok) {
-          headRes = selfHead;
-          cookies = selfHead.cookies || cookies;
-        }
+        cookies = headRes.cookies || cookies;
       }
     }
 
@@ -1096,7 +1480,8 @@
       '';
     const resolvedUserId =
       String(
-        initialUid ||
+        shopIntendedUid ||
+        selfHeadUid ||
         headBase.userId ||
         headBase.kcUserId ||
         navBase.userId ||
@@ -1168,15 +1553,28 @@
 
     const orderApi = platform === 'taobao'
       ? 'mtop.taobao.order.queriesoldlist'
-      : 'mtop.idle.web.trade.order.list';
+      : 'mtop.idle.web.trade.bought.list';
     const ordersRes = await callMtopApi({
       platform,
       api: orderApi,
       version: '1.0',
-      data: { pageNumber: 1, pageSize: 50, orderStatus: 'ALL', tabCode: 'waitSend' },
+      method: 'POST',
+      data: { pageNumber: 1, pageSize: 20, orderStatus: 'ALL' },
       cookies
     });
     cookies = ordersRes.cookies;
+
+    let imOrdersRes = { ok: false, orders: [] };
+    if (platform === 'xianyu') {
+      try {
+        imOrdersRes = await fetchXianyuImOrdersAndSessions(cookies, selfHeadUid || resolvedUserId);
+        cookies = imOrdersRes.cookies || cookies;
+        if (!selfHeadUid && imOrdersRes.regUid) {
+          selfHeadUid = String(imOrdersRes.regUid);
+          fixedSelfCookies = mergeCookies(cookies, [`unb=${selfHeadUid}`]);
+        }
+      } catch (_) {}
+    }
 
     const refundRes = await callMtopApi({
       platform,
@@ -1288,11 +1686,33 @@
       }
     }
 
+    const itemTitleById = new Map();
+    for (const it of remoteItems) {
+      if (it.xianyuItemId && it.title) {
+        itemTitleById.set(String(it.xianyuItemId), String(it.title));
+      }
+    }
+
     const remoteOrders = [];
+    const seenOrderNos = new Set();
+    if (Array.isArray(imOrdersRes.orders)) {
+      for (const imOrd of imOrdersRes.orders) {
+        if (!imOrd || !imOrd.orderNo || seenOrderNos.has(String(imOrd.orderNo))) continue;
+        seenOrderNos.add(String(imOrd.orderNo));
+        if (!imOrd.itemTitle && imOrd.xianyuItemId && itemTitleById.has(String(imOrd.xianyuItemId))) {
+          imOrd.itemTitle = itemTitleById.get(String(imOrd.xianyuItemId));
+        }
+        remoteOrders.push(imOrd);
+      }
+    }
+
     const rawOrderList = (ordersRes.data && (ordersRes.data.cardList || ordersRes.data.orderList || ordersRes.data.orders)) || [];
     for (const od of rawOrderList) {
       const d = od.cardData || od;
       if (d && (d.orderId || d.bizOrderId || d.orderNo)) {
+        const orderNoStr = String(d.orderId || d.bizOrderId || d.orderNo);
+        if (seenOrderNos.has(orderNoStr)) continue;
+        seenOrderNos.add(orderNoStr);
         const rawStatus = String(d.orderStatus || d.status || d.statusCode || '').toUpperCase();
         const isPending =
           rawStatus.includes('PAID') ||
@@ -1301,7 +1721,7 @@
           rawStatus === '20';
         remoteOrders.push({
           platform,
-          orderNo: String(d.orderId || d.bizOrderId || d.orderNo),
+          orderNo: orderNoStr,
           buyerNick: String(d.buyerNick || d.peerNick || (d.buyer && d.buyer.nick) || ''),
           amount: Number(d.actualFee || d.totalFee || d.amount || 0),
           quantity: Number(d.buyAmount || d.quantity || 1),
@@ -1396,6 +1816,9 @@
       ok: true,
       platform,
       cookies,
+      authenticatedUserId: selfHeadUid || '',
+      authenticatedNick: selfHeadNick || '',
+      authenticatedCookies: fixedSelfCookies || cookies,
       remoteProfile,
       profileAuthenticated: profileRes.ok || Boolean(cookieProfile.hasSession && (cookieProfile.nick || cookieProfile.userId)),
       remoteItems,
@@ -1411,43 +1834,54 @@
     if (!shop || !order) return { ok: false, reason: '缺少店铺或订单上下文' };
     const platform = shop.platform === 'taobao' ? 'taobao' : 'xianyu';
     const results = [];
+    const deliveryMode = String(order.deliveryMode || 'virtual_and_im');
+    const msgBubbles = Array.isArray(order.messages) && order.messages.length > 0
+      ? order.messages
+      : (Array.isArray(order.deliveryMessages) && order.deliveryMessages.length > 0
+          ? order.deliveryMessages
+          : (message ? [String(message)] : []));
 
     if (shop.cookies) {
-      const consignApi = platform === 'taobao'
-        ? 'mtop.taobao.logistic.consign.dummy'
-        : 'mtop.idle.trade.order.consign';
-      const shipRes = await callMtopApi({
-        platform,
-        api: consignApi,
-        version: '1.0',
-        method: 'POST',
-        data: {
-          orderId: order.orderNo,
-          bizOrderId: order.orderNo,
-          logisticsType: 'virtual',
-          deliveryContent: message
-        },
-        cookies: shop.cookies
-      });
-      results.push({ channel: 'mtop-consign', ok: shipRes.ok, ret: shipRes.ret });
+      if (msgBubbles.length > 0 && deliveryMode !== 'status_only') {
+        if (platform === 'xianyu') {
+          const imRes = await sendXianyuImMessages(shop.cookies, order, msgBubbles);
+          results.push({ channel: 'xianyu-im-ws', ok: imRes.ok, sentCount: imRes.sentCount || 0, reason: imRes.reason });
+        } else {
+          const imRes = await callMtopApi({
+            platform,
+            api: 'mtop.taobao.wireless.amp2.im.message.send',
+            version: '1.0',
+            method: 'POST',
+            data: {
+              orderId: order.orderNo,
+              receiverNick: order.buyerNick,
+              text: msgBubbles.join('\n\n')
+            },
+            cookies: shop.cookies
+          });
+          results.push({ channel: 'taobao-im', ok: imRes.ok, ret: imRes.ret });
+        }
+      }
 
-      if (message) {
-        const imApi = platform === 'taobao'
-          ? 'mtop.taobao.wireless.amp2.im.message.send'
-          : 'mtop.idle.im.message.send';
-        const imRes = await callMtopApi({
+      if (deliveryMode === 'virtual_and_im' || deliveryMode === 'status_only') {
+        const consignApi = platform === 'taobao'
+          ? 'mtop.taobao.logistic.consign.dummy'
+          : 'mtop.taobao.idle.logistic.consign.dummy';
+        const shipRes = await callMtopApi({
           platform,
-          api: imApi,
+          api: consignApi,
           version: '1.0',
           method: 'POST',
           data: {
-            orderId: order.orderNo,
-            receiverNick: order.buyerNick,
-            text: message
+            orderId: String(order.orderNo),
+            tradeText: String(message || msgBubbles.join('\n') || ''),
+            picList: '[]',
+            newUnconsign: true,
+            source: 'normal'
           },
-          cookies: shipRes.cookies || shop.cookies
+          cookies: shop.cookies
         });
-        results.push({ channel: 'mtop-im', ok: imRes.ok, ret: imRes.ret });
+        results.push({ channel: 'mtop-consign-dummy', ok: shipRes.ok, ret: shipRes.ret });
       }
     }
 
@@ -1557,6 +1991,8 @@
     harvestNativeCookies,
     bootstrapMtopSession,
     callMtopApi,
+    fetchXianyuImOrdersAndSessions,
+    sendXianyuImMessages,
     fetchShopRemoteData,
     deliverRemoteOrder,
     polishRemoteProduct,

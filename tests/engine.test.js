@@ -512,6 +512,53 @@ const Platform = require('../src/core/platform-connector');
   assert.ok(ordV240.order.statementMessage.includes('【专属声明】订单'), 'Statement message must render selected statement');
   assert.ok(ordV240.order.statementMessage.includes(ordV240.order.orderNo), 'Statement message must replace {$订单编号}');
 
+  // Test remote order sync via IM session matching + fixed text consign rule + PHP artifact sanitization
+  const prodNetdisk = Engine.dispatch(st, 'product.create', {
+    shopId: prodA.shopId,
+    platform: 'xianyu',
+    xianyuItemId: '1083181326809',
+    title: '网易云SVIP音乐黑胶SVIP会员',
+    price: 9.9,
+    stock: 100
+  }).product;
+  Engine.dispatch(st, 'kami.consign.saveForProduct', {
+    productId: prodNetdisk.id,
+    platform: 'xianyu',
+    name: '自动发货：网易云SVIP音乐',
+    contentMode: 'text',
+    fixedText: '通过网盘分享的文件：wyy.zip\n链接: https://pan.baidu.com/s/1A9sC02_6y406q2W_e2T6yA?pwd=xnbn 提取码: xnbn',
+    deliveryMode: 'virtual_and_im',
+    statementEnabled: true,
+    statement: '订单号：{$订单编号}\' . "\\n\\n请确认收货"',
+    postscript: '祝您生活愉快'
+  });
+  const syncOrderOut = Engine.dispatch(st, 'shop.sync', {
+    id: prodA.shopId,
+    remoteOrders: [
+      {
+        platform: 'xianyu',
+        orderNo: '3317193228006000171',
+        buyerNick: '悟空不空',
+        buyerUserId: '2222578637885',
+        sellerUserId: '2222979089374',
+        sessionId: '69088594272',
+        cid: '69088594272@goofish',
+        amount: 9.9,
+        quantity: 1,
+        xianyuItemId: '1083181326809',
+        status: 'pending_ship'
+      }
+    ]
+  });
+  assert.strictEqual(syncOrderOut.ok, true);
+  assert.strictEqual(syncOrderOut.autoDeliveredList.length, 1);
+  assert.strictEqual(syncOrderOut.autoDeliveredList[0].orderNo, '3317193228006000171');
+  assert.strictEqual(syncOrderOut.autoDeliveredList[0].sessionId, '69088594272');
+  assert.ok(!syncOrderOut.autoDeliveredList[0].message.includes('免密直享'), 'Fixed text delivery must not append 免密直享');
+  assert.ok(!syncOrderOut.autoDeliveredList[0].message.includes('\' . "\\n'), 'PHP concatenation artifacts must be sanitized');
+  assert.strictEqual(typeof Platform.fetchXianyuImOrdersAndSessions, 'function');
+  assert.strictEqual(typeof Platform.sendXianyuImMessages, 'function');
+
   const wfEnroll = Engine.dispatch(st, 'common.worryfree.enrollProduct', { id: prodA.id });
   assert.strictEqual(wfEnroll.ok, true);
   const dispSave = Engine.dispatch(st, 'settings.dispose.save', {
