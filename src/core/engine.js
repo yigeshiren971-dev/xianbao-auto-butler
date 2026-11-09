@@ -961,11 +961,22 @@
     const autoDeliveredList = [];
 
     const remoteItems = Array.isArray(payload.remoteItems) ? payload.remoteItems : [];
+    const remoteItemIdSet = new Set();
     for (const item of remoteItems) {
       const itemId = String(item.xianyuItemId || item.itemId || '');
       if (!itemId && !item.title) continue;
-      let existing = state.sales.products.find(p => p.shopId === shop.id && (p.xianyuItemId === itemId || p.title === item.title));
+      if (itemId) remoteItemIdSet.add(itemId);
+      if (itemId) {
+        for (const m of state.sales.products) {
+          if (String(m.xianyuItemId || '') === itemId) m.shopId = shop.id;
+        }
+      }
+      let existing =
+        (itemId ? state.sales.products.find(p => p.shopId === shop.id && String(p.xianyuItemId || '') === itemId) : null) ||
+        (itemId ? state.sales.products.find(p => String(p.xianyuItemId || '') === itemId) : null) ||
+        state.sales.products.find(p => p.shopId === shop.id && p.title === item.title);
       if (existing) {
+        existing.shopId = shop.id;
         if (item.title) existing.title = String(item.title);
         if (itemId) existing.xianyuItemId = itemId;
         existing.price = Number(item.price || existing.price);
@@ -1021,8 +1032,22 @@
         syncedProducts++;
       }
     }
+    if (remoteItemIdSet.size > 0) {
+      const seenGlobalItemIds = new Set();
+      state.sales.products = state.sales.products.filter(p => {
+        const pid = String(p.xianyuItemId || '');
+        if (pid) {
+          if (seenGlobalItemIds.has(pid)) return false;
+          seenGlobalItemIds.add(pid);
+          if (p.shopId === shop.id && !remoteItemIdSet.has(pid)) {
+            return false;
+          }
+        }
+        return true;
+      });
+    }
     const shopProdCount = state.sales.products.filter(p => p.shopId === shop.id && p.online).length;
-    if (!shop.onSaleCount || shopProdCount > shop.onSaleCount) {
+    if (remoteItems.length > 0 || !shop.onSaleCount || shopProdCount > shop.onSaleCount) {
       shop.onSaleCount = shopProdCount;
     }
 
@@ -1035,15 +1060,24 @@
         state.sales.products.find(p => (ro.xianyuItemId && p.xianyuItemId === String(ro.xianyuItemId)) || (ro.itemTitle && p.title === ro.itemTitle)) ||
         currentShopProds[0] ||
         state.sales.products[0];
-      const targetShop = (matchedProd && state.sales.shops.find(s => s.id === matchedProd.shopId)) || shop;
+      const sellerMatchedShop = ro.sellerUserId
+        ? state.sales.shops.find(s => String(s.sellerId || '') === String(ro.sellerUserId))
+        : null;
+      const targetShop = sellerMatchedShop || (matchedProd && state.sales.shops.find(s => s.id === matchedProd.shopId)) || shop;
       const exists = state.sales.orders.find(o => o.orderNo === String(ro.orderNo));
       if (exists) {
         if (ro.sessionId) exists.sessionId = String(ro.sessionId);
         if (ro.cid) exists.cid = String(ro.cid);
         if (ro.buyerUserId) exists.buyerUserId = String(ro.buyerUserId);
         if (ro.sellerUserId) exists.sellerUserId = String(ro.sellerUserId);
-        if (ro.buyerNick && (!exists.buyerNick || exists.buyerNick === exists.buyerUserId)) {
+        if (ro.buyerNick && (!exists.buyerNick || exists.buyerNick === exists.buyerUserId || /新消息|评价|补充凭证|已发货/.test(exists.buyerNick))) {
           exists.buyerNick = String(ro.buyerNick);
+        }
+        if (ro.statusName) exists.statusName = String(ro.statusName);
+        if (ro.statusTips) exists.statusTips = String(ro.statusTips);
+        if (ro.latestNotice) exists.latestNotice = String(ro.latestNotice);
+        if (ro.status === 'refunding' || ro.status === 'closed') {
+          exists.status = ro.status;
         }
         if (exists.status === 'pending_ship' && targetShop.autoDeliver && !exists.deliveredMessage) {
           const dRes = executeOrderAutoDelivery(state, exists.id, platform === 'taobao' ? '淘宝付款自动发' : '闲鱼付款自动发');
@@ -1086,6 +1120,9 @@
         amount: Number(ro.amount || (matchedProd ? matchedProd.price : 0)),
         quantity: Number(ro.quantity || 1),
         status: ro.status || 'pending_ship',
+        statusName: String(ro.statusName || ''),
+        statusTips: String(ro.statusTips || ''),
+        latestNotice: String(ro.latestNotice || ''),
         flagColor: ro.flagColor || '',
         sellerRemark: ro.sellerRemark || '',
         deliveredCard: ro.deliveredCard || '',
@@ -1125,22 +1162,56 @@
     const remoteRefunds = Array.isArray(payload.remoteRefunds) ? payload.remoteRefunds : [];
     for (const rf of remoteRefunds) {
       if (!rf.refundNo) continue;
-      const exists = state.sales.refunds.find(r => r.refundNo === rf.refundNo);
-      if (exists) continue;
-      const relatedOrder = state.sales.orders.find(o => o.orderNo === rf.orderNo);
+      const exists = state.sales.refunds.find(r => r.refundNo === String(rf.refundNo) || (rf.orderNo && r.orderNo === String(rf.orderNo)));
+      const relatedOrder = state.sales.orders.find(o => o.orderNo === String(rf.orderNo || ''));
+      const rfShop = (rf.sellerUserId && state.sales.shops.find(s => String(s.sellerId || '') === String(rf.sellerUserId))) ||
+        (relatedOrder && state.sales.shops.find(s => s.id === relatedOrder.shopId)) ||
+        shop;
+      if (exists) {
+        if (rf.disputeId) exists.disputeId = String(rf.disputeId);
+        if (rf.xianyuItemId) exists.xianyuItemId = String(rf.xianyuItemId);
+        if (rf.itemTitle) exists.itemTitle = String(rf.itemTitle);
+        if (rf.buyerNick) exists.buyerNick = String(rf.buyerNick);
+        if (rf.buyerUserId) exists.buyerUserId = String(rf.buyerUserId);
+        if (rf.sessionId) exists.sessionId = String(rf.sessionId);
+        if (rf.cid) exists.cid = String(rf.cid);
+        if (rf.amount) exists.amount = Number(rf.amount);
+        if (rf.reason) exists.reason = String(rf.reason);
+        if (rf.refundType) exists.refundType = String(rf.refundType);
+        if (rf.applyTime) exists.applyTime = String(rf.applyTime);
+        if (rf.statusTitle) exists.statusTitle = String(rf.statusTitle);
+        if (rf.latestNotice) exists.latestNotice = String(rf.latestNotice);
+        if (rf.myClaim) exists.myClaim = String(rf.myClaim);
+        if (Array.isArray(rf.progressNodes) && rf.progressNodes.length > 0) {
+          exists.progressNodes = rf.progressNodes;
+        }
+        continue;
+      }
       const autoAgree = Boolean(state.common.automation.autoAgreeUnshippedRefund && (!relatedOrder || relatedOrder.status === 'pending_ship'));
       const item = {
         id: nextId(state, 'RF'),
         platform,
         refundNo: String(rf.refundNo),
+        disputeId: String(rf.disputeId || ''),
         orderNo: String(rf.orderNo || ''),
-        shopId: shop.id,
+        xianyuItemId: String(rf.xianyuItemId || (relatedOrder && relatedOrder.xianyuItemId) || ''),
+        itemTitle: String(rf.itemTitle || (relatedOrder && relatedOrder.itemTitle) || ''),
+        shopId: rfShop.id,
         buyerNick: String(rf.buyerNick || ''),
+        buyerUserId: String(rf.buyerUserId || ''),
+        sessionId: String(rf.sessionId || ''),
+        cid: String(rf.cid || ''),
         amount: Number(rf.amount || 0),
         reason: String(rf.reason || '买家申请退款'),
+        refundType: String(rf.refundType || '退款'),
+        applyTime: String(rf.applyTime || ''),
+        statusTitle: String(rf.statusTitle || '售后处理中'),
+        latestNotice: String(rf.latestNotice || ''),
+        myClaim: String(rf.myClaim || ''),
+        progressNodes: Array.isArray(rf.progressNodes) ? rf.progressNodes : [],
         cardStatus: relatedOrder && relatedOrder.deliveredCard ? 'sold' : 'unsold',
         status: autoAgree ? 'agreed' : 'pending',
-        createdAt: nowIso()
+        createdAt: rf.applyTime || nowIso()
       };
       state.sales.refunds.unshift(item);
       syncedRefunds++;

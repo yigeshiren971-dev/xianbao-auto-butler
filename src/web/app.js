@@ -839,6 +839,8 @@
           const rem = await Platform.fetchShopRemoteData(s);
           healShopAuthenticatedCookies(rem);
           const prevOrderSnapshot = state.sales.orders.map(o => `${o.orderNo}:${o.status}`).join('|');
+          const prevRefundSnapshot = state.sales.refunds.map(r => `${r.refundNo}:${r.status}:${(r.progressNodes || []).length}:${r.latestNotice || ''}`).join('|');
+          const prevProdCount = state.sales.products.length;
           const sOut = Engine.dispatch(state, 'shop.sync', {
             id: s.id,
             cookies: (!s.sellerId || !rem.authenticatedUserId || String(s.sellerId) === String(rem.authenticatedUserId)) ? (rem.cookies || s.cookies) : s.cookies,
@@ -853,7 +855,8 @@
             changed = true;
           }
           const nextOrderSnapshot = state.sales.orders.map(o => `${o.orderNo}:${o.status}`).join('|');
-          if (nextOrderSnapshot !== prevOrderSnapshot) {
+          const nextRefundSnapshot = state.sales.refunds.map(r => `${r.refundNo}:${r.status}:${(r.progressNodes || []).length}:${r.latestNotice || ''}`).join('|');
+          if (nextOrderSnapshot !== prevOrderSnapshot || nextRefundSnapshot !== prevRefundSnapshot || state.sales.products.length !== prevProdCount) {
             changed = true;
           }
         } catch (_) {}
@@ -2448,11 +2451,11 @@ ${esc(renderedStmt)}
     }
 
     const statusMap = {
-      'wait-pay': 'wait_pay',
+      'wait-pay': 'pending_pay',
       'wait-send': 'pending_ship',
       'batch-ship': 'pending_ship',
       'sended': 'shipped',
-      'refunding': 'refunded',
+      'refunding': 'refunding',
       'success': 'completed',
       'rated': 'rated',
       'closed': 'closed',
@@ -2463,16 +2466,19 @@ ${esc(renderedStmt)}
       if (!matchPlatformScope(o.platform)) return false;
       if (sub === 'xianyu') return (o.platform || 'xianyu') === 'xianyu';
       if (sub === 'taobao') return o.platform === 'taobao';
+      if (sub === 'refunding') return o.status === 'refunding' || o.status === 'refunded';
       if (statusMap[sub]) return o.status === statusMap[sub];
       return true;
-    }).filter(o => !searchQuery || o.orderNo.toLowerCase().includes(searchQuery.toLowerCase()) || o.buyerNick.toLowerCase().includes(searchQuery.toLowerCase()));
+    }).filter(o => !searchQuery || o.orderNo.toLowerCase().includes(searchQuery.toLowerCase()) || o.buyerNick.toLowerCase().includes(searchQuery.toLowerCase()) || String(o.itemTitle || '').toLowerCase().includes(searchQuery.toLowerCase()));
 
     const statusBadge = st => {
       const map = {
+        pending_pay: ['gray', '待付款'],
         pending_ship: ['orange', '待发货'],
         shipped: ['blue', '已发货'],
         completed: ['green', '交易成功'],
         rated: ['yellow', '已评价'],
+        refunding: ['red', '退款/售后中'],
         refunded: ['red', '已退款'],
         blocked: ['red', '风控拦截'],
         closed: ['gray', '交易关闭']
@@ -2487,6 +2493,7 @@ ${esc(renderedStmt)}
           <button class="btn ${sub === 'all' ? 'btn-primary' : ''}" data-sub-nav="all">全部 (${state.sales.orders.length})</button>
           <button class="btn ${sub === 'wait-send' ? 'btn-primary' : ''}" data-sub-nav="wait-send">待发货 (${state.sales.orders.filter(o => o.status === 'pending_ship').length})</button>
           <button class="btn ${sub === 'sended' ? 'btn-primary' : ''}" data-sub-nav="sended">已发货 (${state.sales.orders.filter(o => o.status === 'shipped').length})</button>
+          <button class="btn ${sub === 'refunding' ? 'btn-primary' : ''}" data-sub-nav="refunding">退款/售后 (${state.sales.orders.filter(o => o.status === 'refunding' || o.status === 'refunded').length})</button>
           <button class="btn ${sub === 'success' ? 'btn-primary' : ''}" data-sub-nav="success">交易成功 (${state.sales.orders.filter(o => o.status === 'completed').length})</button>
           <button class="btn ${sub === 'rated' ? 'btn-primary' : ''}" data-sub-nav="rated">已评价 (${state.sales.orders.filter(o => o.status === 'rated').length})</button>
           <button class="btn ${sub === 'xianyu' ? 'btn-primary' : ''}" data-sub-nav="xianyu">闲鱼单</button>
@@ -2529,6 +2536,7 @@ ${esc(renderedStmt)}
               <tbody>
                 ${filtered.map(o => {
                   const prod = state.sales.products.find(p => p.id === o.productId);
+                  const itemTitleText = (prod && prod.title) || o.itemTitle || '店铺商品';
                   return `
                     <tr>
                       <td>
@@ -2536,9 +2544,12 @@ ${esc(renderedStmt)}
                         <div class="mono" style="font-size:12px;margin-top:2px">${esc(o.orderNo)}</div>
                       </td>
                       <td><strong>${esc(o.buyerNick)}</strong></td>
-                      <td>${esc(prod ? prod.title : '店铺商品')}</td>
+                      <td>${esc(itemTitleText)}</td>
                       <td class="price-red">¥${Number(o.amount || 0).toFixed(2)} × ${o.quantity || 1}</td>
-                      <td>${statusBadge(o.status)}</td>
+                      <td>
+                        ${statusBadge(o.status)}
+                        ${o.statusName ? `<div style="font-size:11px;color:#888;margin-top:3px">${esc(o.statusName)}</div>` : ''}
+                      </td>
                       <td class="mono" style="font-size:11.5px;max-width:160px;word-break:break-all">${esc(o.deliveredCard || '待发放')}</td>
                       <td class="mono" style="font-size:11.5px;color:#0984e3">${esc(o.receiveGiftCard || '—')}</td>
                       <td class="mono" style="font-size:11.5px;color:#e67e22">${esc(o.rateGiftCard || '—')}</td>
@@ -2639,7 +2650,10 @@ ${esc(renderedStmt)}
           <button class="btn ${sub === 'already-deliver' ? 'btn-primary' : ''}" data-sub-nav="already-deliver">已发货仅退款</button>
           <button class="btn ${sub === 'auto-config' ? 'btn-primary' : ''}" data-sub-nav="auto-config">自动退款设置</button>
         </div>
-        <button class="btn btn-primary" id="btn-new-refund">+ 登记售后退款单</button>
+        <div class="filter-group">
+          <button class="btn" id="btn-sync-refunds">🔄 同步平台售后消息</button>
+          <button class="btn btn-primary" id="btn-new-refund">+ 登记售后退款单</button>
+        </div>
       </div>
 
       <div class="xgj-card">
@@ -2654,16 +2668,28 @@ ${esc(renderedStmt)}
         ` : `
           <table class="xgj-table">
             <thead>
-              <tr><th>售后单号</th><th>关联订单号</th><th>买家昵称</th><th>退款金额</th><th>退款原因</th><th>卡密状态</th><th>处理状态</th><th>操作</th></tr>
+              <tr><th>售后单号 / 维权单号</th><th>关联订单 / 商品</th><th>买家昵称</th><th>退款金额</th><th>退款原因 / 维权进度</th><th>最新售后消息</th><th>卡密状态</th><th>处理状态</th><th>操作</th></tr>
             </thead>
             <tbody>
               ${list.map(r => `
                 <tr>
-                  <td class="mono">${esc(r.refundNo)}</td>
-                  <td class="mono">${esc(r.orderNo)}</td>
-                  <td>${esc(r.buyerNick)}</td>
+                  <td class="mono">
+                    <div>${esc(r.refundNo)}</div>
+                    ${r.disputeId ? `<div style="font-size:11px;color:#e67e22">小法庭: ${esc(r.disputeId)}</div>` : ''}
+                    ${r.applyTime ? `<div style="font-size:11px;color:#999">${esc(r.applyTime)}</div>` : ''}
+                  </td>
+                  <td>
+                    <div class="mono">${esc(r.orderNo)}</div>
+                    ${r.itemTitle ? `<div style="font-size:12px;color:#333;margin-top:2px">${esc(r.itemTitle)}</div>` : ''}
+                  </td>
+                  <td><strong>${esc(r.buyerNick)}</strong></td>
                   <td class="price-red">¥${Number(r.amount || 0).toFixed(2)}</td>
-                  <td>${esc(r.reason)}</td>
+                  <td>
+                    <div><strong>${esc(r.reason)}</strong></div>
+                    ${r.statusTitle ? `<div style="font-size:11.5px;color:#d63031;margin-top:2px">${esc(r.statusTitle)}</div>` : ''}
+                    ${r.myClaim ? `<div style="font-size:11px;color:#666;margin-top:2px">卖家主张：${esc(r.myClaim)}</div>` : ''}
+                  </td>
+                  <td style="font-size:12px;color:#333;max-width:180px">${esc(r.latestNotice || '—')}</td>
                   <td><span class="xgj-tag ${r.cardStatus === 'returned' ? 'green' : 'orange'}">${r.cardStatus === 'returned' ? '已回库' : '已发卡'}</span></td>
                   <td><span class="xgj-tag ${r.status === 'agreed' ? 'green' : r.status === 'rejected' ? 'red' : 'yellow'}">${r.status === 'agreed' ? '已同意退款' : r.status === 'rejected' ? '已拒绝' : '待处理'}</span></td>
                   <td>
@@ -2671,6 +2697,29 @@ ${esc(renderedStmt)}
                     <button class="link-btn danger" data-action="refund.reject" data-id="${r.id}">拒绝退款</button>
                   </td>
                 </tr>
+                ${Array.isArray(r.progressNodes) && r.progressNodes.length > 0 ? `
+                  <tr>
+                    <td colspan="9" style="background:#fffdf8;padding:12px 18px;border-bottom:1px solid #f0e6d2">
+                      <div style="font-size:12.5px;font-weight:600;color:#b45309;margin-bottom:8px">📋 双方举证及售后消息明细（共 ${r.progressNodes.length} 条记录）</div>
+                      <div style="display:flex;flex-direction:column;gap:8px">
+                        ${r.progressNodes.map(nd => `
+                          <div style="background:#fff;border:1px solid #f1f5f9;border-radius:6px;padding:8px 12px;font-size:12px">
+                            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">
+                              <strong style="color:${/卖家/.test(nd.text) ? '#0984e3' : '#d63031'}">${esc(nd.text)}</strong>
+                              <span style="color:#888;font-size:11px">${esc(nd.timeStr)}</span>
+                            </div>
+                            ${Array.isArray(nd.tips) && nd.tips.length > 0 ? nd.tips.map(t => `<div style="color:#333;line-height:1.5;white-space:pre-wrap">${esc(t)}</div>`).join('') : ''}
+                            ${Array.isArray(nd.proofImages) && nd.proofImages.length > 0 ? `
+                              <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">
+                                ${nd.proofImages.map(img => `<a href="${esc(img)}" target="_blank" rel="noreferrer"><img src="${esc(img)}" style="width:52px;height:52px;object-fit:cover;border-radius:4px;border:1px solid #ddd" /></a>`).join('')}
+                              </div>
+                            ` : ''}
+                          </div>
+                        `).join('')}
+                      </div>
+                    </td>
+                  </tr>
+                ` : ''}
               `).join('')}
             </tbody>
           </table>
@@ -4897,6 +4946,7 @@ ${esc(renderedStmt)}
     bindClick('btn-shop-qr-xianyu', () => openQrModal('xianyu'));
     bindClick('btn-shop-qr-taobao', () => openQrModal('taobao'));
     bindClick('btn-shop-sync-all', () => syncShopWithRemote('ALL'));
+    bindClick('btn-sync-refunds', () => syncShopWithRemote('ALL'));
 
     // 扫码弹窗事件
     bindClick('modal-close', () => { stopQrPolling(); activeModal = null; consignDraft = null; render(); });

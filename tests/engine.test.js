@@ -566,6 +566,41 @@ const Platform = require('../src/core/platform-connector');
   });
   assert.strictEqual(dispSave.ok, true);
 
+  // Test product deduplication by xianyuItemId & rich after-sales refund progressNodes sync
+  const syncRefundAndDedupeOut = Engine.dispatch(st, 'shop.sync', {
+    id: prodA.shopId,
+    remoteItems: [
+      { platform: 'xianyu', xianyuItemId: '1083181326809', title: '网易云SVIP音乐黑胶SVIP会员', price: 9.9, stock: 1, online: true },
+      { platform: 'xianyu', xianyuItemId: '1093679491826', title: 'polymkt跨平台自动机器人', price: 79.9, stock: 1, online: true }
+    ],
+    remoteRefunds: [
+      {
+        platform: 'xianyu',
+        refundNo: '293507005667417058',
+        disputeId: '3035135312764885',
+        orderNo: '3316997569187005874',
+        xianyuItemId: '1093679491826',
+        itemTitle: 'polymkt跨平台自动机器人',
+        buyerNick: '美美体育',
+        amount: 79.9,
+        reason: '卖家违反双方约定',
+        applyTime: '2026-11-09 08:45',
+        statusTitle: '买家已申请小法庭维权，等待双方补充证据',
+        latestNotice: '[我已补充凭证，请及时查看]',
+        myClaim: '未有相关约定，拒绝退款',
+        progressNodes: [
+          { text: '卖家补充了凭证', timeStr: '今天 16:50', tips: ['已提前声明虚拟物品不支持退款'], proofImages: [] },
+          { text: '买家发起维权', timeStr: '今天 15:04', tips: ['买家申请小法庭介入'], proofImages: [] }
+        ]
+      }
+    ]
+  });
+  assert.strictEqual(syncRefundAndDedupeOut.ok, true);
+  const syncedRf = st.sales.refunds.find(r => r.refundNo === '293507005667417058');
+  assert.ok(syncedRf, 'Refund 293507005667417058 must be synced');
+  assert.strictEqual(syncedRf.disputeId, '3035135312764885');
+  assert.strictEqual(syncedRf.progressNodes.length, 2);
+
   // 7. Verify Platform Connector: MD5, QR SVG, Live Xianyu & Taobao QR + MTOP Sync
   assert.strictEqual(Platform.md5Hex('abc'), '900150983cd24fb0d6963f7d28e17f72');
   const mergedMulti = Platform.mergeCookies('', [

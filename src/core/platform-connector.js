@@ -1111,7 +1111,7 @@
             ws.send(JSON.stringify({
               lwp: '/r/Conversation/listNewestPagination',
               headers: { mid: listMid },
-              body: [Number.MAX_SAFE_INTEGER, 30]
+              body: [Number.MAX_SAFE_INTEGER, 50]
             }));
           } else if (msg.headers && msg.headers.mid === listMid) {
             clearTimeout(timer);
@@ -1134,9 +1134,28 @@
     });
 
     const orders = [];
+    const refunds = [];
     const seenOrders = new Set();
+    const seenRefunds = new Set();
 
-    for (const c of rawConvs.slice(0, 15)) {
+    const candidateConvs = rawConvs.filter((c, idx) => {
+      const s = c && c.singleChatUserConversation;
+      const sc = (s && s.singleChatConversation) || s;
+      if (!sc || !sc.cid) return false;
+      const ext = sc.extension || (s && s.extension) || {};
+      const lastMsg = (s && s.lastMessage && s.lastMessage.message) || {};
+      const lastExt = lastMsg.extension || {};
+      const userExt = (s && s.user_extension) || {};
+      const hasOrderHint = Boolean(
+        ext.orderId ||
+        lastExt.orderId ||
+        userExt.redReminder ||
+        /DISPUTE|REFUND|C2C/i.test(String(lastExt.bizTag || ''))
+      );
+      return idx < 6 || hasOrderHint;
+    });
+
+    for (const c of candidateConvs.slice(0, 25)) {
       const s = c && c.singleChatUserConversation;
       const sc = (s && s.singleChatConversation) || s;
       if (!sc || !sc.cid) continue;
@@ -1144,6 +1163,7 @@
       const ext = sc.extension || (s && s.extension) || {};
       const lastMsg = (s.lastMessage && s.lastMessage.message) || {};
       const lastExt = lastMsg.extension || {};
+      const userExt = (s && s.user_extension) || {};
       const itemId = String(ext.itemId || lastExt.itemId || '');
       if (!itemId || !sessionId) continue;
 
@@ -1165,6 +1185,9 @@
         const peerUserId = String(ext.extUserId || utArgs.peerUserId || '');
         const itemSellerId = String(ext.itemSellerId || sellerId || '');
         let buyerNick = String(lastExt.reminderTitle || ext.PeerNick || '');
+        if (/新消息|评价|补充凭证|已发货|关闭了订单/.test(buyerNick)) {
+          buyerNick = '';
+        }
         if (peerUserId) {
           try {
             const uRes = await callMtopApi({
@@ -1182,20 +1205,35 @@
         }
 
         const rawStatus = String(utArgs.orderStatus || '');
+        const statusName = String(utArgs.orderStatusName || '');
+        const midData = (hData.middle && hData.middle.data) || {};
+        const rightData = (hData.right && hData.right.data) || {};
+        const btnList = Array.isArray(rightData.btnList) ? rightData.btnList : [];
+        const tipsStr = String(midData.tips || '');
+        const hasRefundSignal =
+          ['8', '9', '10', '11', '12'].includes(rawStatus) ||
+          /退款|售后|维权|小法庭/.test(statusName) ||
+          /退款|售后|维权/.test(tipsStr) ||
+          /退款|售后|维权/.test(String(userExt.redReminder || '')) ||
+          /DISPUTE|REFUND/i.test(String(lastExt.bizTag || '')) ||
+          btnList.some(b => /REFUND|DISPUTE/i.test(String(b && b.tradeAction || '')));
+
         let mappedStatus = 'shipped';
-        if (rawStatus === '1') mappedStatus = 'pending_pay';
+        if (hasRefundSignal) mappedStatus = 'refunding';
+        else if (rawStatus === '1') mappedStatus = 'pending_pay';
         else if (rawStatus === '2') mappedStatus = 'pending_ship';
         else if (rawStatus === '3') mappedStatus = 'shipped';
         else if (rawStatus === '4' || rawStatus === '5') mappedStatus = 'completed';
-        else if (rawStatus === '6' || rawStatus === '0') mappedStatus = 'closed';
+        else if (rawStatus === '6' || rawStatus === '7' || rawStatus === '0') mappedStatus = 'closed';
 
-        const midData = (hData.middle && hData.middle.data) || {};
         const priceNum = Number(String(midData.price || '0').replace(/[^\d.]/g, '') || 0);
+        const resolvedBuyerNick = buyerNick || (peerUserId ? `闲鱼买家_${peerUserId.slice(-4)}` : '闲鱼买家');
+        const latestNotice = String(lastExt.reminderContent || lastExt.detailNotice || '');
 
         orders.push({
           platform: 'xianyu',
           orderNo: orderId,
-          buyerNick: buyerNick || (peerUserId ? `闲鱼买家_${peerUserId.slice(-4)}` : '闲鱼买家'),
+          buyerNick: resolvedBuyerNick,
           buyerUserId: peerUserId,
           sellerUserId: itemSellerId,
           sessionId: String(sessionId),
@@ -1206,14 +1244,88 @@
           xianyuItemId: itemId,
           status: mappedStatus,
           rawOrderStatus: rawStatus,
-          statusTips: String(midData.tips || '')
+          statusName,
+          statusTips: tipsStr,
+          latestNotice
         });
+
+        if (hasRefundSignal) {
+          try {
+            const refDetailRes = await callMtopApi({
+              platform: 'xianyu',
+              api: 'mtop.taobao.idle.refund.detail',
+              version: '1.0',
+              method: 'POST',
+              data: { orderId, bizOrderId: orderId },
+              cookies: updatedCookies
+            });
+            const rRoot = (refDetailRes && refDetailRes.data && refDetailRes.data.data) || (refDetailRes && refDetailRes.data) || {};
+            const comps = Array.isArray(rRoot.components) ? rRoot.components : [];
+            const refundInfoComp = comps.find(cp => cp && cp.render === 'refundInfo');
+            const refundStatusComp = comps.find(cp => cp && cp.render === 'refundStatusInfo');
+            const refundDescComp = comps.find(cp => cp && cp.render === 'refundDescribe');
+            const progressComp = comps.find(cp => cp && cp.render === 'progressDetail');
+
+            const rInfo = (refundInfoComp && refundInfoComp.data) || {};
+            const rStatus = (refundStatusComp && refundStatusComp.data) || {};
+            const rDesc = (refundDescComp && refundDescComp.data) || {};
+            const rProg = (progressComp && progressComp.data) || {};
+
+            const refundNo = String(rRoot.refundId || rInfo.refundId || `RF-${orderId}`);
+            if (!seenRefunds.has(refundNo)) {
+              seenRefunds.add(refundNo);
+              let myClaim = '';
+              if (Array.isArray(rDesc.subTitle)) {
+                myClaim = rDesc.subTitle
+                  .map(line => Array.isArray(line && line.data) ? line.data.map(seg => seg && seg.content || '').join('') : '')
+                  .filter(Boolean)
+                  .join(' ');
+              }
+              const rawNodes = Array.isArray(rProg.progressNodeList) ? rProg.progressNodeList : [];
+              const progressNodes = rawNodes.map(nd => ({
+                actionCode: nd.actionCode || 0,
+                text: String(nd.text || ''),
+                timeStr: String(nd.timeStr || ''),
+                tips: Array.isArray(nd.tips)
+                  ? nd.tips.map(t => String(t || '').replace(/&yen;/g, '¥').replace(/'\s*\.\s*"\\n\\n/g, '\n').replace(/\\n"\s*\.\s*'/g, '\n'))
+                  : [],
+                proofImages: Array.isArray(nd.proofInfoList)
+                  ? nd.proofInfoList.map(p => String((p && p.imageUrl) || '').replace(/^http:\/\//i, 'https://')).filter(Boolean)
+                  : []
+              }));
+
+              refunds.push({
+                platform: 'xianyu',
+                refundNo,
+                disputeId: String(rRoot.disputeId || ''),
+                orderNo: orderId,
+                xianyuItemId: String(rRoot.itemId || itemId),
+                itemTitle: String((rInfo.itemInfo && rInfo.itemInfo.title) || ext.itemTitle || ''),
+                buyerNick: resolvedBuyerNick,
+                buyerUserId: String(rRoot.peerUserId || peerUserId),
+                sellerUserId: itemSellerId,
+                sessionId: String(sessionId),
+                cid: String(sc.cid),
+                amount: Number(String(rInfo.refundAmount || priceNum || 0).replace(/[^\d.]/g, '') || priceNum || 0),
+                reason: String(rInfo.refundReason || statusName || '买家申请退款'),
+                refundType: String(rInfo.refundType || '退款'),
+                applyTime: String(rInfo.refundApplyTime || ''),
+                statusTitle: String(rStatus.title || statusName || tipsStr || '售后处理中'),
+                latestNotice,
+                myClaim,
+                progressNodes,
+                refundStatusCode: rRoot.refundStatus != null ? Number(rRoot.refundStatus) : 0
+              });
+            }
+          } catch (_) {}
+        }
       } catch (_) {}
     }
 
     return {
       ok: true,
       orders,
+      refunds,
       regUid: String(rawConvs._regUid || ''),
       accessToken,
       deviceId,
@@ -1733,12 +1845,26 @@
     }
 
     const remoteRefunds = [];
+    const seenRefundNos = new Set();
+    if (Array.isArray(imOrdersRes.refunds)) {
+      for (const imRf of imOrdersRes.refunds) {
+        if (!imRf || !imRf.refundNo || seenRefundNos.has(String(imRf.refundNo))) continue;
+        seenRefundNos.add(String(imRf.refundNo));
+        if (!imRf.itemTitle && imRf.xianyuItemId && itemTitleById.has(String(imRf.xianyuItemId))) {
+          imRf.itemTitle = itemTitleById.get(String(imRf.xianyuItemId));
+        }
+        remoteRefunds.push(imRf);
+      }
+    }
     const rawRefundList = (refundRes.data && (refundRes.data.cardList || refundRes.data.refundList || refundRes.data.list)) || [];
     for (const rf of rawRefundList) {
       const d = rf.cardData || rf;
       if (d && (d.refundId || d.disputeId || d.refundNo)) {
+        const rNo = String(d.refundId || d.disputeId || d.refundNo);
+        if (seenRefundNos.has(rNo)) continue;
+        seenRefundNos.add(rNo);
         remoteRefunds.push({
-          refundNo: String(d.refundId || d.disputeId || d.refundNo),
+          refundNo: rNo,
           orderNo: String(d.orderId || d.bizOrderId || d.orderNo || ''),
           buyerNick: String(d.buyerNick || ''),
           amount: Number(d.refundFee || d.amount || 0),
@@ -1810,6 +1936,10 @@
           });
         }
       }
+    }
+
+    if (remoteItems.length > 0) {
+      remoteProfile.onSaleCount = remoteItems.filter(it => it.online !== false).length;
     }
 
     return {
