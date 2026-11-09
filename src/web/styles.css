@@ -39,7 +39,7 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
-/* ==================== 闲管家整体顶栏 + 双栏侧边栏容器 ==================== */
+/* ==================== 整体顶栏 + 双栏侧边栏容器 ==================== */
 .app-shell {
   display: flex;
   flex-direction: column;
@@ -323,7 +323,7 @@ body {
   flex-shrink: 0;
 }
 
-/* 闲管家标志性 2列网格菜单 (.el-menu) */
+/* 2列网格菜单 (.el-menu) */
 .first-nav .el-menu {
   display: flex;
   flex-wrap: wrap;
@@ -617,7 +617,7 @@ body {
   background: var(--xgj-green);
 }
 
-/* 闲管家标准白色卡片 (.xgj-card) */
+/* 标准白色卡片 (.xgj-card) */
 .xgj-card {
   background: #ffffff;
   border-radius: 8px;
@@ -709,7 +709,7 @@ body {
   border-color: #ffac05;
 }
 
-/* 闲管家胶囊按钮体系 */
+/* 胶囊按钮体系 */
 .btn,
 .xgj-btn {
   display: inline-flex;
@@ -846,7 +846,7 @@ body {
   color: #999999;
 }
 
-/* 闲管家标准数据表格 (.xgj-table) */
+/* 标准数据表格 (.xgj-table) */
 .table-wrap {
   width: 100%;
   overflow-x: auto;

@@ -85,7 +85,8 @@
   let autoReplySceneFilter = 'ALL';
   let selectedSpecProductId = '';
   let lastTakenCardsText = '';
-  let statusNotice = '闲管家工作台就绪 · 实时守护中';
+  let statusNotice = '闲宝自动管家工作台就绪 · 实时守护中';
+  const DEFAULT_STMT_TEXT = '订单编号：{$订单编号}\' . "\\n\\n你好，该订单包含的商品为虚拟商品，发货后将不支持退换，如无异议可点击下方链接确认发货。如有异议请勿点击链接，直接申请退款。\\n" . \'{$发货确认链接}';
   let autoReplyTestInput = '';
   let autoReplyTestScene = 'consult';
   let autoReplyTestResult = null;
@@ -107,7 +108,7 @@
     syncing: false
   };
 
-  // ==================== 1:1 闲管家双栏菜单结构（销售管理 / 常用功能 / 卡密仓库 / 系统其他） ====================
+  // ==================== 双栏菜单结构（销售管理 / 常用功能 / 卡密仓库 / 系统其他） ====================
   const FIRST_NAV_MODULES = [
     {
       id: 'sales',
@@ -223,10 +224,10 @@
         title: '订单管理',
         items: [
           { id: 'all', label: '全部订单', badge: ords.length },
-          { id: 'wait-pay', label: '待付款', badge: ords.filter(o => o.status === 'wait_pay').length },
+          { id: 'wait-pay', label: '待付款', badge: ords.filter(o => o.status === 'pending_pay' || o.status === 'wait_pay').length },
           { id: 'wait-send', label: '待发货', badge: ords.filter(o => o.status === 'pending_ship').length },
           { id: 'sended', label: '已发货', badge: ords.filter(o => o.status === 'shipped').length },
-          { id: 'refunding', label: '退款中', badge: ords.filter(o => o.status === 'refunded').length },
+          { id: 'refunding', label: '退款中', badge: ords.filter(o => o.status === 'refunding' || o.status === 'refunded').length },
           { id: 'success', label: '交易成功', badge: ords.filter(o => o.status === 'completed').length },
           { id: 'rated', label: '已评价', badge: ords.filter(o => o.status === 'rated').length },
           { id: 'closed', label: '交易关闭', badge: ords.filter(o => o.status === 'closed').length },
@@ -255,10 +256,10 @@
           { id: 'all', label: '全部售后', badge: rfs.length },
           { id: 'wait-deliver', label: '未发货仅退款', badge: rfs.filter(r => r.cardStatus === 'unsold').length },
           { id: 'already-deliver', label: '已发货仅退款', badge: rfs.filter(r => r.cardStatus !== 'unsold').length },
-          { id: 'return', label: '退货退款' },
-          { id: 'compensation', label: '协商赔付' },
-          { id: 'dispute', label: '小法庭纠纷' },
-          { id: 'complaint', label: '消保投诉' }
+          { id: 'return', label: '退货退款', badge: rfs.filter(r => /退货/.test(String(r.refundType || r.reason || ''))).length },
+          { id: 'compensation', label: '协商赔付', badge: rfs.filter(r => /赔付|补偿/.test(String(r.refundType || r.reason || ''))).length },
+          { id: 'dispute', label: '小法庭纠纷', badge: rfs.filter(r => Boolean(r.disputeId) || /小法庭|纠纷|评审/.test(String(r.statusTitle || r.reason || ''))).length },
+          { id: 'complaint', label: '消保投诉', badge: rfs.filter(r => /投诉|消保/.test(String(r.statusTitle || r.reason || ''))).length }
         ],
         groups: [
           {
@@ -678,11 +679,15 @@
     if (!rem || (!rem.authenticatedUserId && !rem.authenticatedNick) || !rem.authenticatedCookies) return;
     const authUid = String(rem.authenticatedUserId || '');
     const authNick = String(rem.authenticatedNick || '');
+    const cMap = Platform && typeof Platform.parseCookieString === 'function'
+      ? Platform.parseCookieString(rem.authenticatedCookies)
+      : {};
+    if (cMap.unb && authUid && String(cMap.unb) !== authUid) return;
     const matchedShop = state.sales.shops.find(sh =>
       (authUid && (String(sh.sellerId || '') === authUid || String(sh.memberId || '') === authUid)) ||
       (authNick && String(sh.nick || '') === authNick)
     );
-    if (matchedShop) {
+    if (matchedShop && (!cMap.unb || !matchedShop.sellerId || String(cMap.unb) === String(matchedShop.sellerId))) {
       matchedShop.cookies = rem.authenticatedCookies;
       matchedShop.online = true;
     }
@@ -759,38 +764,40 @@
       return { ok: false, recovered: 0 };
     }
     let recovered = 0;
-    for (const plat of ['xianyu', 'taobao']) {
-      try {
-        const harv = await Platform.harvestNativeCookies(plat);
-        if (harv && harv.ok && harv.cookies) {
-          const uid = (harv.profile && harv.profile.userId) || '';
-          const nick = (harv.profile && harv.profile.nick) || '';
-          const rem = await Platform.fetchShopRemoteData({
-            platform: plat,
-            nick,
-            memberId: nick || uid,
-            sellerId: uid,
-            cookies: harv.cookies
-          });
-          const authOut = Engine.dispatch(state, 'shop.authorizeQr', {
-            platform: plat,
-            nick: (rem.remoteProfile && rem.remoteProfile.nick) || nick || uid,
-            memberId: (rem.remoteProfile && rem.remoteProfile.memberId) || nick || uid,
-            sellerId: (rem.remoteProfile && rem.remoteProfile.sellerId) || uid,
-            authMode: 'qr',
-            cookies: rem.cookies || harv.cookies,
-            mtopToken: (rem.remoteProfile && rem.remoteProfile.mtopToken) || '',
-            remoteProfile: rem.remoteProfile,
-            remoteItems: rem.remoteItems,
-            remoteOrders: rem.remoteOrders,
-            remoteRefunds: rem.remoteRefunds
-          });
-          if (authOut && authOut.ok) {
-            recovered++;
-            statusNotice = `已同步店铺 [${authOut.shop.nick}] · 在售商品 ${state.sales.products.filter(p => p.shopId === authOut.shop.id).length}`;
+    if (state.sales.shops.length === 0) {
+      for (const plat of ['xianyu', 'taobao']) {
+        try {
+          const harv = await Platform.harvestNativeCookies(plat);
+          if (harv && harv.ok && harv.cookies) {
+            const uid = (harv.profile && harv.profile.userId) || '';
+            const nick = (harv.profile && harv.profile.nick) || '';
+            const rem = await Platform.fetchShopRemoteData({
+              platform: plat,
+              nick,
+              memberId: nick || uid,
+              sellerId: uid,
+              cookies: harv.cookies
+            });
+            const authOut = Engine.dispatch(state, 'shop.authorizeQr', {
+              platform: plat,
+              nick: (rem.remoteProfile && rem.remoteProfile.nick) || nick || uid,
+              memberId: (rem.remoteProfile && rem.remoteProfile.memberId) || nick || uid,
+              sellerId: (rem.remoteProfile && rem.remoteProfile.sellerId) || uid,
+              authMode: 'qr',
+              cookies: rem.cookies || harv.cookies,
+              mtopToken: (rem.remoteProfile && rem.remoteProfile.mtopToken) || '',
+              remoteProfile: rem.remoteProfile,
+              remoteItems: rem.remoteItems,
+              remoteOrders: rem.remoteOrders,
+              remoteRefunds: rem.remoteRefunds
+            });
+            if (authOut && authOut.ok) {
+              recovered++;
+              statusNotice = `已同步店铺 [${authOut.shop.nick}] · 在售商品 ${state.sales.products.filter(p => p.shopId === authOut.shop.id).length}`;
+            }
           }
-        }
-      } catch (_) {}
+        } catch (_) {}
+      }
     }
     if (recovered > 0) {
       saveState();
@@ -918,7 +925,7 @@
     return (itemPlatform || 'xianyu') === scope;
   }
 
-  // ==================== 1:1 闲管家顶栏 (.top-header) + 双栏导航 (.left-aside) ====================
+  // ==================== 顶栏 (.top-header) + 双栏导航 (.left-aside) ====================
   function renderTopHeader() {
     const pScope = state.meta.platformScope || 'ALL';
     const currentShop = state.sales.shops[0];
@@ -1219,7 +1226,7 @@
     return `
       <div class="xgj-card" style="background:#f8fafc;border:1px dashed #cbd5e1;margin-top:12px">
         <div class="xgj-card-header" style="margin-bottom:8px;padding-bottom:6px">
-          <div class="xgj-card-title" style="font-size:13px">💬 闲管家实时发货消息预览（所见即所得）</div>
+          <div class="xgj-card-title" style="font-size:13px">💬 实时发货消息预览（所见即所得）</div>
           <span class="xgj-tag blue">模板：${esc(d.templateId === 'RANDOM' ? '随机模板池' : (tpl ? tpl.name : '默认模板'))}</span>
         </div>
         <div style="display:flex;flex-direction:column;gap:8px;font-size:12.5px">
@@ -1261,7 +1268,7 @@ ${esc(renderedStmt)}
             </select>
           </div>
           <div class="form-row">
-            <label>规则名称与发货方式（1:1 复刻闲管家发货模式）</label>
+            <label>规则名称与发货方式</label>
             <div style="display:flex;gap:8px">
               <input class="xgj-input" id="m-cs-name" value="${esc(d.name)}" placeholder="输入发货规则名称" style="flex:1" />
               <select class="xgj-select" id="m-cs-deliveryMode" style="width:240px">
@@ -1316,7 +1323,7 @@ ${esc(renderedStmt)}
             </div>
             <div class="form-row">
               <label style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:4px">
-                <span>模板内容（点击右侧按钮一键插入闲管家变量）</span>
+                <span>模板内容（点击右侧按钮一键插入动态变量）</span>
                 <span style="display:inline-flex;gap:4px;flex-wrap:wrap">
                   <button type="button" class="btn btn-sm" data-insert-target="inline-tpl-content" data-insert-var="{$订单编号}">+订单编号</button>
                   <button type="button" class="btn btn-sm" data-insert-target="inline-tpl-content" data-insert-var="{$商品标题}">+商品标题</button>
@@ -1369,7 +1376,7 @@ ${esc(renderedStmt)}
                   <button type="button" class="btn btn-sm" data-insert-target="inline-stmt-content" data-insert-var="{$发货确认链接}">+ {$发货确认链接}</button>
                 </span>
               </label>
-              <textarea class="xgj-textarea" id="inline-stmt-content">【防骗与售后声明】订单 {$订单编号} 为自动发货虚拟数字商品，请勿将卡密泄露给第三方。确认收货链接：{$发货确认链接}</textarea>
+              <textarea class="xgj-textarea" id="inline-stmt-content">${esc(DEFAULT_STMT_TEXT)}</textarea>
             </div>
             <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:8px">
               <button type="button" class="btn btn-primary" id="btn-inline-save-stmt">保存发货声明并立即选用</button>
@@ -1583,10 +1590,10 @@ ${esc(renderedStmt)}
           </div>
         </div>
 
-        <!-- 闲管家高级防刷与风控设置 (1:1 chunk_144.js) -->
+        <!-- 高级防刷与风控设置 -->
         <div class="xgj-card" style="margin-top:12px;background:#fcfcfd">
           <div class="xgj-card-header" style="margin-bottom:8px;padding-bottom:6px">
-            <div class="xgj-card-title" style="font-size:13px">🛡️ 闲管家高级发货规则与风控保护</div>
+            <div class="xgj-card-title" style="font-size:13px">🛡️ 高级发货规则与风控保护</div>
           </div>
           <div class="form-grid-2">
             <div class="form-row">
@@ -2081,7 +2088,7 @@ ${esc(renderedStmt)}
       return `
         <div class="xgj-filter-bar">
           <div class="filter-group">
-            <strong>商品循环发布任务（1:1 复刻闲管家擦亮原商品 / 重发新商品引流）</strong>
+            <strong>商品循环发布任务（擦亮原商品 / 重发新商品引流）</strong>
           </div>
         </div>
         <div class="xgj-card">
@@ -2496,6 +2503,7 @@ ${esc(renderedStmt)}
           <button class="btn ${sub === 'refunding' ? 'btn-primary' : ''}" data-sub-nav="refunding">退款/售后 (${state.sales.orders.filter(o => o.status === 'refunding' || o.status === 'refunded').length})</button>
           <button class="btn ${sub === 'success' ? 'btn-primary' : ''}" data-sub-nav="success">交易成功 (${state.sales.orders.filter(o => o.status === 'completed').length})</button>
           <button class="btn ${sub === 'rated' ? 'btn-primary' : ''}" data-sub-nav="rated">已评价 (${state.sales.orders.filter(o => o.status === 'rated').length})</button>
+          <button class="btn ${sub === 'closed' ? 'btn-primary' : ''}" data-sub-nav="closed">交易关闭 (${state.sales.orders.filter(o => o.status === 'closed').length})</button>
           <button class="btn ${sub === 'xianyu' ? 'btn-primary' : ''}" data-sub-nav="xianyu">闲鱼单</button>
           <button class="btn ${sub === 'taobao' ? 'btn-primary' : ''}" data-sub-nav="taobao">淘宝单</button>
         </div>
@@ -2536,12 +2544,13 @@ ${esc(renderedStmt)}
               <tbody>
                 ${filtered.map(o => {
                   const prod = state.sales.products.find(p => p.id === o.productId);
-                  const itemTitleText = (prod && prod.title) || o.itemTitle || '店铺商品';
+                  const itemTitleText = o.itemTitle || (prod && prod.title) || '店铺商品';
                   return `
                     <tr>
                       <td>
                         <span class="xgj-tag ${o.platform === 'taobao' ? 'orange' : 'yellow'}">${o.platform === 'taobao' ? '淘宝' : '闲鱼'}</span>
                         <div class="mono" style="font-size:12px;margin-top:2px">${esc(o.orderNo)}</div>
+                        ${o.createdAt ? `<div style="font-size:11px;color:#999">${esc(o.createdAt)}</div>` : ''}
                       </td>
                       <td><strong>${esc(o.buyerNick)}</strong></td>
                       <td>${esc(itemTitleText)}</td>
@@ -2582,7 +2591,7 @@ ${esc(renderedStmt)}
       const rules = state.sales.autoRefundRules || [];
       return `
         <div class="xgj-card">
-          <div class="xgj-card-header"><div class="xgj-card-title">自动同意/拒绝退款与退卡回库策略设置（1:1 复刻闲管家售后自动化）</div></div>
+          <div class="xgj-card-header"><div class="xgj-card-title">自动同意/拒绝退款与退卡回库策略设置</div></div>
           <div class="form-grid-2" style="margin-bottom:14px;background:#fafafa;padding:14px;border-radius:8px">
             <div class="form-row">
               <label>策略名称与处理动作</label>
@@ -2639,6 +2648,10 @@ ${esc(renderedStmt)}
       if (!matchPlatformScope(r.platform)) return false;
       if (sub === 'wait-deliver') return r.cardStatus === 'unsold';
       if (sub === 'already-deliver') return r.cardStatus !== 'unsold';
+      if (sub === 'dispute') return Boolean(r.disputeId) || /小法庭|纠纷|评审/.test(String(r.statusTitle || r.reason || ''));
+      if (sub === 'return') return /退货/.test(String(r.refundType || r.reason || ''));
+      if (sub === 'compensation') return /赔付|补偿/.test(String(r.refundType || r.reason || ''));
+      if (sub === 'complaint') return /投诉|消保/.test(String(r.statusTitle || r.reason || ''));
       return true;
     });
 
@@ -2646,8 +2659,9 @@ ${esc(renderedStmt)}
       <div class="xgj-filter-bar">
         <div class="filter-group">
           <button class="btn ${sub === 'all' ? 'btn-primary' : ''}" data-sub-nav="all">全部售后 (${state.sales.refunds.length})</button>
-          <button class="btn ${sub === 'wait-deliver' ? 'btn-primary' : ''}" data-sub-nav="wait-deliver">未发货仅退款</button>
-          <button class="btn ${sub === 'already-deliver' ? 'btn-primary' : ''}" data-sub-nav="already-deliver">已发货仅退款</button>
+          <button class="btn ${sub === 'wait-deliver' ? 'btn-primary' : ''}" data-sub-nav="wait-deliver">未发货仅退款 (${state.sales.refunds.filter(r => r.cardStatus === 'unsold').length})</button>
+          <button class="btn ${sub === 'already-deliver' ? 'btn-primary' : ''}" data-sub-nav="already-deliver">已发货仅退款 (${state.sales.refunds.filter(r => r.cardStatus !== 'unsold').length})</button>
+          <button class="btn ${sub === 'dispute' ? 'btn-primary' : ''}" data-sub-nav="dispute">小法庭纠纷 (${state.sales.refunds.filter(r => Boolean(r.disputeId) || /小法庭|纠纷|评审/.test(String(r.statusTitle || r.reason || ''))).length})</button>
           <button class="btn ${sub === 'auto-config' ? 'btn-primary' : ''}" data-sub-nav="auto-config">自动退款设置</button>
         </div>
         <div class="filter-group">
@@ -2809,7 +2823,7 @@ ${esc(renderedStmt)}
       return `
         <div class="xgj-card">
           <div class="xgj-card-header">
-            <div class="xgj-card-title">${k.id ? '编辑卡种：' + esc(k.name) : '创建新卡种（1:1 复刻闲管家卡种设置）'}</div>
+            <div class="xgj-card-title">${k.id ? '编辑卡种：' + esc(k.name) : '创建新卡种'}</div>
             <button class="btn btn-sm" data-sub-nav="list">返回卡种列表</button>
           </div>
           <div class="form-grid-2">
@@ -3176,9 +3190,9 @@ ${esc(renderedStmt)}
 
         <div class="xgj-card">
           <div class="xgj-card-header">
-            <div class="xgj-card-title">${isTaobao ? '淘宝全局发货声明设置（1:1 复刻闲管家防骗免责声明）' : '闲鱼全局发货声明设置（1:1 复刻闲管家防骗免责声明）'}</div>
+            <div class="xgj-card-title">${isTaobao ? '淘宝全局发货声明设置' : '闲鱼全局发货声明设置'}</div>
             <div style="display:flex;gap:8px">
-              <button type="button" class="btn btn-sm" id="btn-restore-default-stmt" data-platform="${platKey}">恢复闲管家默认声明文案</button>
+              <button type="button" class="btn btn-sm" id="btn-restore-default-stmt" data-platform="${platKey}">恢复默认声明文案</button>
             </div>
           </div>
           <div class="form-grid-2">
@@ -3256,7 +3270,7 @@ ${esc(renderedStmt)}
                   <button type="button" class="btn btn-sm" data-insert-target="lib-stmt-content" data-insert-var="{$发货确认链接}">+ {$发货确认链接}</button>
                 </span>
               </label>
-              <textarea class="xgj-textarea" id="lib-stmt-content" placeholder="输入发货声明文案，如：【防骗提醒】订单 {$订单编号} 切勿向他人透露卡密...">${esc(editingStmt.content || '【防骗与售后声明】订单 {$订单编号} 为自动发货虚拟数字商品，一经发出非卡密本身问题不支持退换。确认收货链接：{$发货确认链接}')}</textarea>
+              <textarea class="xgj-textarea" id="lib-stmt-content" placeholder="输入发货声明文案...">${esc(editingStmt.content || DEFAULT_STMT_TEXT)}</textarea>
             </div>
             <div style="display:flex;justify-content:flex-end;gap:8px">
               ${editingStmt.id ? '<button type="button" class="btn" id="btn-cancel-edit-stmt">取消编辑</button>' : ''}
@@ -3424,7 +3438,7 @@ ${esc(renderedStmt)}
       return `
         <div class="xgj-card">
           <div class="xgj-card-header">
-            <div class="xgj-card-title">创建组合卡种（多卡种 N+M 捆绑自动发货 · 1:1 复刻闲管家发卡组合）</div>
+            <div class="xgj-card-title">创建组合卡种（多卡种 N+M 捆绑自动发货）</div>
             <button class="btn btn-sm" data-sub-nav="list">返回组合列表</button>
           </div>
           <div class="form-grid-2">
@@ -3532,7 +3546,7 @@ ${esc(renderedStmt)}
       <!-- 页内快捷创建/编辑内容模板工作台 -->
       <div class="xgj-card">
         <div class="xgj-card-header">
-          <div class="xgj-card-title">${editingTpl.id ? '编辑内容模板：' + esc(editingTpl.name) : '✨ 快速添加内容模板（支持一键插入闲管家全部变量，保存后可在发货设置中直接选择）'}</div>
+          <div class="xgj-card-title">${editingTpl.id ? '编辑内容模板：' + esc(editingTpl.name) : '✨ 快速添加内容模板（支持一键插入全部动态变量，保存后可在发货设置中直接选择）'}</div>
         </div>
         <div class="form-grid-2">
           <div class="form-row">
@@ -3708,7 +3722,7 @@ ${esc(renderedStmt)}
         </div>
         <div class="filter-group">
           <button class="btn btn-primary" id="btn-new-autoreply">+ 新增自动回复规则</button>
-          <button class="btn" id="btn-import-preset-autoreply">一键导入闲管家标准客服词库</button>
+          <button class="btn" id="btn-import-preset-autoreply">一键导入标准客服词库</button>
         </div>
       </div>
 
@@ -3730,7 +3744,7 @@ ${esc(renderedStmt)}
           <div style="margin-top:10px;padding:10px 14px;border-radius:6px;background:${autoReplyTestResult.matched ? '#eafaf1' : '#fff4e5'}">
             ${autoReplyTestResult.matched
               ? `<strong>命中词条 [${esc(autoReplyTestResult.keyword)}]：</strong> ${esc(autoReplyTestResult.reply)}`
-              : '未命中任何关键词规则，建议点击「一键导入闲管家标准客服词库」补充常用问答。'}
+              : '未命中任何关键词规则，建议点击「一键导入标准客服词库」补充常用问答。'}
           </div>
         ` : ''}
       </div>
@@ -3739,7 +3753,7 @@ ${esc(renderedStmt)}
         <table class="xgj-table">
           <thead><tr><th>场景</th><th>匹配方式</th><th>触发关键词（|分隔多词）</th><th>自动回复话术内容</th><th>命中次数</th><th>状态</th><th>操作</th></tr></thead>
           <tbody>
-            ${list.length === 0 ? `<tr><td colspan="7" style="text-align:center;color:#999;padding:24px">暂无自动回复规则，点击「一键导入闲管家标准客服词库」即可快速启用</td></tr>` : list.map(r => `
+            ${list.length === 0 ? `<tr><td colspan="7" style="text-align:center;color:#999;padding:24px">暂无自动回复规则，点击「一键导入标准客服词库」即可快速启用</td></tr>` : list.map(r => `
               <tr>
                 <td><span class="xgj-tag blue">${esc(sceneLabel(r.scene))}</span></td>
                 <td>${r.matchType === 'exact' ? '精准匹配' : r.matchType === 'regex' ? '正则匹配' : '包含关键词'}</td>
@@ -3767,7 +3781,7 @@ ${esc(renderedStmt)}
       return `
         <div class="xgj-card">
           <div class="xgj-card-header">
-            <div class="xgj-card-title">新增商品限购防刷规则（1:1 复刻闲管家商品限购）</div>
+            <div class="xgj-card-title">新增商品限购防刷规则</div>
             <button class="btn btn-sm" data-sub-nav="list">返回限购列表</button>
           </div>
           <div class="form-grid-2">
@@ -4084,7 +4098,7 @@ ${esc(renderedStmt)}
           <button class="btn btn-primary" id="btn-save-sound-settings">保存声音配置</button>
         </div>
         <div class="xgj-card">
-          <div class="xgj-card-header"><div class="xgj-card-title">系统通知与语音播报提醒设置（1:1 复刻闲管家声音配置）</div></div>
+          <div class="xgj-card-header"><div class="xgj-card-title">系统通知与语音播报提醒设置</div></div>
           <div class="form-grid-2">
             <label style="display:flex;align-items:center;gap:8px;padding:10px;background:#fafafa;border-radius:6px">
               <input type="checkbox" id="snd-im" ${snd.imSound !== false ? 'checked' : ''} />
@@ -4147,7 +4161,7 @@ ${esc(renderedStmt)}
         <button class="btn btn-primary" id="btn-save-general-settings">保存基础设置</button>
       </div>
       <div class="xgj-card">
-        <div class="xgj-card-header"><div class="xgj-card-title">订单全生命周期买家关怀消息配置（1:1 复刻闲管家基础设置）</div></div>
+        <div class="xgj-card-header"><div class="xgj-card-title">订单全生命周期买家关怀消息配置</div></div>
         <div class="form-grid-2">
           <div class="form-row">
             <label style="display:inline-flex;align-items:center;gap:6px">
@@ -4346,7 +4360,7 @@ ${esc(renderedStmt)}
         <div class="modal-backdrop">
           <div class="modal-card">
             <div class="modal-head">
-              <h3>批量修改在售商品价格与库存（1:1 复刻闲管家批量改价）</h3>
+              <h3>批量修改在售商品价格与库存</h3>
               <button class="btn btn-sm" id="modal-close">关闭</button>
             </div>
             <div class="form-grid-2">
@@ -4605,7 +4619,7 @@ ${esc(renderedStmt)}
             </div>
             <div class="form-row">
               <label style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:4px">
-                <span>模板内容（支持闲管家全部变量）</span>
+                <span>模板内容（支持全部动态变量）</span>
                 <span style="display:inline-flex;gap:4px;flex-wrap:wrap">
                   <button type="button" class="btn btn-sm" data-insert-target="m-tpl-content" data-insert-var="{$订单编号}">+订单编号</button>
                   <button type="button" class="btn btn-sm" data-insert-target="m-tpl-content" data-insert-var="{$商品标题}">+商品标题</button>
@@ -5243,9 +5257,8 @@ ${esc(renderedStmt)}
     bindClick('btn-fill-default-stmt', () => {
       syncConsignDraftFromDom();
       const d = getConsignDraft();
-      const platStmt = (state.kami.statements && state.kami.statements[d.platform || 'xianyu']) || {};
       d.statementEnabled = true;
-      d.statement = platStmt.content || '【防骗与售后声明】订单 {$订单编号} 为自动发货虚拟数字商品，一经发出非卡密本身问题不支持退换。确认收货链接：{$发货确认链接}';
+      d.statement = DEFAULT_STMT_TEXT;
       render();
     });
 
@@ -5265,7 +5278,7 @@ ${esc(renderedStmt)}
     bindClick('btn-restore-default-stmt', () => {
       const inp = document.getElementById('stmt-content');
       if (inp) {
-        inp.value = '【防骗与售后声明】订单 {$订单编号} 为自动发货虚拟数字商品，请勿将卡密泄露给他人。确认收货链接：{$发货确认链接}';
+        inp.value = DEFAULT_STMT_TEXT;
       }
     });
 
@@ -5296,7 +5309,7 @@ ${esc(renderedStmt)}
     bindClick('btn-new-template', () => { editingTemplateId = ''; activeModal = 'templateModal'; render(); });
     bindClick('btn-import-preset-templates', () => {
       execDispatch('kami.template.importPresets', {});
-      statusNotice = '已从闲管家标准模板库导入预设模板';
+      statusNotice = '已从标准模板库导入预设模板';
       render();
     });
     bindClick('btn-save-page-tpl', () => {

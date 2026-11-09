@@ -68,7 +68,7 @@
         id: 'TP-07',
         type: 'direct',
         scene: 'paid',
-        name: '闲管家标准变量整合模板',
+        name: '全变量标准整合发卡模板',
         content: '订单编号：{$订单编号}\n商品名称：{$商品标题}\n购买数量：{$购买数量}\n卡密信息：{$卡密信息}\n发货附言：{$发货附言}',
         joinRandom: true,
         isDefault: false,
@@ -106,20 +106,22 @@
       }
     ];
 
+    const DEFAULT_STATEMENT_CONTENT = '订单编号：{$订单编号}\' . "\\n\\n你好，该订单包含的商品为虚拟商品，发货后将不支持退换，如无异议可点击下方链接确认发货。如有异议请勿点击链接，直接申请退款。\\n" . \'{$发货确认链接}';
+
     const statements = {
       xianyu: {
         enabled: true,
         effectType: 'all',
         position: 'bottom',
         title: '闲鱼发货声明',
-        content: '订单编号：{$订单编号}\n\n你好，该订单包含的商品为虚拟商品，发货后将不支持退换，如无异议可点击下方链接确认发货。如有异议请勿点击链接，直接申请退款。\n{$发货确认链接}'
+        content: DEFAULT_STATEMENT_CONTENT
       },
       taobao: {
         enabled: true,
         effectType: 'all',
         position: 'bottom',
         title: '淘宝发货声明',
-        content: '订单编号：{$订单编号}\n\n本订单包含的商品为虚拟数字商品，已通过自动发货系统发放卡密至聊天窗口，如无异议可点击下方链接确认发货。\n{$发货确认链接}'
+        content: DEFAULT_STATEMENT_CONTENT
       }
     };
 
@@ -127,8 +129,8 @@
       {
         id: 'STMT-01',
         platform: 'xianyu',
-        title: '闲管家标准虚拟商品确认发货声明',
-        content: '订单编号：{$订单编号}\n\n你好，该订单包含的商品为虚拟商品，发货后将不支持退换，如无异议可点击下方链接确认发货。如有异议请勿点击链接，直接申请退款。\n{$发货确认链接}',
+        title: '虚拟商品默认确认发货声明',
+        content: DEFAULT_STATEMENT_CONTENT,
         effectType: 'all',
         position: 'bottom',
         isDefault: true,
@@ -150,7 +152,7 @@
         id: 'STMT-03',
         platform: 'taobao',
         title: '淘宝虚拟商品自动发卡声明',
-        content: '订单编号：{$订单编号}\n\n本订单已通过自动发货系统发放卡密至聊天窗口，请及时提取并激活使用；如有售后疑问请直接联系在线客服。\n{$发货确认链接}',
+        content: DEFAULT_STATEMENT_CONTENT,
         effectType: 'all',
         position: 'bottom',
         isDefault: true,
@@ -306,9 +308,6 @@
     const orderNo = vars.order_no || '';
     const confirmUrl = vars.confirm_url || `https://m.goofish.pro/kami/confirm/${orderNo || 'ORD'}`;
     return String(templateStr || '')
-      .replace(/'\s*\.\s*"\\n\\n/g, '\n\n')
-      .replace(/\\n"\s*\.\s*'/g, '\n')
-      .replace(/'\s*\.\s*"/g, '')
       .replace(/\{\$?卡密信息\}|\{card_info\}/g, cardInfo)
       .replace(/\{card_no\}|\{\$?卡号\}/g, cardNo)
       .replace(/\{card_pwd\}|\{\$?卡密\}|\{\$?密码\}/g, cardPwd)
@@ -540,7 +539,12 @@
     const order = state.sales.orders.find(o => o.id === orderId || o.orderNo === orderId);
     if (!order) return { ok: false, error: '订单不存在' };
 
-    const product = state.sales.products.find(p => p.id === order.productId) || state.sales.products[0];
+    const product =
+      state.sales.products.find(p =>
+        (order.productId && p.id === order.productId) ||
+        (order.xianyuItemId && p.xianyuItemId === String(order.xianyuItemId)) ||
+        (order.itemTitle && p.title === order.itemTitle)
+      ) || (!order.itemTitle && !order.xianyuItemId ? state.sales.products[0] : null);
     const shop = state.sales.shops.find(s => s.id === order.shopId);
     const platform = order.platform || (shop && shop.platform) || (product && product.platform) || 'xianyu';
 
@@ -570,7 +574,8 @@
     }
 
     // 3. Match consign rule (付款后发货)
-    const rule = state.kami.consignRules.find(r => r.enabled && r.productId === order.productId);
+    const rule = state.kami.consignRules.find(r => r.enabled && r.productId && r.productId === order.productId) ||
+      state.kami.consignRules.find(r => r.enabled && !r.productId && (r.platform || 'xianyu') === platform);
     if (rule && rule.paidEnabled === false) {
       return { ok: false, reason: '该商品已关闭付款后自动发货' };
     }
@@ -585,7 +590,7 @@
     }
 
     const targetType = rule ? (rule.contentMode || rule.targetType || 'kind') : (product && product.groupId ? 'group' : 'kind');
-    const targetId = rule ? rule.targetId : (product && (product.groupId || product.kindId));
+    const targetId = (rule && rule.targetId) || (product && (product.groupId || product.kindId)) || (state.kami.kinds[0] && state.kami.kinds[0].id) || '';
     const fixedText = rule ? rule.fixedText : '';
     const baseQty = (rule && rule.quantityMode === 'fixed_one') ? 1 : buyQty;
     const mult = Math.max(1, Number((rule && rule.sendMultiple) || 1));
@@ -614,7 +619,7 @@
       card_pwd: cardPwdJoined,
       card_info: cardSummary,
       order_no: order.orderNo,
-      item_title: product ? product.title : '',
+      item_title: order.itemTitle || (product ? product.title : '') || '',
       spec_text: product ? (product.specText || '默认规格') : '默认规格',
       buyer_nick: order.buyerNick,
       price: order.amount,
@@ -699,7 +704,7 @@
       platform,
       orderNo: order.orderNo,
       buyerNick: order.buyerNick,
-      productTitle: product ? product.title : '',
+      productTitle: order.itemTitle || (product ? product.title : '') || '',
       kindName: kindLabel,
       cardSummary,
       stage: 'paid',
@@ -716,7 +721,12 @@
 
   function executeOrderStageGift(state, order, stage) {
     const startMs = Date.now();
-    const product = state.sales.products.find(p => p.id === order.productId) || state.sales.products[0];
+    const product =
+      state.sales.products.find(p =>
+        (order.productId && p.id === order.productId) ||
+        (order.xianyuItemId && p.xianyuItemId === String(order.xianyuItemId)) ||
+        (order.itemTitle && p.title === order.itemTitle)
+      ) || (!order.itemTitle && !order.xianyuItemId ? state.sales.products[0] : null);
     const rule = state.kami.consignRules.find(r => r.enabled && r.productId === order.productId);
     if (!rule) {
       return { ok: false, skipped: true, reason: '未配置关联发货规则' };
@@ -751,7 +761,7 @@
       card_pwd: cardPwdJoined,
       card_info: cardSummary,
       order_no: order.orderNo,
-      item_title: product ? product.title : '',
+      item_title: order.itemTitle || (product ? product.title : '') || '',
       buyer_nick: order.buyerNick,
       price: order.amount,
       quantity: giftQty,
@@ -780,7 +790,7 @@
       platform: order.platform || 'xianyu',
       orderNo: order.orderNo,
       buyerNick: order.buyerNick,
-      productTitle: product ? product.title : '',
+      productTitle: order.itemTitle || (product ? product.title : '') || '',
       kindName: alloc.kindLabel,
       cardSummary,
       stage: isReceive ? 'receive_gift' : 'rate_gift',
@@ -873,10 +883,30 @@
   }
 
   function getOverviewMetrics(state) {
-    const shopRevenue = state.sales.shops.reduce((s, x) => s + Number(x.todayRevenue || 0), 0);
-    const orderRevenue = state.sales.orders
-      .filter(o => o.status !== 'blocked' && o.status !== 'refunded' && o.status !== 'closed')
-      .reduce((s, o) => s + Number(o.amount || 0), 0);
+    const todayPrefix = nowIso().slice(0, 10);
+    const hasLocalToday = state.sales.orders.some(o => String(o && o.createdAt || '').slice(0, 10) === todayPrefix);
+    const allDatePrefixes = state.sales.orders
+      .map(o => String(o && o.createdAt || '').slice(0, 10))
+      .filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d))
+      .sort();
+    const activeDatePrefix = hasLocalToday
+      ? todayPrefix
+      : (allDatePrefixes[allDatePrefixes.length - 1] || todayPrefix);
+    const isValidRevenueOrder = (o) =>
+      o &&
+      o.status !== 'blocked' &&
+      o.status !== 'refunded' &&
+      o.status !== 'refunding' &&
+      o.status !== 'closed' &&
+      o.status !== 'pending_pay' &&
+      o.status !== 'wait_pay';
+    const todayValidOrders = state.sales.orders.filter(o =>
+      isValidRevenueOrder(o) &&
+      (!o.createdAt || String(o.createdAt).slice(0, 10) === activeDatePrefix)
+    );
+    const orderRevenue = todayValidOrders.reduce((s, o) => s + Number(o.amount || 0), 0);
+    const hasOrderDates = state.sales.orders.some(o => Boolean(o && o.createdAt));
+    const shopRevenue = hasOrderDates ? 0 : state.sales.shops.reduce((s, x) => s + Number(x.todayRevenue || 0), 0);
     const totalRevenue = Math.max(shopRevenue, orderRevenue);
     const totalOrders = state.sales.orders.length;
     const deliveredOrders = state.sales.orders.filter(o =>
@@ -1058,8 +1088,7 @@
       const matchedProd =
         currentShopProds.find(p => (ro.xianyuItemId && p.xianyuItemId === String(ro.xianyuItemId)) || (ro.itemTitle && p.title === ro.itemTitle)) ||
         state.sales.products.find(p => (ro.xianyuItemId && p.xianyuItemId === String(ro.xianyuItemId)) || (ro.itemTitle && p.title === ro.itemTitle)) ||
-        currentShopProds[0] ||
-        state.sales.products[0];
+        ((!ro.xianyuItemId && !ro.itemTitle) ? (currentShopProds[0] || state.sales.products[0]) : null);
       const sellerMatchedShop = ro.sellerUserId
         ? state.sales.shops.find(s => String(s.sellerId || '') === String(ro.sellerUserId))
         : null;
@@ -1070,6 +1099,10 @@
         if (ro.cid) exists.cid = String(ro.cid);
         if (ro.buyerUserId) exists.buyerUserId = String(ro.buyerUserId);
         if (ro.sellerUserId) exists.sellerUserId = String(ro.sellerUserId);
+        if (ro.xianyuItemId) exists.xianyuItemId = String(ro.xianyuItemId);
+        if (ro.itemTitle) exists.itemTitle = String(ro.itemTitle);
+        exists.productId = matchedProd ? matchedProd.id : (ro.xianyuItemId || ro.itemTitle ? '' : exists.productId);
+        if (ro.createdAt) exists.createdAt = String(ro.createdAt);
         if (ro.buyerNick && (!exists.buyerNick || exists.buyerNick === exists.buyerUserId || /新消息|评价|补充凭证|已发货/.test(exists.buyerNick))) {
           exists.buyerNick = String(ro.buyerNick);
         }
@@ -1168,6 +1201,7 @@
         (relatedOrder && state.sales.shops.find(s => s.id === relatedOrder.shopId)) ||
         shop;
       if (exists) {
+        exists.shopId = rfShop.id;
         if (rf.disputeId) exists.disputeId = String(rf.disputeId);
         if (rf.xianyuItemId) exists.xianyuItemId = String(rf.xianyuItemId);
         if (rf.itemTitle) exists.itemTitle = String(rf.itemTitle);
@@ -1185,9 +1219,16 @@
         if (Array.isArray(rf.progressNodes) && rf.progressNodes.length > 0) {
           exists.progressNodes = rf.progressNodes;
         }
+        if ((relatedOrder && (relatedOrder.deliveredCard || relatedOrder.status !== 'pending_ship')) || rf.disputeId) {
+          if (exists.cardStatus === 'unsold') exists.cardStatus = 'sold';
+        }
+        if (rf.refundClosed || /关闭|成功|完结|完成/.test(String(rf.statusTitle || ''))) {
+          exists.status = /拒绝|关闭/.test(String(rf.statusTitle || '')) ? 'rejected' : 'agreed';
+        }
         continue;
       }
       const autoAgree = Boolean(state.common.automation.autoAgreeUnshippedRefund && (!relatedOrder || relatedOrder.status === 'pending_ship'));
+      const isShippedOrDispute = Boolean((relatedOrder && (relatedOrder.deliveredCard || relatedOrder.status !== 'pending_ship')) || rf.disputeId);
       const item = {
         id: nextId(state, 'RF'),
         platform,
@@ -1209,12 +1250,32 @@
         latestNotice: String(rf.latestNotice || ''),
         myClaim: String(rf.myClaim || ''),
         progressNodes: Array.isArray(rf.progressNodes) ? rf.progressNodes : [],
-        cardStatus: relatedOrder && relatedOrder.deliveredCard ? 'sold' : 'unsold',
-        status: autoAgree ? 'agreed' : 'pending',
+        cardStatus: isShippedOrDispute ? 'sold' : 'unsold',
+        status: rf.refundClosed ? 'agreed' : (autoAgree ? 'agreed' : 'pending'),
         createdAt: rf.applyTime || nowIso()
       };
       state.sales.refunds.unshift(item);
       syncedRefunds++;
+    }
+
+    // Recompute each shop's todayOrders and todayRevenue accurately from today's valid orders
+    const todayPrefix = nowIso().slice(0, 10);
+    const hasLocalToday = state.sales.orders.some(o => String(o && o.createdAt || '').slice(0, 10) === todayPrefix);
+    const allDatePrefixes = state.sales.orders
+      .map(o => String(o && o.createdAt || '').slice(0, 10))
+      .filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d))
+      .sort();
+    const activeDatePrefix = hasLocalToday
+      ? todayPrefix
+      : (allDatePrefixes[allDatePrefixes.length - 1] || todayPrefix);
+    for (const s of state.sales.shops) {
+      const sTodayOrds = state.sales.orders.filter(o =>
+        o.shopId === s.id &&
+        String(o.createdAt || '').slice(0, 10) === activeDatePrefix &&
+        !['blocked', 'refunded', 'refunding', 'closed', 'pending_pay', 'wait_pay'].includes(o.status)
+      );
+      s.todayOrders = sTodayOrds.length;
+      s.todayRevenue = Number(sTodayOrds.reduce((sum, o) => sum + Number(o.amount || 0), 0).toFixed(2));
     }
 
     state.common.automation.lastSyncAt = shop.lastSyncAt;
@@ -2250,7 +2311,7 @@
       }
       case 'kami.template.importPresets': {
         const presets = [
-          { type: 'message', scene: 'paid', name: '闲管家豪华变量发卡模板', content: '🎉 感谢购买【{$商品标题}】\n订单编号：{$订单编号}\n实付金额：￥{$实付金额}（数量：{$购买数量}）\n----------------\n您的卡密信息如下：\n{$卡密信息}\n----------------\n温馨提示：{$发货附言}', joinRandom: true },
+          { type: 'message', scene: 'paid', name: '尊享多变量自动发卡模板', content: '🎉 感谢购买【{$商品标题}】\n订单编号：{$订单编号}\n实付金额：￥{$实付金额}（数量：{$购买数量}）\n----------------\n您的卡密信息如下：\n{$卡密信息}\n----------------\n温馨提示：{$发货附言}', joinRandom: true },
           { type: 'message', scene: 'paid', name: '网盘链接与提取码交付模板', content: '您好，您购买的【{$商品标题}】已自动发货！\n资源链接与提取码：{card_no} {card_pwd}\n如遇链接失效请随时留言，24小时包补发！', joinRandom: true },
           { type: 'direct', scene: 'paid', name: '直充订单充值成功通知模板', content: '订单 {$订单编号} 直充已完成！充值商品：{$商品标题}，数量：{$购买数量}，请登录对应账号查收权益。', joinRandom: false }
         ];

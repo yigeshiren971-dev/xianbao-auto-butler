@@ -889,8 +889,11 @@
           url: cfg.webLoginUrl
         });
         if (authRes && authRes.ok && authRes.cookies) {
-          const boot = await bootstrapMtopSession(cfg.id, authRes.cookies);
-          const cookies = mergeCookies(authRes.cookies, boot.cookies ? [boot.cookies] : []);
+          let cookies = String(authRes.cookies || '');
+          if (!parseCookieString(cookies)._m_h5_tk) {
+            const boot = await bootstrapMtopSession(cfg.id, cookies);
+            cookies = mergeCookies(cookies, boot.cookies ? [boot.cookies] : []);
+          }
           const profile = extractProfileFromCookies(cookies, cfg.id);
           if (authRes.nick && !profile.nick) profile.nick = authRes.nick;
           if (authRes.userId && !profile.userId) profile.userId = authRes.userId;
@@ -915,8 +918,10 @@
           if (nat.nick && !profile.nick) profile.nick = String(nat.nick);
           if (nat.userId && !profile.userId) profile.userId = String(nat.userId);
           if (profile.hasSession && (profile.userId || profile.nick)) {
-            const boot = await bootstrapMtopSession(cfg.id, cookies);
-            cookies = mergeCookies(cookies, boot.cookies ? [boot.cookies] : []);
+            if (!parseCookieString(cookies)._m_h5_tk) {
+              const boot = await bootstrapMtopSession(cfg.id, cookies);
+              cookies = mergeCookies(cookies, boot.cookies ? [boot.cookies] : []);
+            }
             const updatedProfile = extractProfileFromCookies(cookies, cfg.id);
             if (!updatedProfile.nick && profile.nick) updatedProfile.nick = profile.nick;
             if (!updatedProfile.userId && profile.userId) updatedProfile.userId = profile.userId;
@@ -1035,6 +1040,15 @@
     }
   }
 
+  function formatEpochToIso(ms) {
+    const num = Number(ms || 0);
+    if (!num || num < 1000000000000) return '';
+    const d = new Date(num);
+    if (isNaN(d.getTime())) return '';
+    const pad = n => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  }
+
   async function fetchXianyuImOrdersAndSessions(cookies, sellerId) {
     const WsCtor = (typeof WebSocket !== 'undefined' && WebSocket) || (typeof global !== 'undefined' && global.WebSocket);
     if (!WsCtor || !cookies) return { ok: false, orders: [], sessions: [] };
@@ -1078,8 +1092,10 @@
       }, 6500);
 
       const regMid = `${Math.floor(Math.random() * 9000000 + 1000000)} 0`;
-      const listMid = `${Math.floor(Math.random() * 9000000 + 1000000)} 0`;
+      let listMid = `${Math.floor(Math.random() * 9000000 + 1000000)} 0`;
       let regUid = '';
+      let pageCount = 0;
+      const allConvs = [];
 
       ws.addEventListener('open', () => {
         try {
@@ -1114,11 +1130,26 @@
               body: [Number.MAX_SAFE_INTEGER, 50]
             }));
           } else if (msg.headers && msg.headers.mid === listMid) {
-            clearTimeout(timer);
             const convs = (msg.body && msg.body.userConvs) || [];
-            convs._regUid = regUid;
-            try { ws.close(); } catch (_) {}
-            finish(convs);
+            allConvs.push(...convs);
+            pageCount++;
+            const hasMore = Boolean(msg.body && msg.body.hasMore);
+            const lastConv = convs[convs.length - 1];
+            const lastSc = lastConv && lastConv.singleChatUserConversation && (lastConv.singleChatUserConversation.singleChatConversation || lastConv.singleChatUserConversation);
+            const nextCursor = (lastConv && lastConv.sortTime) || (lastSc && lastSc.createAt) || 0;
+            if (hasMore && pageCount < 3 && nextCursor > 0) {
+              listMid = `${Math.floor(Math.random() * 9000000 + 1000000)} 0`;
+              ws.send(JSON.stringify({
+                lwp: '/r/Conversation/listNewestPagination',
+                headers: { mid: listMid },
+                body: [nextCursor, 50]
+              }));
+            } else {
+              clearTimeout(timer);
+              allConvs._regUid = regUid;
+              try { ws.close(); } catch (_) {}
+              finish(allConvs);
+            }
           }
         } catch (_) {}
       });
@@ -1155,7 +1186,7 @@
       return idx < 6 || hasOrderHint;
     });
 
-    for (const c of candidateConvs.slice(0, 25)) {
+    for (const c of candidateConvs.slice(0, 60)) {
       const s = c && c.singleChatUserConversation;
       const sc = (s && s.singleChatConversation) || s;
       if (!sc || !sc.cid) continue;
@@ -1229,6 +1260,17 @@
         const priceNum = Number(String(midData.price || '0').replace(/[^\d.]/g, '') || 0);
         const resolvedBuyerNick = buyerNick || (peerUserId ? `闲鱼买家_${peerUserId.slice(-4)}` : '闲鱼买家');
         const latestNotice = String(lastExt.reminderContent || lastExt.detailNotice || '');
+        let resolvedItemTitle = String(ext.itemTitle || lastExt.itemTitle || '');
+        if (!resolvedItemTitle && hData.commonData && hData.commonData.itemPreInfo) {
+          try {
+            const preObj = typeof hData.commonData.itemPreInfo === 'string'
+              ? JSON.parse(hData.commonData.itemPreInfo)
+              : hData.commonData.itemPreInfo;
+            if (preObj && preObj.title) resolvedItemTitle = String(preObj.title);
+          } catch (_) {}
+        }
+        const convEpoch = Number(sc.createAt || (s && s.joinTime) || lastMsg.createAt || 0);
+        const createdAt = formatEpochToIso(convEpoch);
 
         orders.push({
           platform: 'xianyu',
@@ -1240,16 +1282,17 @@
           cid: String(sc.cid),
           amount: priceNum,
           quantity: 1,
-          itemTitle: String(ext.itemTitle || ''),
+          itemTitle: resolvedItemTitle,
           xianyuItemId: itemId,
           status: mappedStatus,
           rawOrderStatus: rawStatus,
           statusName,
           statusTips: tipsStr,
-          latestNotice
+          latestNotice,
+          createdAt
         });
 
-        if (hasRefundSignal) {
+        if (hasRefundSignal || rawStatus === '6' || /退款|售后|维权/.test(latestNotice)) {
           try {
             const refDetailRes = await callMtopApi({
               platform: 'xianyu',
@@ -1270,9 +1313,16 @@
             const rStatus = (refundStatusComp && refundStatusComp.data) || {};
             const rDesc = (refundDescComp && refundDescComp.data) || {};
             const rProg = (progressComp && progressComp.data) || {};
-
-            const refundNo = String(rRoot.refundId || rInfo.refundId || `RF-${orderId}`);
-            if (!seenRefunds.has(refundNo)) {
+            const rawNodes = Array.isArray(rProg.progressNodeList) ? rProg.progressNodeList : [];
+            const hasRealRefundData = Boolean(
+              rRoot.refundId ||
+              rInfo.refundId ||
+              rRoot.disputeId ||
+              rawNodes.length > 0 ||
+              hasRefundSignal
+            );
+            const refundNo = String(rRoot.refundId || rInfo.refundId || (hasRealRefundData ? `RF-${orderId}` : ''));
+            if (hasRealRefundData && refundNo && !seenRefunds.has(refundNo)) {
               seenRefunds.add(refundNo);
               let myClaim = '';
               if (Array.isArray(rDesc.subTitle)) {
@@ -1281,13 +1331,12 @@
                   .filter(Boolean)
                   .join(' ');
               }
-              const rawNodes = Array.isArray(rProg.progressNodeList) ? rProg.progressNodeList : [];
               const progressNodes = rawNodes.map(nd => ({
                 actionCode: nd.actionCode || 0,
                 text: String(nd.text || ''),
                 timeStr: String(nd.timeStr || ''),
                 tips: Array.isArray(nd.tips)
-                  ? nd.tips.map(t => String(t || '').replace(/&yen;/g, '¥').replace(/'\s*\.\s*"\\n\\n/g, '\n').replace(/\\n"\s*\.\s*'/g, '\n'))
+                  ? nd.tips.map(t => String(t || '').replace(/&yen;/g, '¥'))
                   : [],
                 proofImages: Array.isArray(nd.proofInfoList)
                   ? nd.proofInfoList.map(p => String((p && p.imageUrl) || '').replace(/^http:\/\//i, 'https://')).filter(Boolean)
@@ -1300,7 +1349,7 @@
                 disputeId: String(rRoot.disputeId || ''),
                 orderNo: orderId,
                 xianyuItemId: String(rRoot.itemId || itemId),
-                itemTitle: String((rInfo.itemInfo && rInfo.itemInfo.title) || ext.itemTitle || ''),
+                itemTitle: String((rInfo.itemInfo && rInfo.itemInfo.title) || resolvedItemTitle || ''),
                 buyerNick: resolvedBuyerNick,
                 buyerUserId: String(rRoot.peerUserId || peerUserId),
                 sellerUserId: itemSellerId,
@@ -1309,11 +1358,12 @@
                 amount: Number(String(rInfo.refundAmount || priceNum || 0).replace(/[^\d.]/g, '') || priceNum || 0),
                 reason: String(rInfo.refundReason || statusName || '买家申请退款'),
                 refundType: String(rInfo.refundType || '退款'),
-                applyTime: String(rInfo.refundApplyTime || ''),
+                applyTime: String(rInfo.refundApplyTime || createdAt || ''),
                 statusTitle: String(rStatus.title || statusName || tipsStr || '售后处理中'),
                 latestNotice,
                 myClaim,
                 progressNodes,
+                refundClosed: rawStatus === '6' || /成功|完成|关闭|完结/.test(String(rStatus.title || statusName || '')),
                 refundStatusCode: rRoot.refundStatus != null ? Number(rRoot.refundStatus) : 0
               });
             }
@@ -1531,12 +1581,9 @@
         const selfBase = (selfHead.data && selfHead.data.module && selfHead.data.module.base) || {};
         selfHeadUid = String(selfBase.kcUserId || selfBase.userId || '');
         selfHeadNick = String(selfBase.displayName || '');
-        if (selfHeadUid) {
-          fixedSelfCookies = mergeCookies(cookies, [`unb=${selfHeadUid}`]);
-        }
+        fixedSelfCookies = cookies;
         if (!shopIntendedUid || shopIntendedUid === selfHeadUid || (shop && shop.nick && selfHeadNick && shop.nick === selfHeadNick)) {
           headRes = selfHead;
-          cookies = fixedSelfCookies;
         }
       }
       if (!headRes.ok && initialUid) {
@@ -1683,7 +1730,7 @@
         cookies = imOrdersRes.cookies || cookies;
         if (!selfHeadUid && imOrdersRes.regUid) {
           selfHeadUid = String(imOrdersRes.regUid);
-          fixedSelfCookies = mergeCookies(cookies, [`unb=${selfHeadUid}`]);
+          fixedSelfCookies = cookies;
         }
       } catch (_) {}
     }

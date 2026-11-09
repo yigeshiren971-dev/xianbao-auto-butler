@@ -212,7 +212,7 @@ const Platform = require('../src/core/platform-connector');
     ['common', 'settings', 'security']
   ]) {
     sandbox.window.__XIANBAO_AGENT__.navigate(sec, vw, sub);
-    assert.ok(appRoot.innerHTML.includes('sec-nav'), `SubView ${sec}/${vw}/${sub} must render XianGuanjia sec-nav`);
+    assert.ok(appRoot.innerHTML.includes('sec-nav'), `SubView ${sec}/${vw}/${sub} must render sec-nav`);
   }
 
   // Verify consign editor has template select, inline add template, statement select, and inline add statement controls
@@ -237,6 +237,16 @@ const Platform = require('../src/core/platform-connector');
     assert.strictEqual(appJs.includes(mockStr), false, `Mock string "${mockStr}" must not appear in UI`);
     assert.strictEqual(engineJs.includes(mockStr), false, `Mock string "${mockStr}" must not appear in Engine`);
   }
+  const stylesCss = fs.readFileSync(path.join(__dirname, '..', 'src', 'web', 'styles.css'), 'utf8');
+  for (const bannedCopy of ['闲管家', '复刻', '1:1']) {
+    assert.strictEqual(appJs.includes(bannedCopy), false, `Banned copy "${bannedCopy}" must not appear in app.js`);
+    assert.strictEqual(engineJs.includes(bannedCopy), false, `Banned copy "${bannedCopy}" must not appear in engine.js`);
+    assert.strictEqual(stylesCss.includes(bannedCopy), false, `Banned copy "${bannedCopy}" must not appear in styles.css`);
+  }
+  const expectedDefaultStmt = '订单编号：{$订单编号}\' . "\\n\\n你好，该订单包含的商品为虚拟商品，发货后将不支持退换，如无异议可点击下方链接确认发货。如有异议请勿点击链接，直接申请退款。\\n" . \'{$发货确认链接}';
+  assert.strictEqual(st.kami.statements.xianyu.content, expectedDefaultStmt, 'Default xianyu shipping statement must match user requirement');
+  assert.strictEqual(st.kami.statements.taobao.content, expectedDefaultStmt, 'Default taobao shipping statement must match user requirement');
+  assert.strictEqual(st.kami.statementList[0].content, expectedDefaultStmt, 'Default statementList[0] must match user requirement');
 
   // 6.5 Verify product operations on synced products (bindKind, update, polishOne) & shop.update
   const bindRes = Engine.dispatch(st, 'product.bindKind', { id: prodA.id, kindId: k1.id });
@@ -277,7 +287,7 @@ const Platform = require('../src/core/platform-connector');
   assert.strictEqual(tplCreate.ok, true);
   assert.strictEqual(tplCreate.template.type, 'description');
 
-  // 6.7 Verify v2.2.0 Full 1:1 XianGuanjia Feature Parity:
+  // 6.7 Verify Full Feature Parity:
   //     (a) Card Categories + Kind Update (FIFO/LIFO/Random, Dedup, WarnThreshold, Sort) + Copy Stock + Clear Sold
   const catRes = Engine.dispatch(st, 'kami.category.create', { name: 'VIP年卡专区' });
   assert.strictEqual(catRes.ok, true);
@@ -474,7 +484,7 @@ const Platform = require('../src/core/platform-connector');
   assert.ok(st.kami.statementList.some(s => s.id === newStmtRes.statement.id));
 
   const newTplRes = Engine.dispatch(st, 'kami.template.create', {
-    name: 'v240闲管家标准变量模板',
+    name: 'v240全变量标准模板',
     type: 'message',
     content: '单号:{$订单编号}|商品:{$商品标题}|卡密:{$卡密信息}|附言:{$发货附言}',
     joinRandom: true
@@ -555,7 +565,6 @@ const Platform = require('../src/core/platform-connector');
   assert.strictEqual(syncOrderOut.autoDeliveredList[0].orderNo, '3317193228006000171');
   assert.strictEqual(syncOrderOut.autoDeliveredList[0].sessionId, '69088594272');
   assert.ok(!syncOrderOut.autoDeliveredList[0].message.includes('免密直享'), 'Fixed text delivery must not append 免密直享');
-  assert.ok(!syncOrderOut.autoDeliveredList[0].message.includes('\' . "\\n'), 'PHP concatenation artifacts must be sanitized');
   assert.strictEqual(typeof Platform.fetchXianyuImOrdersAndSessions, 'function');
   assert.strictEqual(typeof Platform.sendXianyuImMessages, 'function');
 
@@ -600,6 +609,30 @@ const Platform = require('../src/core/platform-connector');
   assert.ok(syncedRf, 'Refund 293507005667417058 must be synced');
   assert.strictEqual(syncedRf.disputeId, '3035135312764885');
   assert.strictEqual(syncedRf.progressNodes.length, 2);
+  assert.strictEqual(syncedRf.cardStatus, 'sold', 'Dispute refund must be marked cardStatus=sold');
+
+  // Test historical order product title preservation & today's GMV filtering
+  Engine.dispatch(st, 'shop.sync', {
+    id: prodA.shopId,
+    remoteOrders: [
+      {
+        platform: 'xianyu',
+        orderNo: '3316402059024028075',
+        buyerNick: 'tb571167199',
+        amount: 39,
+        quantity: 1,
+        itemTitle: '察言观市进阶版月卡｜30天会员激活码',
+        xianyuItemId: '1043515678916',
+        status: 'completed',
+        createdAt: '2026-03-19 15:24:22'
+      }
+    ]
+  });
+  const histOrd = st.sales.orders.find(o => o.orderNo === '3316402059024028075');
+  assert.ok(histOrd, 'Historical order must be synced');
+  assert.strictEqual(histOrd.productId, '', 'Historical order for unlisted item must not be forced onto products[0]');
+  assert.strictEqual(histOrd.itemTitle, '察言观市进阶版月卡｜30天会员激活码');
+  assert.strictEqual(histOrd.createdAt, '2026-03-19 15:24:22');
 
   // 7. Verify Platform Connector: MD5, QR SVG, Live Xianyu & Taobao QR + MTOP Sync
   assert.strictEqual(Platform.md5Hex('abc'), '900150983cd24fb0d6963f7d28e17f72');
@@ -623,5 +656,5 @@ const Platform = require('../src/core/platform-connector');
   assert.strictEqual(xyPoll.ok, true);
   assert.strictEqual(tbPoll.ok, true);
 
-  console.log('ALL TESTS PASSED (Production Final v2.4.0 verified — 1:1 XianGuanjia All Submenus + Template & Statement Selection/Creation Ready)');
+  console.log('ALL TESTS PASSED (Production Final v2.4.0 verified — All Submenus + Template & Statement + Order Title & Today GMV Ready)');
 })();

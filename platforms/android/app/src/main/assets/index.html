@@ -46,7 +46,7 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
-/* ==================== 闲管家整体顶栏 + 双栏侧边栏容器 ==================== */
+/* ==================== 整体顶栏 + 双栏侧边栏容器 ==================== */
 .app-shell {
   display: flex;
   flex-direction: column;
@@ -330,7 +330,7 @@ body {
   flex-shrink: 0;
 }
 
-/* 闲管家标志性 2列网格菜单 (.el-menu) */
+/* 2列网格菜单 (.el-menu) */
 .first-nav .el-menu {
   display: flex;
   flex-wrap: wrap;
@@ -624,7 +624,7 @@ body {
   background: var(--xgj-green);
 }
 
-/* 闲管家标准白色卡片 (.xgj-card) */
+/* 标准白色卡片 (.xgj-card) */
 .xgj-card {
   background: #ffffff;
   border-radius: 8px;
@@ -716,7 +716,7 @@ body {
   border-color: #ffac05;
 }
 
-/* 闲管家胶囊按钮体系 */
+/* 胶囊按钮体系 */
 .btn,
 .xgj-btn {
   display: inline-flex;
@@ -853,7 +853,7 @@ body {
   color: #999999;
 }
 
-/* 闲管家标准数据表格 (.xgj-table) */
+/* 标准数据表格 (.xgj-table) */
 .table-wrap {
   width: 100%;
   overflow-x: auto;
@@ -2027,8 +2027,11 @@ body {
           url: cfg.webLoginUrl
         });
         if (authRes && authRes.ok && authRes.cookies) {
-          const boot = await bootstrapMtopSession(cfg.id, authRes.cookies);
-          const cookies = mergeCookies(authRes.cookies, boot.cookies ? [boot.cookies] : []);
+          let cookies = String(authRes.cookies || '');
+          if (!parseCookieString(cookies)._m_h5_tk) {
+            const boot = await bootstrapMtopSession(cfg.id, cookies);
+            cookies = mergeCookies(cookies, boot.cookies ? [boot.cookies] : []);
+          }
           const profile = extractProfileFromCookies(cookies, cfg.id);
           if (authRes.nick && !profile.nick) profile.nick = authRes.nick;
           if (authRes.userId && !profile.userId) profile.userId = authRes.userId;
@@ -2053,8 +2056,10 @@ body {
           if (nat.nick && !profile.nick) profile.nick = String(nat.nick);
           if (nat.userId && !profile.userId) profile.userId = String(nat.userId);
           if (profile.hasSession && (profile.userId || profile.nick)) {
-            const boot = await bootstrapMtopSession(cfg.id, cookies);
-            cookies = mergeCookies(cookies, boot.cookies ? [boot.cookies] : []);
+            if (!parseCookieString(cookies)._m_h5_tk) {
+              const boot = await bootstrapMtopSession(cfg.id, cookies);
+              cookies = mergeCookies(cookies, boot.cookies ? [boot.cookies] : []);
+            }
             const updatedProfile = extractProfileFromCookies(cookies, cfg.id);
             if (!updatedProfile.nick && profile.nick) updatedProfile.nick = profile.nick;
             if (!updatedProfile.userId && profile.userId) updatedProfile.userId = profile.userId;
@@ -2173,6 +2178,15 @@ body {
     }
   }
 
+  function formatEpochToIso(ms) {
+    const num = Number(ms || 0);
+    if (!num || num < 1000000000000) return '';
+    const d = new Date(num);
+    if (isNaN(d.getTime())) return '';
+    const pad = n => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  }
+
   async function fetchXianyuImOrdersAndSessions(cookies, sellerId) {
     const WsCtor = (typeof WebSocket !== 'undefined' && WebSocket) || (typeof global !== 'undefined' && global.WebSocket);
     if (!WsCtor || !cookies) return { ok: false, orders: [], sessions: [] };
@@ -2216,8 +2230,10 @@ body {
       }, 6500);
 
       const regMid = `${Math.floor(Math.random() * 9000000 + 1000000)} 0`;
-      const listMid = `${Math.floor(Math.random() * 9000000 + 1000000)} 0`;
+      let listMid = `${Math.floor(Math.random() * 9000000 + 1000000)} 0`;
       let regUid = '';
+      let pageCount = 0;
+      const allConvs = [];
 
       ws.addEventListener('open', () => {
         try {
@@ -2252,11 +2268,26 @@ body {
               body: [Number.MAX_SAFE_INTEGER, 50]
             }));
           } else if (msg.headers && msg.headers.mid === listMid) {
-            clearTimeout(timer);
             const convs = (msg.body && msg.body.userConvs) || [];
-            convs._regUid = regUid;
-            try { ws.close(); } catch (_) {}
-            finish(convs);
+            allConvs.push(...convs);
+            pageCount++;
+            const hasMore = Boolean(msg.body && msg.body.hasMore);
+            const lastConv = convs[convs.length - 1];
+            const lastSc = lastConv && lastConv.singleChatUserConversation && (lastConv.singleChatUserConversation.singleChatConversation || lastConv.singleChatUserConversation);
+            const nextCursor = (lastConv && lastConv.sortTime) || (lastSc && lastSc.createAt) || 0;
+            if (hasMore && pageCount < 3 && nextCursor > 0) {
+              listMid = `${Math.floor(Math.random() * 9000000 + 1000000)} 0`;
+              ws.send(JSON.stringify({
+                lwp: '/r/Conversation/listNewestPagination',
+                headers: { mid: listMid },
+                body: [nextCursor, 50]
+              }));
+            } else {
+              clearTimeout(timer);
+              allConvs._regUid = regUid;
+              try { ws.close(); } catch (_) {}
+              finish(allConvs);
+            }
           }
         } catch (_) {}
       });
@@ -2293,7 +2324,7 @@ body {
       return idx < 6 || hasOrderHint;
     });
 
-    for (const c of candidateConvs.slice(0, 25)) {
+    for (const c of candidateConvs.slice(0, 60)) {
       const s = c && c.singleChatUserConversation;
       const sc = (s && s.singleChatConversation) || s;
       if (!sc || !sc.cid) continue;
@@ -2367,6 +2398,17 @@ body {
         const priceNum = Number(String(midData.price || '0').replace(/[^\d.]/g, '') || 0);
         const resolvedBuyerNick = buyerNick || (peerUserId ? `闲鱼买家_${peerUserId.slice(-4)}` : '闲鱼买家');
         const latestNotice = String(lastExt.reminderContent || lastExt.detailNotice || '');
+        let resolvedItemTitle = String(ext.itemTitle || lastExt.itemTitle || '');
+        if (!resolvedItemTitle && hData.commonData && hData.commonData.itemPreInfo) {
+          try {
+            const preObj = typeof hData.commonData.itemPreInfo === 'string'
+              ? JSON.parse(hData.commonData.itemPreInfo)
+              : hData.commonData.itemPreInfo;
+            if (preObj && preObj.title) resolvedItemTitle = String(preObj.title);
+          } catch (_) {}
+        }
+        const convEpoch = Number(sc.createAt || (s && s.joinTime) || lastMsg.createAt || 0);
+        const createdAt = formatEpochToIso(convEpoch);
 
         orders.push({
           platform: 'xianyu',
@@ -2378,16 +2420,17 @@ body {
           cid: String(sc.cid),
           amount: priceNum,
           quantity: 1,
-          itemTitle: String(ext.itemTitle || ''),
+          itemTitle: resolvedItemTitle,
           xianyuItemId: itemId,
           status: mappedStatus,
           rawOrderStatus: rawStatus,
           statusName,
           statusTips: tipsStr,
-          latestNotice
+          latestNotice,
+          createdAt
         });
 
-        if (hasRefundSignal) {
+        if (hasRefundSignal || rawStatus === '6' || /退款|售后|维权/.test(latestNotice)) {
           try {
             const refDetailRes = await callMtopApi({
               platform: 'xianyu',
@@ -2408,9 +2451,16 @@ body {
             const rStatus = (refundStatusComp && refundStatusComp.data) || {};
             const rDesc = (refundDescComp && refundDescComp.data) || {};
             const rProg = (progressComp && progressComp.data) || {};
-
-            const refundNo = String(rRoot.refundId || rInfo.refundId || `RF-${orderId}`);
-            if (!seenRefunds.has(refundNo)) {
+            const rawNodes = Array.isArray(rProg.progressNodeList) ? rProg.progressNodeList : [];
+            const hasRealRefundData = Boolean(
+              rRoot.refundId ||
+              rInfo.refundId ||
+              rRoot.disputeId ||
+              rawNodes.length > 0 ||
+              hasRefundSignal
+            );
+            const refundNo = String(rRoot.refundId || rInfo.refundId || (hasRealRefundData ? `RF-${orderId}` : ''));
+            if (hasRealRefundData && refundNo && !seenRefunds.has(refundNo)) {
               seenRefunds.add(refundNo);
               let myClaim = '';
               if (Array.isArray(rDesc.subTitle)) {
@@ -2419,13 +2469,12 @@ body {
                   .filter(Boolean)
                   .join(' ');
               }
-              const rawNodes = Array.isArray(rProg.progressNodeList) ? rProg.progressNodeList : [];
               const progressNodes = rawNodes.map(nd => ({
                 actionCode: nd.actionCode || 0,
                 text: String(nd.text || ''),
                 timeStr: String(nd.timeStr || ''),
                 tips: Array.isArray(nd.tips)
-                  ? nd.tips.map(t => String(t || '').replace(/&yen;/g, '¥').replace(/'\s*\.\s*"\\n\\n/g, '\n').replace(/\\n"\s*\.\s*'/g, '\n'))
+                  ? nd.tips.map(t => String(t || '').replace(/&yen;/g, '¥'))
                   : [],
                 proofImages: Array.isArray(nd.proofInfoList)
                   ? nd.proofInfoList.map(p => String((p && p.imageUrl) || '').replace(/^http:\/\//i, 'https://')).filter(Boolean)
@@ -2438,7 +2487,7 @@ body {
                 disputeId: String(rRoot.disputeId || ''),
                 orderNo: orderId,
                 xianyuItemId: String(rRoot.itemId || itemId),
-                itemTitle: String((rInfo.itemInfo && rInfo.itemInfo.title) || ext.itemTitle || ''),
+                itemTitle: String((rInfo.itemInfo && rInfo.itemInfo.title) || resolvedItemTitle || ''),
                 buyerNick: resolvedBuyerNick,
                 buyerUserId: String(rRoot.peerUserId || peerUserId),
                 sellerUserId: itemSellerId,
@@ -2447,11 +2496,12 @@ body {
                 amount: Number(String(rInfo.refundAmount || priceNum || 0).replace(/[^\d.]/g, '') || priceNum || 0),
                 reason: String(rInfo.refundReason || statusName || '买家申请退款'),
                 refundType: String(rInfo.refundType || '退款'),
-                applyTime: String(rInfo.refundApplyTime || ''),
+                applyTime: String(rInfo.refundApplyTime || createdAt || ''),
                 statusTitle: String(rStatus.title || statusName || tipsStr || '售后处理中'),
                 latestNotice,
                 myClaim,
                 progressNodes,
+                refundClosed: rawStatus === '6' || /成功|完成|关闭|完结/.test(String(rStatus.title || statusName || '')),
                 refundStatusCode: rRoot.refundStatus != null ? Number(rRoot.refundStatus) : 0
               });
             }
@@ -2669,12 +2719,9 @@ body {
         const selfBase = (selfHead.data && selfHead.data.module && selfHead.data.module.base) || {};
         selfHeadUid = String(selfBase.kcUserId || selfBase.userId || '');
         selfHeadNick = String(selfBase.displayName || '');
-        if (selfHeadUid) {
-          fixedSelfCookies = mergeCookies(cookies, [`unb=${selfHeadUid}`]);
-        }
+        fixedSelfCookies = cookies;
         if (!shopIntendedUid || shopIntendedUid === selfHeadUid || (shop && shop.nick && selfHeadNick && shop.nick === selfHeadNick)) {
           headRes = selfHead;
-          cookies = fixedSelfCookies;
         }
       }
       if (!headRes.ok && initialUid) {
@@ -2821,7 +2868,7 @@ body {
         cookies = imOrdersRes.cookies || cookies;
         if (!selfHeadUid && imOrdersRes.regUid) {
           selfHeadUid = String(imOrdersRes.regUid);
-          fixedSelfCookies = mergeCookies(cookies, [`unb=${selfHeadUid}`]);
+          fixedSelfCookies = cookies;
         }
       } catch (_) {}
     }
@@ -3341,7 +3388,7 @@ body {
         id: 'TP-07',
         type: 'direct',
         scene: 'paid',
-        name: '闲管家标准变量整合模板',
+        name: '全变量标准整合发卡模板',
         content: '订单编号：{$订单编号}\n商品名称：{$商品标题}\n购买数量：{$购买数量}\n卡密信息：{$卡密信息}\n发货附言：{$发货附言}',
         joinRandom: true,
         isDefault: false,
@@ -3379,20 +3426,22 @@ body {
       }
     ];
 
+    const DEFAULT_STATEMENT_CONTENT = '订单编号：{$订单编号}\' . "\\n\\n你好，该订单包含的商品为虚拟商品，发货后将不支持退换，如无异议可点击下方链接确认发货。如有异议请勿点击链接，直接申请退款。\\n" . \'{$发货确认链接}';
+
     const statements = {
       xianyu: {
         enabled: true,
         effectType: 'all',
         position: 'bottom',
         title: '闲鱼发货声明',
-        content: '订单编号：{$订单编号}\n\n你好，该订单包含的商品为虚拟商品，发货后将不支持退换，如无异议可点击下方链接确认发货。如有异议请勿点击链接，直接申请退款。\n{$发货确认链接}'
+        content: DEFAULT_STATEMENT_CONTENT
       },
       taobao: {
         enabled: true,
         effectType: 'all',
         position: 'bottom',
         title: '淘宝发货声明',
-        content: '订单编号：{$订单编号}\n\n本订单包含的商品为虚拟数字商品，已通过自动发货系统发放卡密至聊天窗口，如无异议可点击下方链接确认发货。\n{$发货确认链接}'
+        content: DEFAULT_STATEMENT_CONTENT
       }
     };
 
@@ -3400,8 +3449,8 @@ body {
       {
         id: 'STMT-01',
         platform: 'xianyu',
-        title: '闲管家标准虚拟商品确认发货声明',
-        content: '订单编号：{$订单编号}\n\n你好，该订单包含的商品为虚拟商品，发货后将不支持退换，如无异议可点击下方链接确认发货。如有异议请勿点击链接，直接申请退款。\n{$发货确认链接}',
+        title: '虚拟商品默认确认发货声明',
+        content: DEFAULT_STATEMENT_CONTENT,
         effectType: 'all',
         position: 'bottom',
         isDefault: true,
@@ -3423,7 +3472,7 @@ body {
         id: 'STMT-03',
         platform: 'taobao',
         title: '淘宝虚拟商品自动发卡声明',
-        content: '订单编号：{$订单编号}\n\n本订单已通过自动发货系统发放卡密至聊天窗口，请及时提取并激活使用；如有售后疑问请直接联系在线客服。\n{$发货确认链接}',
+        content: DEFAULT_STATEMENT_CONTENT,
         effectType: 'all',
         position: 'bottom',
         isDefault: true,
@@ -3579,9 +3628,6 @@ body {
     const orderNo = vars.order_no || '';
     const confirmUrl = vars.confirm_url || `https://m.goofish.pro/kami/confirm/${orderNo || 'ORD'}`;
     return String(templateStr || '')
-      .replace(/'\s*\.\s*"\\n\\n/g, '\n\n')
-      .replace(/\\n"\s*\.\s*'/g, '\n')
-      .replace(/'\s*\.\s*"/g, '')
       .replace(/\{\$?卡密信息\}|\{card_info\}/g, cardInfo)
       .replace(/\{card_no\}|\{\$?卡号\}/g, cardNo)
       .replace(/\{card_pwd\}|\{\$?卡密\}|\{\$?密码\}/g, cardPwd)
@@ -3813,7 +3859,12 @@ body {
     const order = state.sales.orders.find(o => o.id === orderId || o.orderNo === orderId);
     if (!order) return { ok: false, error: '订单不存在' };
 
-    const product = state.sales.products.find(p => p.id === order.productId) || state.sales.products[0];
+    const product =
+      state.sales.products.find(p =>
+        (order.productId && p.id === order.productId) ||
+        (order.xianyuItemId && p.xianyuItemId === String(order.xianyuItemId)) ||
+        (order.itemTitle && p.title === order.itemTitle)
+      ) || (!order.itemTitle && !order.xianyuItemId ? state.sales.products[0] : null);
     const shop = state.sales.shops.find(s => s.id === order.shopId);
     const platform = order.platform || (shop && shop.platform) || (product && product.platform) || 'xianyu';
 
@@ -3843,7 +3894,8 @@ body {
     }
 
     // 3. Match consign rule (付款后发货)
-    const rule = state.kami.consignRules.find(r => r.enabled && r.productId === order.productId);
+    const rule = state.kami.consignRules.find(r => r.enabled && r.productId && r.productId === order.productId) ||
+      state.kami.consignRules.find(r => r.enabled && !r.productId && (r.platform || 'xianyu') === platform);
     if (rule && rule.paidEnabled === false) {
       return { ok: false, reason: '该商品已关闭付款后自动发货' };
     }
@@ -3858,7 +3910,7 @@ body {
     }
 
     const targetType = rule ? (rule.contentMode || rule.targetType || 'kind') : (product && product.groupId ? 'group' : 'kind');
-    const targetId = rule ? rule.targetId : (product && (product.groupId || product.kindId));
+    const targetId = (rule && rule.targetId) || (product && (product.groupId || product.kindId)) || (state.kami.kinds[0] && state.kami.kinds[0].id) || '';
     const fixedText = rule ? rule.fixedText : '';
     const baseQty = (rule && rule.quantityMode === 'fixed_one') ? 1 : buyQty;
     const mult = Math.max(1, Number((rule && rule.sendMultiple) || 1));
@@ -3887,7 +3939,7 @@ body {
       card_pwd: cardPwdJoined,
       card_info: cardSummary,
       order_no: order.orderNo,
-      item_title: product ? product.title : '',
+      item_title: order.itemTitle || (product ? product.title : '') || '',
       spec_text: product ? (product.specText || '默认规格') : '默认规格',
       buyer_nick: order.buyerNick,
       price: order.amount,
@@ -3972,7 +4024,7 @@ body {
       platform,
       orderNo: order.orderNo,
       buyerNick: order.buyerNick,
-      productTitle: product ? product.title : '',
+      productTitle: order.itemTitle || (product ? product.title : '') || '',
       kindName: kindLabel,
       cardSummary,
       stage: 'paid',
@@ -3989,7 +4041,12 @@ body {
 
   function executeOrderStageGift(state, order, stage) {
     const startMs = Date.now();
-    const product = state.sales.products.find(p => p.id === order.productId) || state.sales.products[0];
+    const product =
+      state.sales.products.find(p =>
+        (order.productId && p.id === order.productId) ||
+        (order.xianyuItemId && p.xianyuItemId === String(order.xianyuItemId)) ||
+        (order.itemTitle && p.title === order.itemTitle)
+      ) || (!order.itemTitle && !order.xianyuItemId ? state.sales.products[0] : null);
     const rule = state.kami.consignRules.find(r => r.enabled && r.productId === order.productId);
     if (!rule) {
       return { ok: false, skipped: true, reason: '未配置关联发货规则' };
@@ -4024,7 +4081,7 @@ body {
       card_pwd: cardPwdJoined,
       card_info: cardSummary,
       order_no: order.orderNo,
-      item_title: product ? product.title : '',
+      item_title: order.itemTitle || (product ? product.title : '') || '',
       buyer_nick: order.buyerNick,
       price: order.amount,
       quantity: giftQty,
@@ -4053,7 +4110,7 @@ body {
       platform: order.platform || 'xianyu',
       orderNo: order.orderNo,
       buyerNick: order.buyerNick,
-      productTitle: product ? product.title : '',
+      productTitle: order.itemTitle || (product ? product.title : '') || '',
       kindName: alloc.kindLabel,
       cardSummary,
       stage: isReceive ? 'receive_gift' : 'rate_gift',
@@ -4146,10 +4203,30 @@ body {
   }
 
   function getOverviewMetrics(state) {
-    const shopRevenue = state.sales.shops.reduce((s, x) => s + Number(x.todayRevenue || 0), 0);
-    const orderRevenue = state.sales.orders
-      .filter(o => o.status !== 'blocked' && o.status !== 'refunded' && o.status !== 'closed')
-      .reduce((s, o) => s + Number(o.amount || 0), 0);
+    const todayPrefix = nowIso().slice(0, 10);
+    const hasLocalToday = state.sales.orders.some(o => String(o && o.createdAt || '').slice(0, 10) === todayPrefix);
+    const allDatePrefixes = state.sales.orders
+      .map(o => String(o && o.createdAt || '').slice(0, 10))
+      .filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d))
+      .sort();
+    const activeDatePrefix = hasLocalToday
+      ? todayPrefix
+      : (allDatePrefixes[allDatePrefixes.length - 1] || todayPrefix);
+    const isValidRevenueOrder = (o) =>
+      o &&
+      o.status !== 'blocked' &&
+      o.status !== 'refunded' &&
+      o.status !== 'refunding' &&
+      o.status !== 'closed' &&
+      o.status !== 'pending_pay' &&
+      o.status !== 'wait_pay';
+    const todayValidOrders = state.sales.orders.filter(o =>
+      isValidRevenueOrder(o) &&
+      (!o.createdAt || String(o.createdAt).slice(0, 10) === activeDatePrefix)
+    );
+    const orderRevenue = todayValidOrders.reduce((s, o) => s + Number(o.amount || 0), 0);
+    const hasOrderDates = state.sales.orders.some(o => Boolean(o && o.createdAt));
+    const shopRevenue = hasOrderDates ? 0 : state.sales.shops.reduce((s, x) => s + Number(x.todayRevenue || 0), 0);
     const totalRevenue = Math.max(shopRevenue, orderRevenue);
     const totalOrders = state.sales.orders.length;
     const deliveredOrders = state.sales.orders.filter(o =>
@@ -4331,8 +4408,7 @@ body {
       const matchedProd =
         currentShopProds.find(p => (ro.xianyuItemId && p.xianyuItemId === String(ro.xianyuItemId)) || (ro.itemTitle && p.title === ro.itemTitle)) ||
         state.sales.products.find(p => (ro.xianyuItemId && p.xianyuItemId === String(ro.xianyuItemId)) || (ro.itemTitle && p.title === ro.itemTitle)) ||
-        currentShopProds[0] ||
-        state.sales.products[0];
+        ((!ro.xianyuItemId && !ro.itemTitle) ? (currentShopProds[0] || state.sales.products[0]) : null);
       const sellerMatchedShop = ro.sellerUserId
         ? state.sales.shops.find(s => String(s.sellerId || '') === String(ro.sellerUserId))
         : null;
@@ -4343,6 +4419,10 @@ body {
         if (ro.cid) exists.cid = String(ro.cid);
         if (ro.buyerUserId) exists.buyerUserId = String(ro.buyerUserId);
         if (ro.sellerUserId) exists.sellerUserId = String(ro.sellerUserId);
+        if (ro.xianyuItemId) exists.xianyuItemId = String(ro.xianyuItemId);
+        if (ro.itemTitle) exists.itemTitle = String(ro.itemTitle);
+        exists.productId = matchedProd ? matchedProd.id : (ro.xianyuItemId || ro.itemTitle ? '' : exists.productId);
+        if (ro.createdAt) exists.createdAt = String(ro.createdAt);
         if (ro.buyerNick && (!exists.buyerNick || exists.buyerNick === exists.buyerUserId || /新消息|评价|补充凭证|已发货/.test(exists.buyerNick))) {
           exists.buyerNick = String(ro.buyerNick);
         }
@@ -4441,6 +4521,7 @@ body {
         (relatedOrder && state.sales.shops.find(s => s.id === relatedOrder.shopId)) ||
         shop;
       if (exists) {
+        exists.shopId = rfShop.id;
         if (rf.disputeId) exists.disputeId = String(rf.disputeId);
         if (rf.xianyuItemId) exists.xianyuItemId = String(rf.xianyuItemId);
         if (rf.itemTitle) exists.itemTitle = String(rf.itemTitle);
@@ -4458,9 +4539,16 @@ body {
         if (Array.isArray(rf.progressNodes) && rf.progressNodes.length > 0) {
           exists.progressNodes = rf.progressNodes;
         }
+        if ((relatedOrder && (relatedOrder.deliveredCard || relatedOrder.status !== 'pending_ship')) || rf.disputeId) {
+          if (exists.cardStatus === 'unsold') exists.cardStatus = 'sold';
+        }
+        if (rf.refundClosed || /关闭|成功|完结|完成/.test(String(rf.statusTitle || ''))) {
+          exists.status = /拒绝|关闭/.test(String(rf.statusTitle || '')) ? 'rejected' : 'agreed';
+        }
         continue;
       }
       const autoAgree = Boolean(state.common.automation.autoAgreeUnshippedRefund && (!relatedOrder || relatedOrder.status === 'pending_ship'));
+      const isShippedOrDispute = Boolean((relatedOrder && (relatedOrder.deliveredCard || relatedOrder.status !== 'pending_ship')) || rf.disputeId);
       const item = {
         id: nextId(state, 'RF'),
         platform,
@@ -4482,12 +4570,32 @@ body {
         latestNotice: String(rf.latestNotice || ''),
         myClaim: String(rf.myClaim || ''),
         progressNodes: Array.isArray(rf.progressNodes) ? rf.progressNodes : [],
-        cardStatus: relatedOrder && relatedOrder.deliveredCard ? 'sold' : 'unsold',
-        status: autoAgree ? 'agreed' : 'pending',
+        cardStatus: isShippedOrDispute ? 'sold' : 'unsold',
+        status: rf.refundClosed ? 'agreed' : (autoAgree ? 'agreed' : 'pending'),
         createdAt: rf.applyTime || nowIso()
       };
       state.sales.refunds.unshift(item);
       syncedRefunds++;
+    }
+
+    // Recompute each shop's todayOrders and todayRevenue accurately from today's valid orders
+    const todayPrefix = nowIso().slice(0, 10);
+    const hasLocalToday = state.sales.orders.some(o => String(o && o.createdAt || '').slice(0, 10) === todayPrefix);
+    const allDatePrefixes = state.sales.orders
+      .map(o => String(o && o.createdAt || '').slice(0, 10))
+      .filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d))
+      .sort();
+    const activeDatePrefix = hasLocalToday
+      ? todayPrefix
+      : (allDatePrefixes[allDatePrefixes.length - 1] || todayPrefix);
+    for (const s of state.sales.shops) {
+      const sTodayOrds = state.sales.orders.filter(o =>
+        o.shopId === s.id &&
+        String(o.createdAt || '').slice(0, 10) === activeDatePrefix &&
+        !['blocked', 'refunded', 'refunding', 'closed', 'pending_pay', 'wait_pay'].includes(o.status)
+      );
+      s.todayOrders = sTodayOrds.length;
+      s.todayRevenue = Number(sTodayOrds.reduce((sum, o) => sum + Number(o.amount || 0), 0).toFixed(2));
     }
 
     state.common.automation.lastSyncAt = shop.lastSyncAt;
@@ -5523,7 +5631,7 @@ body {
       }
       case 'kami.template.importPresets': {
         const presets = [
-          { type: 'message', scene: 'paid', name: '闲管家豪华变量发卡模板', content: '🎉 感谢购买【{$商品标题}】\n订单编号：{$订单编号}\n实付金额：￥{$实付金额}（数量：{$购买数量}）\n----------------\n您的卡密信息如下：\n{$卡密信息}\n----------------\n温馨提示：{$发货附言}', joinRandom: true },
+          { type: 'message', scene: 'paid', name: '尊享多变量自动发卡模板', content: '🎉 感谢购买【{$商品标题}】\n订单编号：{$订单编号}\n实付金额：￥{$实付金额}（数量：{$购买数量}）\n----------------\n您的卡密信息如下：\n{$卡密信息}\n----------------\n温馨提示：{$发货附言}', joinRandom: true },
           { type: 'message', scene: 'paid', name: '网盘链接与提取码交付模板', content: '您好，您购买的【{$商品标题}】已自动发货！\n资源链接与提取码：{card_no} {card_pwd}\n如遇链接失效请随时留言，24小时包补发！', joinRandom: true },
           { type: 'direct', scene: 'paid', name: '直充订单充值成功通知模板', content: '订单 {$订单编号} 直充已完成！充值商品：{$商品标题}，数量：{$购买数量}，请登录对应账号查收权益。', joinRandom: false }
         ];
@@ -6349,7 +6457,8 @@ body {
   let autoReplySceneFilter = 'ALL';
   let selectedSpecProductId = '';
   let lastTakenCardsText = '';
-  let statusNotice = '闲管家工作台就绪 · 实时守护中';
+  let statusNotice = '闲宝自动管家工作台就绪 · 实时守护中';
+  const DEFAULT_STMT_TEXT = '订单编号：{$订单编号}\' . "\\n\\n你好，该订单包含的商品为虚拟商品，发货后将不支持退换，如无异议可点击下方链接确认发货。如有异议请勿点击链接，直接申请退款。\\n" . \'{$发货确认链接}';
   let autoReplyTestInput = '';
   let autoReplyTestScene = 'consult';
   let autoReplyTestResult = null;
@@ -6371,7 +6480,7 @@ body {
     syncing: false
   };
 
-  // ==================== 1:1 闲管家双栏菜单结构（销售管理 / 常用功能 / 卡密仓库 / 系统其他） ====================
+  // ==================== 双栏菜单结构（销售管理 / 常用功能 / 卡密仓库 / 系统其他） ====================
   const FIRST_NAV_MODULES = [
     {
       id: 'sales',
@@ -6487,10 +6596,10 @@ body {
         title: '订单管理',
         items: [
           { id: 'all', label: '全部订单', badge: ords.length },
-          { id: 'wait-pay', label: '待付款', badge: ords.filter(o => o.status === 'wait_pay').length },
+          { id: 'wait-pay', label: '待付款', badge: ords.filter(o => o.status === 'pending_pay' || o.status === 'wait_pay').length },
           { id: 'wait-send', label: '待发货', badge: ords.filter(o => o.status === 'pending_ship').length },
           { id: 'sended', label: '已发货', badge: ords.filter(o => o.status === 'shipped').length },
-          { id: 'refunding', label: '退款中', badge: ords.filter(o => o.status === 'refunded').length },
+          { id: 'refunding', label: '退款中', badge: ords.filter(o => o.status === 'refunding' || o.status === 'refunded').length },
           { id: 'success', label: '交易成功', badge: ords.filter(o => o.status === 'completed').length },
           { id: 'rated', label: '已评价', badge: ords.filter(o => o.status === 'rated').length },
           { id: 'closed', label: '交易关闭', badge: ords.filter(o => o.status === 'closed').length },
@@ -6519,10 +6628,10 @@ body {
           { id: 'all', label: '全部售后', badge: rfs.length },
           { id: 'wait-deliver', label: '未发货仅退款', badge: rfs.filter(r => r.cardStatus === 'unsold').length },
           { id: 'already-deliver', label: '已发货仅退款', badge: rfs.filter(r => r.cardStatus !== 'unsold').length },
-          { id: 'return', label: '退货退款' },
-          { id: 'compensation', label: '协商赔付' },
-          { id: 'dispute', label: '小法庭纠纷' },
-          { id: 'complaint', label: '消保投诉' }
+          { id: 'return', label: '退货退款', badge: rfs.filter(r => /退货/.test(String(r.refundType || r.reason || ''))).length },
+          { id: 'compensation', label: '协商赔付', badge: rfs.filter(r => /赔付|补偿/.test(String(r.refundType || r.reason || ''))).length },
+          { id: 'dispute', label: '小法庭纠纷', badge: rfs.filter(r => Boolean(r.disputeId) || /小法庭|纠纷|评审/.test(String(r.statusTitle || r.reason || ''))).length },
+          { id: 'complaint', label: '消保投诉', badge: rfs.filter(r => /投诉|消保/.test(String(r.statusTitle || r.reason || ''))).length }
         ],
         groups: [
           {
@@ -6942,11 +7051,15 @@ body {
     if (!rem || (!rem.authenticatedUserId && !rem.authenticatedNick) || !rem.authenticatedCookies) return;
     const authUid = String(rem.authenticatedUserId || '');
     const authNick = String(rem.authenticatedNick || '');
+    const cMap = Platform && typeof Platform.parseCookieString === 'function'
+      ? Platform.parseCookieString(rem.authenticatedCookies)
+      : {};
+    if (cMap.unb && authUid && String(cMap.unb) !== authUid) return;
     const matchedShop = state.sales.shops.find(sh =>
       (authUid && (String(sh.sellerId || '') === authUid || String(sh.memberId || '') === authUid)) ||
       (authNick && String(sh.nick || '') === authNick)
     );
-    if (matchedShop) {
+    if (matchedShop && (!cMap.unb || !matchedShop.sellerId || String(cMap.unb) === String(matchedShop.sellerId))) {
       matchedShop.cookies = rem.authenticatedCookies;
       matchedShop.online = true;
     }
@@ -7023,38 +7136,40 @@ body {
       return { ok: false, recovered: 0 };
     }
     let recovered = 0;
-    for (const plat of ['xianyu', 'taobao']) {
-      try {
-        const harv = await Platform.harvestNativeCookies(plat);
-        if (harv && harv.ok && harv.cookies) {
-          const uid = (harv.profile && harv.profile.userId) || '';
-          const nick = (harv.profile && harv.profile.nick) || '';
-          const rem = await Platform.fetchShopRemoteData({
-            platform: plat,
-            nick,
-            memberId: nick || uid,
-            sellerId: uid,
-            cookies: harv.cookies
-          });
-          const authOut = Engine.dispatch(state, 'shop.authorizeQr', {
-            platform: plat,
-            nick: (rem.remoteProfile && rem.remoteProfile.nick) || nick || uid,
-            memberId: (rem.remoteProfile && rem.remoteProfile.memberId) || nick || uid,
-            sellerId: (rem.remoteProfile && rem.remoteProfile.sellerId) || uid,
-            authMode: 'qr',
-            cookies: rem.cookies || harv.cookies,
-            mtopToken: (rem.remoteProfile && rem.remoteProfile.mtopToken) || '',
-            remoteProfile: rem.remoteProfile,
-            remoteItems: rem.remoteItems,
-            remoteOrders: rem.remoteOrders,
-            remoteRefunds: rem.remoteRefunds
-          });
-          if (authOut && authOut.ok) {
-            recovered++;
-            statusNotice = `已同步店铺 [${authOut.shop.nick}] · 在售商品 ${state.sales.products.filter(p => p.shopId === authOut.shop.id).length}`;
+    if (state.sales.shops.length === 0) {
+      for (const plat of ['xianyu', 'taobao']) {
+        try {
+          const harv = await Platform.harvestNativeCookies(plat);
+          if (harv && harv.ok && harv.cookies) {
+            const uid = (harv.profile && harv.profile.userId) || '';
+            const nick = (harv.profile && harv.profile.nick) || '';
+            const rem = await Platform.fetchShopRemoteData({
+              platform: plat,
+              nick,
+              memberId: nick || uid,
+              sellerId: uid,
+              cookies: harv.cookies
+            });
+            const authOut = Engine.dispatch(state, 'shop.authorizeQr', {
+              platform: plat,
+              nick: (rem.remoteProfile && rem.remoteProfile.nick) || nick || uid,
+              memberId: (rem.remoteProfile && rem.remoteProfile.memberId) || nick || uid,
+              sellerId: (rem.remoteProfile && rem.remoteProfile.sellerId) || uid,
+              authMode: 'qr',
+              cookies: rem.cookies || harv.cookies,
+              mtopToken: (rem.remoteProfile && rem.remoteProfile.mtopToken) || '',
+              remoteProfile: rem.remoteProfile,
+              remoteItems: rem.remoteItems,
+              remoteOrders: rem.remoteOrders,
+              remoteRefunds: rem.remoteRefunds
+            });
+            if (authOut && authOut.ok) {
+              recovered++;
+              statusNotice = `已同步店铺 [${authOut.shop.nick}] · 在售商品 ${state.sales.products.filter(p => p.shopId === authOut.shop.id).length}`;
+            }
           }
-        }
-      } catch (_) {}
+        } catch (_) {}
+      }
     }
     if (recovered > 0) {
       saveState();
@@ -7182,7 +7297,7 @@ body {
     return (itemPlatform || 'xianyu') === scope;
   }
 
-  // ==================== 1:1 闲管家顶栏 (.top-header) + 双栏导航 (.left-aside) ====================
+  // ==================== 顶栏 (.top-header) + 双栏导航 (.left-aside) ====================
   function renderTopHeader() {
     const pScope = state.meta.platformScope || 'ALL';
     const currentShop = state.sales.shops[0];
@@ -7483,7 +7598,7 @@ body {
     return `
       <div class="xgj-card" style="background:#f8fafc;border:1px dashed #cbd5e1;margin-top:12px">
         <div class="xgj-card-header" style="margin-bottom:8px;padding-bottom:6px">
-          <div class="xgj-card-title" style="font-size:13px">💬 闲管家实时发货消息预览（所见即所得）</div>
+          <div class="xgj-card-title" style="font-size:13px">💬 实时发货消息预览（所见即所得）</div>
           <span class="xgj-tag blue">模板：${esc(d.templateId === 'RANDOM' ? '随机模板池' : (tpl ? tpl.name : '默认模板'))}</span>
         </div>
         <div style="display:flex;flex-direction:column;gap:8px;font-size:12.5px">
@@ -7525,7 +7640,7 @@ ${esc(renderedStmt)}
             </select>
           </div>
           <div class="form-row">
-            <label>规则名称与发货方式（1:1 复刻闲管家发货模式）</label>
+            <label>规则名称与发货方式</label>
             <div style="display:flex;gap:8px">
               <input class="xgj-input" id="m-cs-name" value="${esc(d.name)}" placeholder="输入发货规则名称" style="flex:1" />
               <select class="xgj-select" id="m-cs-deliveryMode" style="width:240px">
@@ -7580,7 +7695,7 @@ ${esc(renderedStmt)}
             </div>
             <div class="form-row">
               <label style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:4px">
-                <span>模板内容（点击右侧按钮一键插入闲管家变量）</span>
+                <span>模板内容（点击右侧按钮一键插入动态变量）</span>
                 <span style="display:inline-flex;gap:4px;flex-wrap:wrap">
                   <button type="button" class="btn btn-sm" data-insert-target="inline-tpl-content" data-insert-var="{$订单编号}">+订单编号</button>
                   <button type="button" class="btn btn-sm" data-insert-target="inline-tpl-content" data-insert-var="{$商品标题}">+商品标题</button>
@@ -7633,7 +7748,7 @@ ${esc(renderedStmt)}
                   <button type="button" class="btn btn-sm" data-insert-target="inline-stmt-content" data-insert-var="{$发货确认链接}">+ {$发货确认链接}</button>
                 </span>
               </label>
-              <textarea class="xgj-textarea" id="inline-stmt-content">【防骗与售后声明】订单 {$订单编号} 为自动发货虚拟数字商品，请勿将卡密泄露给第三方。确认收货链接：{$发货确认链接}</textarea>
+              <textarea class="xgj-textarea" id="inline-stmt-content">${esc(DEFAULT_STMT_TEXT)}</textarea>
             </div>
             <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:8px">
               <button type="button" class="btn btn-primary" id="btn-inline-save-stmt">保存发货声明并立即选用</button>
@@ -7847,10 +7962,10 @@ ${esc(renderedStmt)}
           </div>
         </div>
 
-        <!-- 闲管家高级防刷与风控设置 (1:1 chunk_144.js) -->
+        <!-- 高级防刷与风控设置 -->
         <div class="xgj-card" style="margin-top:12px;background:#fcfcfd">
           <div class="xgj-card-header" style="margin-bottom:8px;padding-bottom:6px">
-            <div class="xgj-card-title" style="font-size:13px">🛡️ 闲管家高级发货规则与风控保护</div>
+            <div class="xgj-card-title" style="font-size:13px">🛡️ 高级发货规则与风控保护</div>
           </div>
           <div class="form-grid-2">
             <div class="form-row">
@@ -8345,7 +8460,7 @@ ${esc(renderedStmt)}
       return `
         <div class="xgj-filter-bar">
           <div class="filter-group">
-            <strong>商品循环发布任务（1:1 复刻闲管家擦亮原商品 / 重发新商品引流）</strong>
+            <strong>商品循环发布任务（擦亮原商品 / 重发新商品引流）</strong>
           </div>
         </div>
         <div class="xgj-card">
@@ -8760,6 +8875,7 @@ ${esc(renderedStmt)}
           <button class="btn ${sub === 'refunding' ? 'btn-primary' : ''}" data-sub-nav="refunding">退款/售后 (${state.sales.orders.filter(o => o.status === 'refunding' || o.status === 'refunded').length})</button>
           <button class="btn ${sub === 'success' ? 'btn-primary' : ''}" data-sub-nav="success">交易成功 (${state.sales.orders.filter(o => o.status === 'completed').length})</button>
           <button class="btn ${sub === 'rated' ? 'btn-primary' : ''}" data-sub-nav="rated">已评价 (${state.sales.orders.filter(o => o.status === 'rated').length})</button>
+          <button class="btn ${sub === 'closed' ? 'btn-primary' : ''}" data-sub-nav="closed">交易关闭 (${state.sales.orders.filter(o => o.status === 'closed').length})</button>
           <button class="btn ${sub === 'xianyu' ? 'btn-primary' : ''}" data-sub-nav="xianyu">闲鱼单</button>
           <button class="btn ${sub === 'taobao' ? 'btn-primary' : ''}" data-sub-nav="taobao">淘宝单</button>
         </div>
@@ -8800,12 +8916,13 @@ ${esc(renderedStmt)}
               <tbody>
                 ${filtered.map(o => {
                   const prod = state.sales.products.find(p => p.id === o.productId);
-                  const itemTitleText = (prod && prod.title) || o.itemTitle || '店铺商品';
+                  const itemTitleText = o.itemTitle || (prod && prod.title) || '店铺商品';
                   return `
                     <tr>
                       <td>
                         <span class="xgj-tag ${o.platform === 'taobao' ? 'orange' : 'yellow'}">${o.platform === 'taobao' ? '淘宝' : '闲鱼'}</span>
                         <div class="mono" style="font-size:12px;margin-top:2px">${esc(o.orderNo)}</div>
+                        ${o.createdAt ? `<div style="font-size:11px;color:#999">${esc(o.createdAt)}</div>` : ''}
                       </td>
                       <td><strong>${esc(o.buyerNick)}</strong></td>
                       <td>${esc(itemTitleText)}</td>
@@ -8846,7 +8963,7 @@ ${esc(renderedStmt)}
       const rules = state.sales.autoRefundRules || [];
       return `
         <div class="xgj-card">
-          <div class="xgj-card-header"><div class="xgj-card-title">自动同意/拒绝退款与退卡回库策略设置（1:1 复刻闲管家售后自动化）</div></div>
+          <div class="xgj-card-header"><div class="xgj-card-title">自动同意/拒绝退款与退卡回库策略设置</div></div>
           <div class="form-grid-2" style="margin-bottom:14px;background:#fafafa;padding:14px;border-radius:8px">
             <div class="form-row">
               <label>策略名称与处理动作</label>
@@ -8903,6 +9020,10 @@ ${esc(renderedStmt)}
       if (!matchPlatformScope(r.platform)) return false;
       if (sub === 'wait-deliver') return r.cardStatus === 'unsold';
       if (sub === 'already-deliver') return r.cardStatus !== 'unsold';
+      if (sub === 'dispute') return Boolean(r.disputeId) || /小法庭|纠纷|评审/.test(String(r.statusTitle || r.reason || ''));
+      if (sub === 'return') return /退货/.test(String(r.refundType || r.reason || ''));
+      if (sub === 'compensation') return /赔付|补偿/.test(String(r.refundType || r.reason || ''));
+      if (sub === 'complaint') return /投诉|消保/.test(String(r.statusTitle || r.reason || ''));
       return true;
     });
 
@@ -8910,8 +9031,9 @@ ${esc(renderedStmt)}
       <div class="xgj-filter-bar">
         <div class="filter-group">
           <button class="btn ${sub === 'all' ? 'btn-primary' : ''}" data-sub-nav="all">全部售后 (${state.sales.refunds.length})</button>
-          <button class="btn ${sub === 'wait-deliver' ? 'btn-primary' : ''}" data-sub-nav="wait-deliver">未发货仅退款</button>
-          <button class="btn ${sub === 'already-deliver' ? 'btn-primary' : ''}" data-sub-nav="already-deliver">已发货仅退款</button>
+          <button class="btn ${sub === 'wait-deliver' ? 'btn-primary' : ''}" data-sub-nav="wait-deliver">未发货仅退款 (${state.sales.refunds.filter(r => r.cardStatus === 'unsold').length})</button>
+          <button class="btn ${sub === 'already-deliver' ? 'btn-primary' : ''}" data-sub-nav="already-deliver">已发货仅退款 (${state.sales.refunds.filter(r => r.cardStatus !== 'unsold').length})</button>
+          <button class="btn ${sub === 'dispute' ? 'btn-primary' : ''}" data-sub-nav="dispute">小法庭纠纷 (${state.sales.refunds.filter(r => Boolean(r.disputeId) || /小法庭|纠纷|评审/.test(String(r.statusTitle || r.reason || ''))).length})</button>
           <button class="btn ${sub === 'auto-config' ? 'btn-primary' : ''}" data-sub-nav="auto-config">自动退款设置</button>
         </div>
         <div class="filter-group">
@@ -9073,7 +9195,7 @@ ${esc(renderedStmt)}
       return `
         <div class="xgj-card">
           <div class="xgj-card-header">
-            <div class="xgj-card-title">${k.id ? '编辑卡种：' + esc(k.name) : '创建新卡种（1:1 复刻闲管家卡种设置）'}</div>
+            <div class="xgj-card-title">${k.id ? '编辑卡种：' + esc(k.name) : '创建新卡种'}</div>
             <button class="btn btn-sm" data-sub-nav="list">返回卡种列表</button>
           </div>
           <div class="form-grid-2">
@@ -9440,9 +9562,9 @@ ${esc(renderedStmt)}
 
         <div class="xgj-card">
           <div class="xgj-card-header">
-            <div class="xgj-card-title">${isTaobao ? '淘宝全局发货声明设置（1:1 复刻闲管家防骗免责声明）' : '闲鱼全局发货声明设置（1:1 复刻闲管家防骗免责声明）'}</div>
+            <div class="xgj-card-title">${isTaobao ? '淘宝全局发货声明设置' : '闲鱼全局发货声明设置'}</div>
             <div style="display:flex;gap:8px">
-              <button type="button" class="btn btn-sm" id="btn-restore-default-stmt" data-platform="${platKey}">恢复闲管家默认声明文案</button>
+              <button type="button" class="btn btn-sm" id="btn-restore-default-stmt" data-platform="${platKey}">恢复默认声明文案</button>
             </div>
           </div>
           <div class="form-grid-2">
@@ -9520,7 +9642,7 @@ ${esc(renderedStmt)}
                   <button type="button" class="btn btn-sm" data-insert-target="lib-stmt-content" data-insert-var="{$发货确认链接}">+ {$发货确认链接}</button>
                 </span>
               </label>
-              <textarea class="xgj-textarea" id="lib-stmt-content" placeholder="输入发货声明文案，如：【防骗提醒】订单 {$订单编号} 切勿向他人透露卡密...">${esc(editingStmt.content || '【防骗与售后声明】订单 {$订单编号} 为自动发货虚拟数字商品，一经发出非卡密本身问题不支持退换。确认收货链接：{$发货确认链接}')}</textarea>
+              <textarea class="xgj-textarea" id="lib-stmt-content" placeholder="输入发货声明文案...">${esc(editingStmt.content || DEFAULT_STMT_TEXT)}</textarea>
             </div>
             <div style="display:flex;justify-content:flex-end;gap:8px">
               ${editingStmt.id ? '<button type="button" class="btn" id="btn-cancel-edit-stmt">取消编辑</button>' : ''}
@@ -9688,7 +9810,7 @@ ${esc(renderedStmt)}
       return `
         <div class="xgj-card">
           <div class="xgj-card-header">
-            <div class="xgj-card-title">创建组合卡种（多卡种 N+M 捆绑自动发货 · 1:1 复刻闲管家发卡组合）</div>
+            <div class="xgj-card-title">创建组合卡种（多卡种 N+M 捆绑自动发货）</div>
             <button class="btn btn-sm" data-sub-nav="list">返回组合列表</button>
           </div>
           <div class="form-grid-2">
@@ -9796,7 +9918,7 @@ ${esc(renderedStmt)}
       <!-- 页内快捷创建/编辑内容模板工作台 -->
       <div class="xgj-card">
         <div class="xgj-card-header">
-          <div class="xgj-card-title">${editingTpl.id ? '编辑内容模板：' + esc(editingTpl.name) : '✨ 快速添加内容模板（支持一键插入闲管家全部变量，保存后可在发货设置中直接选择）'}</div>
+          <div class="xgj-card-title">${editingTpl.id ? '编辑内容模板：' + esc(editingTpl.name) : '✨ 快速添加内容模板（支持一键插入全部动态变量，保存后可在发货设置中直接选择）'}</div>
         </div>
         <div class="form-grid-2">
           <div class="form-row">
@@ -9972,7 +10094,7 @@ ${esc(renderedStmt)}
         </div>
         <div class="filter-group">
           <button class="btn btn-primary" id="btn-new-autoreply">+ 新增自动回复规则</button>
-          <button class="btn" id="btn-import-preset-autoreply">一键导入闲管家标准客服词库</button>
+          <button class="btn" id="btn-import-preset-autoreply">一键导入标准客服词库</button>
         </div>
       </div>
 
@@ -9994,7 +10116,7 @@ ${esc(renderedStmt)}
           <div style="margin-top:10px;padding:10px 14px;border-radius:6px;background:${autoReplyTestResult.matched ? '#eafaf1' : '#fff4e5'}">
             ${autoReplyTestResult.matched
               ? `<strong>命中词条 [${esc(autoReplyTestResult.keyword)}]：</strong> ${esc(autoReplyTestResult.reply)}`
-              : '未命中任何关键词规则，建议点击「一键导入闲管家标准客服词库」补充常用问答。'}
+              : '未命中任何关键词规则，建议点击「一键导入标准客服词库」补充常用问答。'}
           </div>
         ` : ''}
       </div>
@@ -10003,7 +10125,7 @@ ${esc(renderedStmt)}
         <table class="xgj-table">
           <thead><tr><th>场景</th><th>匹配方式</th><th>触发关键词（|分隔多词）</th><th>自动回复话术内容</th><th>命中次数</th><th>状态</th><th>操作</th></tr></thead>
           <tbody>
-            ${list.length === 0 ? `<tr><td colspan="7" style="text-align:center;color:#999;padding:24px">暂无自动回复规则，点击「一键导入闲管家标准客服词库」即可快速启用</td></tr>` : list.map(r => `
+            ${list.length === 0 ? `<tr><td colspan="7" style="text-align:center;color:#999;padding:24px">暂无自动回复规则，点击「一键导入标准客服词库」即可快速启用</td></tr>` : list.map(r => `
               <tr>
                 <td><span class="xgj-tag blue">${esc(sceneLabel(r.scene))}</span></td>
                 <td>${r.matchType === 'exact' ? '精准匹配' : r.matchType === 'regex' ? '正则匹配' : '包含关键词'}</td>
@@ -10031,7 +10153,7 @@ ${esc(renderedStmt)}
       return `
         <div class="xgj-card">
           <div class="xgj-card-header">
-            <div class="xgj-card-title">新增商品限购防刷规则（1:1 复刻闲管家商品限购）</div>
+            <div class="xgj-card-title">新增商品限购防刷规则</div>
             <button class="btn btn-sm" data-sub-nav="list">返回限购列表</button>
           </div>
           <div class="form-grid-2">
@@ -10348,7 +10470,7 @@ ${esc(renderedStmt)}
           <button class="btn btn-primary" id="btn-save-sound-settings">保存声音配置</button>
         </div>
         <div class="xgj-card">
-          <div class="xgj-card-header"><div class="xgj-card-title">系统通知与语音播报提醒设置（1:1 复刻闲管家声音配置）</div></div>
+          <div class="xgj-card-header"><div class="xgj-card-title">系统通知与语音播报提醒设置</div></div>
           <div class="form-grid-2">
             <label style="display:flex;align-items:center;gap:8px;padding:10px;background:#fafafa;border-radius:6px">
               <input type="checkbox" id="snd-im" ${snd.imSound !== false ? 'checked' : ''} />
@@ -10411,7 +10533,7 @@ ${esc(renderedStmt)}
         <button class="btn btn-primary" id="btn-save-general-settings">保存基础设置</button>
       </div>
       <div class="xgj-card">
-        <div class="xgj-card-header"><div class="xgj-card-title">订单全生命周期买家关怀消息配置（1:1 复刻闲管家基础设置）</div></div>
+        <div class="xgj-card-header"><div class="xgj-card-title">订单全生命周期买家关怀消息配置</div></div>
         <div class="form-grid-2">
           <div class="form-row">
             <label style="display:inline-flex;align-items:center;gap:6px">
@@ -10610,7 +10732,7 @@ ${esc(renderedStmt)}
         <div class="modal-backdrop">
           <div class="modal-card">
             <div class="modal-head">
-              <h3>批量修改在售商品价格与库存（1:1 复刻闲管家批量改价）</h3>
+              <h3>批量修改在售商品价格与库存</h3>
               <button class="btn btn-sm" id="modal-close">关闭</button>
             </div>
             <div class="form-grid-2">
@@ -10869,7 +10991,7 @@ ${esc(renderedStmt)}
             </div>
             <div class="form-row">
               <label style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:4px">
-                <span>模板内容（支持闲管家全部变量）</span>
+                <span>模板内容（支持全部动态变量）</span>
                 <span style="display:inline-flex;gap:4px;flex-wrap:wrap">
                   <button type="button" class="btn btn-sm" data-insert-target="m-tpl-content" data-insert-var="{$订单编号}">+订单编号</button>
                   <button type="button" class="btn btn-sm" data-insert-target="m-tpl-content" data-insert-var="{$商品标题}">+商品标题</button>
@@ -11507,9 +11629,8 @@ ${esc(renderedStmt)}
     bindClick('btn-fill-default-stmt', () => {
       syncConsignDraftFromDom();
       const d = getConsignDraft();
-      const platStmt = (state.kami.statements && state.kami.statements[d.platform || 'xianyu']) || {};
       d.statementEnabled = true;
-      d.statement = platStmt.content || '【防骗与售后声明】订单 {$订单编号} 为自动发货虚拟数字商品，一经发出非卡密本身问题不支持退换。确认收货链接：{$发货确认链接}';
+      d.statement = DEFAULT_STMT_TEXT;
       render();
     });
 
@@ -11529,7 +11650,7 @@ ${esc(renderedStmt)}
     bindClick('btn-restore-default-stmt', () => {
       const inp = document.getElementById('stmt-content');
       if (inp) {
-        inp.value = '【防骗与售后声明】订单 {$订单编号} 为自动发货虚拟数字商品，请勿将卡密泄露给他人。确认收货链接：{$发货确认链接}';
+        inp.value = DEFAULT_STMT_TEXT;
       }
     });
 
@@ -11560,7 +11681,7 @@ ${esc(renderedStmt)}
     bindClick('btn-new-template', () => { editingTemplateId = ''; activeModal = 'templateModal'; render(); });
     bindClick('btn-import-preset-templates', () => {
       execDispatch('kami.template.importPresets', {});
-      statusNotice = '已从闲管家标准模板库导入预设模板';
+      statusNotice = '已从标准模板库导入预设模板';
       render();
     });
     bindClick('btn-save-page-tpl', () => {
