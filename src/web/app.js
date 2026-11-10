@@ -84,7 +84,6 @@
   let preselectedProductIdForConsign = '';
   let consignDraft = null;
   let showInlineAddTpl = false;
-  let showInlineAddStmt = false;
   let showInlineAddKind = false;
   let shopPlatFilter = 'ALL';
   let prodPlatFilter = 'ALL';
@@ -1109,6 +1108,16 @@
     if (d.requireBuyerConfirmation) d.statementEnabled = true;
     d.statementId = val('m-cs-statementId', d.statementId);
     d.statement = val('m-cs-statement', d.statement);
+    const inlinePanel = document.getElementById('inline-add-stmt-panel');
+    if (inlinePanel) {
+      d.inlineStatement = {
+        open: !inlinePanel.hidden,
+        title: val('inline-stmt-title', ''),
+        position: val('inline-stmt-position', 'bottom'),
+        content: val('inline-stmt-content', ''),
+        isDefault: chk('inline-stmt-default', true)
+      };
+    }
     d.autoRestock = chk('m-cs-autoRestock', d.autoRestock);
     d.autoCancelOrder = chk('m-cs-autoCancelOrder', d.autoCancelOrder);
   }
@@ -1172,6 +1181,69 @@ ${esc(renderedStmt)}
     `;
   }
 
+  function renderInlineStatementEditor(draft = {}) {
+    return `
+      <div class="panel inline-statement-editor" id="inline-add-stmt-panel" ${draft.open ? '' : 'hidden'}>
+        <div class="panel-header">
+          <div class="panel-title">🛡️ 在发货设置中直接添加发货声明（保存后自动选中并启用）</div>
+          <button type="button" class="btn btn-sm" id="btn-close-inline-stmt">收起</button>
+        </div>
+        <div class="form-grid-2">
+          <div class="form-row">
+            <label for="inline-stmt-title">发货声明标题</label>
+            <input class="field-input" id="inline-stmt-title" placeholder="例如：虚拟卡密防骗与免责声明" value="${esc(draft.title ?? '虚拟商品防骗与售后免责声明')}" />
+          </div>
+          <div class="form-row">
+            <label>发送位置与默认设置</label>
+            <div style="display:flex;gap:10px;align-items:center">
+              <select class="field-select" id="inline-stmt-position" style="flex:1">
+                <option value="bottom">在发货消息之后发送（底部追加）</option>
+                <option value="top" ${draft.position === 'top' ? 'selected' : ''}>在发货消息之前发送（顶部前置）</option>
+              </select>
+              <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;white-space:nowrap">
+                <input type="checkbox" id="inline-stmt-default" ${draft.isDefault !== false ? 'checked' : ''} />
+                <span>设为默认声明</span>
+              </label>
+            </div>
+          </div>
+        </div>
+        <div class="form-row">
+          <label style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:4px">
+            <span>发货声明内容（支持插入订单编号与发货确认链接）</span>
+            <span style="display:inline-flex;gap:4px">
+              <button type="button" class="btn btn-sm" data-insert-target="inline-stmt-content" data-insert-var="{$订单编号}">+ {$订单编号}</button>
+              <button type="button" class="btn btn-sm" data-insert-target="inline-stmt-content" data-insert-var="{$发货确认链接}">+ {$发货确认链接}</button>
+            </span>
+          </label>
+          <textarea class="field-area" id="inline-stmt-content">${esc(draft.content ?? DEFAULT_STMT_TEXT)}</textarea>
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:8px">
+          <button type="button" class="btn btn-primary" id="btn-inline-save-stmt">保存发货声明并立即选用</button>
+        </div>
+      </div>
+    `;
+  }
+
+  function refreshConsignPreview() {
+    const preview = document.getElementById('consign-live-preview');
+    if (preview) preview.innerHTML = renderConsignLivePreview(getConsignDraft());
+  }
+
+  function focusStatementControl(id, reveal = false) {
+    const control = document.getElementById(id);
+    if (!control) return;
+    if (reveal) control.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    control.focus({ preventScroll: true });
+  }
+
+  function fillDefaultStatement(id) {
+    const field = document.getElementById(id);
+    if (!field) return;
+    field.value = DEFAULT_STMT_TEXT;
+    field.setSelectionRange(field.value.length, field.value.length);
+    focusStatementControl(id);
+  }
+
   function renderConsignEditorCore(platKey, isModal) {
     const d = getConsignDraft(platKey);
     const templates = state.kami.templates.filter(t => t.enabled !== false && Engine.isDeliveryTemplate(t));
@@ -1212,7 +1284,7 @@ ${esc(renderedStmt)}
           </div>
           <div class="filter-group">
             <button type="button" class="btn btn-sm ${showInlineAddTpl ? 'btn-primary' : ''}" id="btn-inline-toggle-add-tpl">+ 添加内容模板</button>
-            <button type="button" class="btn btn-sm ${showInlineAddStmt ? 'btn-primary' : ''}" id="btn-inline-toggle-add-stmt">+ 添加发货声明</button>
+            <button type="button" class="btn btn-sm ${d.inlineStatement?.open ? 'btn-primary' : ''}" id="btn-inline-toggle-add-stmt" aria-controls="inline-add-stmt-panel" aria-expanded="${Boolean(d.inlineStatement?.open)}">+ 添加发货声明</button>
             ${d.contentMode === 'kind' ? `<button type="button" class="btn btn-sm ${showInlineAddKind ? 'btn-primary' : ''}" id="btn-inline-toggle-add-kind">+ 快速新建卡种</button>` : ''}
           </div>
         </div>
@@ -1259,48 +1331,6 @@ ${esc(renderedStmt)}
             </div>
             <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:8px">
               <button type="button" class="btn btn-primary" id="btn-inline-save-tpl">保存模板并立即在发货设置中选用</button>
-            </div>
-          </div>
-        ` : ''}
-
-        <!-- 页内内联面板 2：快速添加发货声明 -->
-        ${showInlineAddStmt ? `
-          <div class="panel" id="inline-add-stmt-panel" style="border:1.5px solid #305493;background:#f4faff;margin-bottom:12px">
-            <div class="panel-header">
-              <div class="panel-title">🛡️ 在发货设置中直接添加发货声明（保存后自动选中并启用）</div>
-              <button type="button" class="btn btn-sm" id="btn-close-inline-stmt">收起</button>
-            </div>
-            <div class="form-grid-2">
-              <div class="form-row">
-                <label>发货声明标题</label>
-                <input class="field-input" id="inline-stmt-title" placeholder="例如：虚拟卡密防骗与免责声明" value="虚拟商品防骗与售后免责声明" />
-              </div>
-              <div class="form-row">
-                <label>发送位置与默认设置</label>
-                <div style="display:flex;gap:10px;align-items:center">
-                  <select class="field-select" id="inline-stmt-position" style="flex:1">
-                    <option value="bottom">在发货消息之后发送（底部追加）</option>
-                    <option value="top">在发货消息之前发送（顶部前置）</option>
-                  </select>
-                  <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;white-space:nowrap">
-                    <input type="checkbox" id="inline-stmt-default" checked />
-                    <span>设为默认声明</span>
-                  </label>
-                </div>
-              </div>
-            </div>
-            <div class="form-row">
-              <label style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:4px">
-                <span>发货声明内容（支持插入订单编号与发货确认链接）</span>
-                <span style="display:inline-flex;gap:4px">
-                  <button type="button" class="btn btn-sm" data-insert-target="inline-stmt-content" data-insert-var="{$订单编号}">+ {$订单编号}</button>
-                  <button type="button" class="btn btn-sm" data-insert-target="inline-stmt-content" data-insert-var="{$发货确认链接}">+ {$发货确认链接}</button>
-                </span>
-              </label>
-              <textarea class="field-area" id="inline-stmt-content">${esc(DEFAULT_STMT_TEXT)}</textarea>
-            </div>
-            <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:8px">
-              <button type="button" class="btn btn-primary" id="btn-inline-save-stmt">保存发货声明并立即选用</button>
             </div>
           </div>
         ` : ''}
@@ -1501,7 +1531,7 @@ ${esc(renderedStmt)}
               </select>
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap">
-              <button type="button" class="btn btn-sm btn-primary" id="btn-stmt-bar-add">+ 添加发货声明</button>
+              <button type="button" class="btn btn-sm btn-primary" id="btn-stmt-bar-add" aria-controls="inline-add-stmt-panel" aria-expanded="${Boolean(d.inlineStatement?.open)}">+ 添加发货声明</button>
               <button type="button" class="btn btn-sm" id="btn-fill-default-stmt">填入默认声明文案</button>
               <button type="button" class="btn btn-sm" data-insert-target="m-cs-statement" data-insert-var="{$订单编号}">+ {$订单编号}</button>
               <button type="button" class="btn btn-sm" data-insert-target="m-cs-statement" data-insert-var="{$发货确认链接}">+ {$发货确认链接}</button>
@@ -1512,6 +1542,8 @@ ${esc(renderedStmt)}
             <textarea class="field-area" id="m-cs-statement" style="min-height:68px" placeholder="例如：【防骗与售后声明】订单 {$订单编号} 为自动发货虚拟商品，确认收货链接：{$发货确认链接}">${esc(d.statement)}</textarea>
           </div>
         </div>
+
+        ${renderInlineStatementEditor(d.inlineStatement)}
 
         <!-- 高级防刷与风控设置 -->
         <div class="panel" style="margin-top:12px;background:var(--subtle)">
@@ -1564,7 +1596,7 @@ ${esc(renderedStmt)}
           </div>
         </div>
 
-        ${renderConsignLivePreview(d)}
+        <div id="consign-live-preview">${renderConsignLivePreview(d)}</div>
 
         <div class="modal-foot" style="margin-top:14px">
           ${isModal ? '<button type="button" class="btn" id="modal-close-2">取消</button>' : '<button type="button" class="btn" id="btn-cancel-page-consign">返回发货设置列表</button>'}
@@ -3309,13 +3341,14 @@ ${esc(renderedStmt)}
               </div>
             </div>
             <div class="form-row">
-              <label for="lib-stmt-content" class="template-variable-label">
-                <span>发货声明正文内容</span>
+              <div class="template-variable-label">
+                <label for="lib-stmt-content">发货声明正文内容</label>
                 <span class="template-variable-list">
+                  <button type="button" class="btn btn-sm" id="btn-fill-library-default-stmt">填入默认声明文案</button>
                   <button type="button" class="btn btn-sm" data-insert-target="lib-stmt-content" data-insert-var="{$订单编号}">+ {$订单编号}</button>
                   <button type="button" class="btn btn-sm" data-insert-target="lib-stmt-content" data-insert-var="{$发货确认链接}">+ {$发货确认链接}</button>
                 </span>
-              </label>
+              </div>
               <textarea class="field-area" id="lib-stmt-content" placeholder="输入发货声明文案...">${esc(editingStmt.content || DEFAULT_STMT_TEXT)}</textarea>
             </div>
             <div style="display:flex;justify-content:flex-end;gap:8px">
@@ -4129,7 +4162,7 @@ ${esc(renderedStmt)}
       const platKey = (state.meta.activeSubView || '').startsWith('taobao') ? 'taobao' : 'xianyu';
       return `
         <div class="modal-backdrop">
-          <div role="dialog" aria-modal="true" class="modal-card wide" style="max-width:980px">
+          <div role="dialog" aria-modal="true" class="modal-card wide" id="consign-modal-card" style="max-width:980px">
             <div class="modal-head">
               <h3>编辑自动发货规则</h3>
               <button class="btn btn-sm" id="modal-close">关闭</button>
@@ -4600,6 +4633,9 @@ ${esc(renderedStmt)}
     const previous = root.querySelector?.('.workspace-content');
     const samePage = previous?.dataset.workspaceView === view && previous?.dataset.workspaceSub === sub;
     const mainScroll = samePage ? document.getElementById('workspace-main')?.scrollTop || 0 : 0;
+    const oldConsignModal = samePage && activeModal === 'consignModal' ? document.getElementById('consign-modal-card') : null;
+    const consignScroll = oldConsignModal?.scrollTop;
+    const backdropScroll = oldConsignModal?.parentElement?.scrollTop;
     const navScroll = document.getElementById('workspace-navigation')?.scrollTop || 0;
     const openRuleDetails = samePage && view === 'consign'
       ? new Set(Array.from(previous.querySelectorAll('[data-consign-details][open]'), el => el.dataset.consignDetails))
@@ -4634,6 +4670,11 @@ ${esc(renderedStmt)}
       for (const el of root.querySelectorAll('[data-consign-details]')) el.open = openRuleDetails.has(el.dataset.consignDetails);
     }
     if (main) main.scrollTop = mainScroll;
+    const newConsignModal = consignScroll == null ? null : document.getElementById('consign-modal-card');
+    if (newConsignModal) {
+      newConsignModal.parentElement.scrollTop = backdropScroll;
+      newConsignModal.scrollTop = consignScroll;
+    }
     const nav = document.getElementById('workspace-navigation');
     if (nav) nav.scrollTop = navScroll;
     bindEvents();
@@ -4692,14 +4733,18 @@ ${esc(renderedStmt)}
 
     // 变量快捷插入按钮
     qAll('[data-insert-target]').forEach(el => {
-      el.onclick = () => {
+      el.onclick = event => {
+        event.preventDefault();
         const targetId = el.getAttribute('data-insert-target');
         const varText = el.getAttribute('data-insert-var') || '';
         const input = document.getElementById(targetId);
         if (input) {
-          input.value = (input.value || '') + varText;
-          syncConsignDraftFromDom();
-          if (targetId === 'm-cs-statement') render();
+          input.setRangeText(varText, input.selectionStart, input.selectionEnd, 'end');
+          input.focus({ preventScroll: true });
+          if (targetId === 'm-cs-statement') {
+            syncConsignDraftFromDom();
+            refreshConsignPreview();
+          }
         }
       };
     });
@@ -4958,14 +5003,21 @@ ${esc(renderedStmt)}
     });
 
     // 切换内联「+ 添加发货声明」面板
-    const toggleInlineStmtFn = () => {
+    const toggleInlineStatement = open => {
+      const panel = document.getElementById('inline-add-stmt-panel');
+      if (!panel) return;
+      const expanded = open ?? panel.hidden;
+      panel.hidden = !expanded;
+      for (const id of ['btn-inline-toggle-add-stmt', 'btn-stmt-bar-add']) {
+        document.getElementById(id)?.setAttribute('aria-expanded', String(expanded));
+      }
+      document.getElementById('btn-inline-toggle-add-stmt')?.classList.toggle('btn-primary', expanded);
       syncConsignDraftFromDom();
-      showInlineAddStmt = !showInlineAddStmt;
-      render();
+      focusStatementControl(expanded ? 'inline-stmt-title' : 'btn-stmt-bar-add', true);
     };
-    bindClick('btn-inline-toggle-add-stmt', toggleInlineStmtFn);
-    bindClick('btn-stmt-bar-add', () => { syncConsignDraftFromDom(); showInlineAddStmt = true; render(); });
-    bindClick('btn-close-inline-stmt', () => { syncConsignDraftFromDom(); showInlineAddStmt = false; render(); });
+    bindClick('btn-inline-toggle-add-stmt', () => toggleInlineStatement());
+    bindClick('btn-stmt-bar-add', () => toggleInlineStatement());
+    bindClick('btn-close-inline-stmt', () => toggleInlineStatement(false));
 
     bindClick('btn-inline-save-stmt', () => {
       syncConsignDraftFromDom();
@@ -4988,10 +5040,16 @@ ${esc(renderedStmt)}
         d.requireBuyerConfirmation = true;
         d.statementId = res.statement.id;
         d.statement = '';
-        showInlineAddStmt = false;
+        delete d.inlineStatement;
         statusNotice = '已添加发货声明 [' + res.statement.title + '] 并在当前发货设置中选中';
         saveState();
         render();
+        focusStatementControl('m-cs-statementId', true);
+      } else {
+        const field = document.getElementById('inline-stmt-content');
+        field.setCustomValidity(res?.error || '未能保存发货声明');
+        field.reportValidity();
+        field.setCustomValidity('');
       }
     });
 
@@ -5046,12 +5104,16 @@ ${esc(renderedStmt)}
       };
     }
     const csStmtSel = document.getElementById('m-cs-statementId');
+    const csStmtBody = document.getElementById('m-cs-statement');
+    if (csStmtBody) csStmtBody.oninput = () => {
+      getConsignDraft().statement = csStmtBody.value;
+      refreshConsignPreview();
+    };
     if (csStmtSel) {
       csStmtSel.onchange = () => {
+        csStmtBody.value = '';
         syncConsignDraftFromDom();
-        const d = getConsignDraft();
-        d.statement = '';
-        render();
+        refreshConsignPreview();
       };
     }
     const csStmtChk = document.getElementById('m-cs-statementEnabled');
@@ -5059,6 +5121,7 @@ ${esc(renderedStmt)}
       csStmtChk.onchange = () => {
         syncConsignDraftFromDom();
         render();
+        focusStatementControl('m-cs-statementEnabled');
       };
     }
     const csAgainChk = document.getElementById('m-cs-againSend');
@@ -5070,11 +5133,10 @@ ${esc(renderedStmt)}
     }
 
     bindClick('btn-fill-default-stmt', () => {
+      fillDefaultStatement('m-cs-statement');
       syncConsignDraftFromDom();
-      const d = getConsignDraft();
-      d.statementEnabled = true;
-      d.statement = DEFAULT_STMT_TEXT;
-      render();
+      getConsignDraft().statementEnabled = true;
+      refreshConsignPreview();
     });
 
     // 全局发货声明与声明模板库操作
@@ -5085,17 +5147,13 @@ ${esc(renderedStmt)}
       const effectType = (document.getElementById('stmt-effectType') || {}).value || 'all';
       const position = (document.getElementById('stmt-position') || {}).value || 'bottom';
       const content = (document.getElementById('stmt-content') || {}).value;
-      execDispatch('kami.statement.save', { platform, enabled, effectType, position, content });
       statusNotice = '已保存全局发货声明配置';
-      render();
+      execDispatch('kami.statement.save', { platform, enabled, effectType, position, content });
+      focusStatementControl('btn-save-global-stmt');
     });
 
-    bindClick('btn-restore-default-stmt', () => {
-      const inp = document.getElementById('stmt-content');
-      if (inp) {
-        inp.value = DEFAULT_STMT_TEXT;
-      }
-    });
+    bindClick('btn-restore-default-stmt', () => fillDefaultStatement('stmt-content'));
+    bindClick('btn-fill-library-default-stmt', () => fillDefaultStatement('lib-stmt-content'));
     const globalStatement = document.getElementById('stmt-library-choice');
     if (globalStatement) globalStatement.onchange = () => {
       const item = state.kami.statementList.find(st => st.id === globalStatement.value);
@@ -5124,6 +5182,7 @@ ${esc(renderedStmt)}
       } else {
         execDispatch('kami.statement.create', { title, platform, position, content, syncGlobal: false });
       }
+      focusStatementControl('btn-add-stmt-item');
     });
 
     bindClick('btn-cancel-edit-stmt', () => {
