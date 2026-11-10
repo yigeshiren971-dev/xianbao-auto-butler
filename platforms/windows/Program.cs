@@ -71,15 +71,22 @@ namespace XianBaoAutoButler
                 string targetUrl = root.TryGetProperty("url", out var uProp) ? (uProp.GetString() ?? "") : "";
                 string method = root.TryGetProperty("method", out var mProp) ? (mProp.GetString() ?? "GET") : "GET";
                 string body = root.TryGetProperty("body", out var bProp) ? (bProp.GetString() ?? "") : "";
+                bool publicListing = root.TryGetProperty("publicListing", out var publicProp) && publicProp.ValueKind == JsonValueKind.True;
+                if (publicListing && (!Uri.TryCreate(targetUrl, UriKind.Absolute, out var listingUri) ||
+                    listingUri.Scheme != "https" || !listingUri.IsDefaultPort || listingUri.UserInfo.Length != 0 ||
+                    Array.IndexOf(new[] { "item.taobao.com", "detail.tmall.com", "mobile.yangkeduo.com",
+                        "mobile.pinduoduo.com", "detail.1688.com", "www.goofish.com" }, listingUri.Host) < 0))
+                    throw new InvalidOperationException("Unsupported marketplace URL");
 
                 var cookies = new List<string>();
                 string currentUrl = targetUrl;
-                string currentMethod = method;
-                string currentBody = body;
+                string currentMethod = publicListing ? "GET" : method;
+                string currentBody = publicListing ? "" : body;
                 string contentType = "application/x-www-form-urlencoded";
                 var customHeaders = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
-                if (root.TryGetProperty("headers", out var hProp) && hProp.ValueKind == JsonValueKind.Object)
+                if (publicListing) customHeaders["Accept"] = "text/html";
+                else if (root.TryGetProperty("headers", out var hProp) && hProp.ValueKind == JsonValueKind.Object)
                 {
                     foreach (var kv in hProp.EnumerateObject())
                     {
@@ -107,13 +114,14 @@ namespace XianBaoAutoButler
                     {
                         reqMsg.Content = new StringContent(currentBody, Encoding.UTF8, contentType);
                     }
-                    resp = ProxyClient.SendAsync(reqMsg).GetAwaiter().GetResult();
-                    if (resp.Headers.TryGetValues("Set-Cookie", out var scVals))
+                    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(publicListing ? 8 : 90));
+                    resp = ProxyClient.SendAsync(reqMsg, timeout.Token).GetAwaiter().GetResult();
+                    if (!publicListing && resp.Headers.TryGetValues("Set-Cookie", out var scVals))
                     {
                         cookies.AddRange(scVals);
                     }
                     int code = (int)resp.StatusCode;
-                    if ((code == 301 || code == 302 || code == 303 || code == 307 || code == 308) && resp.Headers.Location != null)
+                    if (!publicListing && (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) && resp.Headers.Location != null)
                     {
                         var nextUri = resp.Headers.Location.IsAbsoluteUri
                             ? resp.Headers.Location

@@ -525,7 +525,7 @@
       try {
         const res = await fetch(url, {
           method, headers: opts.headers || {}, credentials: 'omit', redirect: 'error',
-          ...(typeof AbortSignal?.timeout === 'function' ? { signal: AbortSignal.timeout(8000) } : {})
+          ...(typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function' ? { signal: AbortSignal.timeout(8000) } : {})
         });
         return { ok: res.ok, status: res.status, json: await res.json() };
       } catch (_) { return { ok: false }; }
@@ -534,7 +534,7 @@
     // 1. Native macOS WKWebView bridge (bypasses CORS & captures Set-Cookie natively)
     if (typeof window !== 'undefined' && typeof window.__XIANBAO_NATIVE_FETCH__ === 'function') {
       try {
-        const nat = await window.__XIANBAO_NATIVE_FETCH__({ url, method, headers, body });
+        const nat = await window.__XIANBAO_NATIVE_FETCH__({ url, method, headers, body, publicListing: Boolean(opts.publicListing) });
         if (nat && nat.ok !== undefined) {
           let json = null;
           try { json = JSON.parse(nat.text || '{}'); } catch (_) {}
@@ -556,7 +556,7 @@
         const proxyRes = await fetch('/api/platform/proxy', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ url, method, headers, body })
+          body: JSON.stringify({ url, method, headers, body, publicListing: Boolean(opts.publicListing) })
         });
         if (proxyRes.ok) {
           const data = await proxyRes.json();
@@ -577,7 +577,8 @@
     // 3. Direct fetch (Node.js runtime or permissive WebView)
     if (typeof fetch === 'function') {
       try {
-        const fetchOpts = { method, headers };
+        const fetchOpts = { method, headers, ...(opts.publicListing ? { redirect: 'error', credentials: 'omit',
+          ...(typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function' ? { signal: AbortSignal.timeout(8000) } : {}) } : {}) };
         if (body && method !== 'GET' && method !== 'HEAD') {
           fetchOpts.body = body;
         }
@@ -1061,6 +1062,94 @@
   }
 
   const xianyuUid = value => String(value || '').replace(/@goofish$/i, '');
+
+  function listingStock(...sources) {
+    const asNumber = v => {
+      if (typeof v !== 'number' && (typeof v !== 'string' || !/^\d+$/.test(v.trim()))) return null;
+      const n = Number(v);
+      return Number.isSafeInteger(n) && n >= 0 ? n : null;
+    };
+    const fields = ['sellableQuantity', 'availableQuantity', 'quantity', 'stockQuantity', 'stock', 'inventory', 'itemQuantity', 'totalQuantity', 'skuStock', 'skuQuantity'];
+    for (const data of sources) {
+      if (!data || typeof data !== 'object') continue;
+      for (const k of fields) {
+        const n = asNumber(data[k]);
+        if (n !== null) return n;
+      }
+      const variants = data.skuList || data.skuInfoList;
+      if (Array.isArray(variants) && variants.length) {
+        const values = variants.map(s => fields.map(k => asNumber(s?.[k])).find(n => n !== null));
+        if (values.every(v => v !== undefined)) return asNumber(values.reduce((a, b) => a + b, 0));
+      }
+    }
+    return null;
+  }
+
+  function transferSource(platform, input) {
+    const raw = String(input || '').match(/https:\/\/[^\s<>"“”。，、]+/i)?.[0];
+    let u;
+    try { u = new URL(raw); } catch (_) { return null; }
+    if (u.port || u.username || u.password || u.protocol !== 'https:') return null;
+    const host = u.hostname;
+    const path = u.pathname;
+    let itemId, base;
+    if (platform === 'taobao' && ['item.taobao.com', 'detail.tmall.com'].includes(host) && path === '/item.htm') {
+      itemId = u.searchParams.get('id'); base = `https://${host}/item.htm?id=`;
+    } else if (platform === 'pdd' && ['mobile.yangkeduo.com', 'mobile.pinduoduo.com'].includes(host) && path === '/goods.html') {
+      itemId = u.searchParams.get('goods_id'); base = `https://${host}/goods.html?goods_id=`;
+    } else if (platform === 'alibaba' && host === 'detail.1688.com') {
+      itemId = path.match(/^\/offer\/(\d+)\.html$/)?.[1]; base = 'https://detail.1688.com/offer/';
+    } else if (platform === 'curio' && ['www.goofish.com', 'goofish.com'].includes(host) && /^\/item\/?$/.test(path)) {
+      itemId = u.searchParams.get('id'); base = 'https://www.goofish.com/item?id=';
+    }
+    if (!itemId || !/^\d{5,24}$/.test(itemId)) return null;
+    return { platform, itemId, url: base + itemId + (platform === 'alibaba' ? '.html' : '') };
+  }
+
+  function publicListingData(html) {
+    const decode = value => String(value || '').replace(/&#(x[\da-f]+|\d+);|&(amp|quot|apos|lt|gt|nbsp);/gi, (all, number, named) => {
+      if (named) return { amp: '&', quot: '"', apos: "'", lt: '<', gt: '>', nbsp: ' ' }[named.toLowerCase()] || all;
+      const n = number[0].toLowerCase() === 'x' ? parseInt(number.slice(1), 16) : Number(number);
+      return n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : all;
+    }).trim();
+    const doc = String(html || '').slice(0, 3000000);
+    const attrs = tag => Object.fromEntries(Array.from(tag.matchAll(/([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g),
+      m => [m[1].toLowerCase(), decode(m[2] ?? m[3] ?? m[4])]));
+    const candidates = [];
+    for (const m of doc.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)) {
+      if (attrs(m[1]).type !== 'application/ld+json') continue;
+      try {
+        const root = JSON.parse(m[2]);
+        for (const node of Array.isArray(root) ? root : root?.['@graph'] || [root]) {
+          if (node && [node['@type']].flat().some(t => /(?:^|\/)Product$/i.test(t))) candidates.push(node);
+        }
+      } catch (_) {}
+    }
+    const og = Object.create(null);
+    for (const m of doc.matchAll(/<meta\b[^>]*>/gi)) {
+      const a = attrs(m[0]);
+      if (a.property || a.name) og[a.property || a.name] = a.content;
+    }
+    if (candidates.length !== 1 && (candidates.length > 1 || og['og:type'] !== 'product')) return null;
+    const item = candidates[0] || {};
+    const title = decode(item.name || og['og:title']);
+    if (!title || /^(淘宝网|天猫|拼多多|1688|闲鱼|访问验证|安全验证|登录)(?:\s*[-–—|].*)?$/i.test(title)) return null;
+    const offer = Array.isArray(item.offers) ? item.offers[0] : item.offers;
+    const rawPic = [item.image].flat()[0];
+    const img = String(rawPic?.url || rawPic || og['og:image'] || '').replace(/^\/\//, 'https://');
+    const price = Number(offer?.price ?? offer?.lowPrice ?? og['product:price:amount']);
+    return { title, description: decode(item.description || og['og:description']),
+      picUrl: /^https:\/\//i.test(img) ? img : '', price: Number.isFinite(price) && price > 0 ? price : null };
+  }
+
+  async function collectTransferSource(platform, input) {
+    const source = transferSource(platform, input);
+    if (!source) return { ok: false, error: '请在来源平台打开分享链接，再复制带商品编号的完整详情网址' };
+    const out = await requestRemote({ url: source.url, publicListing: true, headers: { Accept: 'text/html' } });
+    const data = out.ok && publicListingData(out.text);
+    if (!data) return { ok: false, source, error: '来源平台未返回可读取的商品详情。淘宝可从已同步商品选取；也可从原详情页复制资料。' };
+    return { ok: true, source: { ...source, ...data } };
+  }
 
   function readXianyuIncomingMessages(conversations, ownId) {
     if (!ownId) return [];
@@ -1587,6 +1676,8 @@
     });
   }
 
+  const stockProbe = new Map();
+
   async function fetchShopRemoteData(shop) {
     const platform = shop && shop.platform === 'taobao' ? 'taobao' : 'xianyu';
     let cookies = String((shop && shop.cookies) || '');
@@ -1744,32 +1835,28 @@
     });
     cookies = itemsRes.cookies;
 
-    let selfItemsRes = { data: {} };
-    const primaryCardList = [...((itemsRes.data && (itemsRes.data.cardList || itemsRes.data.itemList || itemsRes.data.items)) || [])];
-    if (platform === 'xianyu' && itemsRes.data && itemsRes.data.nextPage) {
-      const page2Res = await callMtopApi({
+    const catalog = data => [data?.cardList, data?.itemList, data?.items].find(Array.isArray);
+    let catalogData = itemsRes.data;
+    let catalogOk = itemsRes.ok && Boolean(catalog(catalogData));
+    const primaryCardList = catalogOk ? [...catalog(catalogData)] : [];
+    const nextPage = data => [true, 'true', 1, '1'].includes(data?.nextPage ?? data?.hasMore);
+    for (let page = 2; catalogOk && nextPage(catalogData) && page <= 20; page++) {
+      const next = await callMtopApi({
         platform,
         api: itemApi,
         version: '1.0',
         method: 'POST',
-        data: { needGroupInfo: false, pageNumber: 2, pageSize: 20, userId: resolvedUserId },
+        data: { needGroupInfo: false, pageNumber: page, pageSize: 20, userId: resolvedUserId,
+          nextPageModel: catalogData.nextPageModel, nextPageNum: catalogData.nextPageNum },
         cookies
       });
-      cookies = page2Res.cookies || cookies;
-      const page2Cards = (page2Res.data && (page2Res.data.cardList || page2Res.data.itemList || page2Res.data.items)) || [];
-      primaryCardList.push(...page2Cards);
+      cookies = next.cookies || cookies;
+      catalogData = next.data;
+      catalogOk = next.ok && Boolean(catalog(catalogData));
+      if (catalogOk) primaryCardList.push(...catalog(catalogData));
     }
-    if (platform === 'xianyu' && primaryCardList.length === 0) {
-      selfItemsRes = await callMtopApi({
-        platform,
-        api: 'mtop.idle.user.page.my.item.list',
-        version: '1.0',
-        method: 'POST',
-        data: { pageNumber: 1, pageSize: 20, userId: resolvedUserId },
-        cookies
-      });
-      cookies = selfItemsRes.cookies;
-    }
+    const remoteItemsComplete = platform === 'xianyu' && catalogOk &&
+      [false, 'false', 0, '0'].includes(catalogData.nextPage ?? catalogData.hasMore);
 
     // The Xianyu bought list contains purchases, not orders placed with this seller.
     let ordersRes = { data: {} };
@@ -1839,11 +1926,7 @@
 
     const remoteItems = [];
     const seenItemIds = new Set();
-    const rawItemList = [
-      ...primaryCardList,
-      ...((selfItemsRes.data && (selfItemsRes.data.cardList || selfItemsRes.data.itemList || selfItemsRes.data.items)) || [])
-    ];
-    for (const it of rawItemList) {
+    for (const it of primaryCardList) {
       const d = it.cardData || it;
       if (!d) continue;
       const detailParams = d.detailParams || {};
@@ -1876,7 +1959,7 @@
           title: String(d.title || d.itemTitle || detailParams.title || ''),
           price: parsedPrice,
           originalPrice: parsedOriginalPrice,
-          stock: Number(d.quantity != null ? d.quantity : (d.stock != null ? d.stock : 1)),
+          stock: listingStock(d, d.itemPriceDTO, d.itemStockDTO, detailParams, detailParams.itemStockDTO),
           sales: Number(d.soldCount || d.totalSoldQuantity || wantCnt || 0),
           wantCnt,
           browseCnt: 0,
@@ -1889,35 +1972,37 @@
       }
     }
 
-    if (platform === 'xianyu' && remoteItems.length > 0) {
-      for (const item of remoteItems.slice(0, 12)) {
-        try {
-          const detRes = await callMtopApi({
-            platform: 'xianyu',
-            api: 'mtop.taobao.idle.awesome.detail',
-            version: '1.0',
-            method: 'GET',
-            data: { itemId: item.xianyuItemId },
-            cookies
+    const missingStock = remoteItems.filter(it => it.stock === null);
+    if (platform === 'xianyu' && missingStock.length && resolvedUserId) {
+      const auth = extractProfileFromCookies(cookies, platform);
+      const authKey = md5Hex(auth.cookieMap.cookie2 || auth.cookieMap.sgcookie || '');
+      const cursor = stockProbe.get(resolvedUserId) || { offset: 0 };
+      const blocked = cursor.authKey === authKey && Date.now() < (cursor.until || 0);
+      let reason = auth.userId && auth.userId !== resolvedUserId ? '库存授权账号不匹配'
+        : blocked ? cursor.reason : '平台未返回库存';
+      if (!blocked && auth.hasSession && auth.userId === resolvedUserId) {
+        for (let n = 0; n < Math.min(8, missingStock.length); n++) {
+          const item = missingStock[(cursor.offset + n) % missingStock.length];
+          const detail = await callMtopApi({
+            platform, api: 'mtop.idle.pc.idleitem.editDetail', version: '1.0', method: 'POST',
+            data: { itemId: item.xianyuItemId }, cookies,
+            query: { accountSite: 'xianyu', sessionOption: 'AutoLoginOnly' }
           });
-          if (detRes && detRes.ok && detRes.data && detRes.data.itemDO) {
-            const itemDO = detRes.data.itemDO;
-            if (itemDO.quantity != null) item.stock = Number(itemDO.quantity);
-            if (itemDO.soldPrice != null) item.price = Number(itemDO.soldPrice);
-            if (itemDO.originalPrice != null && Number(itemDO.originalPrice) > 0) {
-              item.originalPrice = Number(itemDO.originalPrice);
-            }
-            if (itemDO.desc) item.desc = String(itemDO.desc);
-            if (itemDO.title) item.title = String(itemDO.title);
-            if (itemDO.wantCnt != null) item.wantCnt = Number(itemDO.wantCnt);
-            if (itemDO.browseCnt != null) item.browseCnt = Number(itemDO.browseCnt);
-            if (itemDO.gmtCreate) item.gmtCreate = String(itemDO.gmtCreate);
-            if (Array.isArray(itemDO.imageInfos) && itemDO.imageInfos[0] && itemDO.imageInfos[0].url) {
-              item.picUrl = String(itemDO.imageInfos[0].url).replace(/^http:\/\//i, 'https://');
-            }
+          const data = detail.data;
+          if (detail.ok && String(data.itemId || '') === item.xianyuItemId) {
+            item.stock = listingStock(data.itemStockDTO, data.itemPriceDTO, data);
+            if (data.itemTextDTO?.desc) item.desc = String(data.itemTextDTO.desc);
           }
-        } catch (_) {}
+          if (!detail.ok && /SESSION_EXPIRED|USER_VALIDATE|RGV|LOGIN/i.test((detail.ret || []).join(' '))) {
+            reason = '库存接口要求更新店铺授权';
+            Object.assign(cursor, { authKey, until: Date.now() + 60000, reason });
+            break;
+          }
+        }
+        cursor.offset = (cursor.offset + 8) % missingStock.length;
+        stockProbe.set(resolvedUserId, cursor);
       }
+      for (const item of missingStock) if (item.stock === null) item.stockSyncError = reason;
     }
 
     const itemTitleById = new Map();
@@ -2010,12 +2095,20 @@
       });
       if (prodApiRes.json && prodApiRes.json.data && Array.isArray(prodApiRes.json.data.list)) {
         for (const p of prodApiRes.json.data.list) {
+          const listingId = String(p.item_id || p.xianyu_item_id || '');
+          if (!listingId) continue;
+          const stock = listingStock(p);
+          const existing = remoteItems.find(item => item.xianyuItemId === listingId);
+          if (existing) {
+            if (existing.stock === null && stock !== null) existing.stock = stock;
+            continue;
+          }
           remoteItems.push({
             platform,
-            xianyuItemId: String(p.product_id || p.item_id || ''),
+            xianyuItemId: listingId,
             title: String(p.title || ''),
             price: Number(p.price ? p.price / 100 : 0),
-            stock: Number(p.stock || 0),
+            stock,
             sales: Number(p.sales || 0)
           });
         }
@@ -2075,6 +2168,7 @@
       remoteProfile,
       profileAuthenticated: profileRes.ok || Boolean(cookieProfile.hasSession && (cookieProfile.nick || cookieProfile.userId)),
       remoteItems,
+      remoteItemsComplete,
       remoteOrders,
       remoteRefunds,
       imConnected: Boolean(imOrdersRes.connected && (!shopIntendedUid || xianyuUid(imOrdersRes.regUid) === shopIntendedUid)),
@@ -2252,6 +2346,8 @@
     sendBuyerMessage,
     readXianyuIncomingMessages,
     fetchShopRemoteData,
+    transferSource,
+    collectTransferSource,
     deliverRemoteOrder,
     polishRemoteProduct,
     updateRemoteProduct,

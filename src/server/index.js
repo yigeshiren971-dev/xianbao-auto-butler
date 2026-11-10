@@ -75,29 +75,31 @@ const server = http.createServer((req, res) => {
   if (req.method === 'POST' && url.pathname === '/api/platform/proxy') {
     readJsonBody(req).then(async parsed => {
       let targetUrl = String(parsed.url || '');
-      if (!/^https:\/\/([a-z0-9.-]+\.)?(goofish\.com|taobao\.com|goofish\.pro|alibaba\.com)\//i.test(targetUrl)) {
+      const publicUrl = parsed.publicListing === true && ['taobao', 'pdd', 'alibaba', 'curio']
+        .map(platform => Platform.transferSource(platform, targetUrl)).find(s => s?.url === targetUrl);
+      if (parsed.publicListing ? !publicUrl : !/^https:\/\/([a-z0-9.-]+\.)?(goofish\.com|taobao\.com|goofish\.pro|alibaba\.com)\//i.test(targetUrl)) {
         return sendJson(res, 400, { ok: false, error: 'Unsupported target host' });
       }
-      let method = (parsed.method || 'GET').toUpperCase();
+      let method = publicUrl ? 'GET' : (parsed.method || 'GET').toUpperCase();
       const headers = Object.assign({
         'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'
-      }, parsed.headers || {});
+      }, publicUrl ? { Accept: 'text/html' } : parsed.headers || {});
       let body = parsed.body;
       const setCookies = [];
       let r = null;
       for (let hop = 0; hop < 5; hop++) {
-        const fetchOpts = { method, headers, redirect: 'manual' };
+        const fetchOpts = { method, headers, redirect: 'manual', ...(publicUrl ? { signal: AbortSignal.timeout(8000) } : {}) };
         if (body && method !== 'GET' && method !== 'HEAD') {
           fetchOpts.body = body;
         }
         r = await fetch(targetUrl, fetchOpts);
         const hopCookies = typeof r.headers.getSetCookie === 'function' ? r.headers.getSetCookie() : [];
-        if (hopCookies.length) {
+        if (hopCookies.length && !publicUrl) {
           setCookies.push(...hopCookies);
           headers.Cookie = Platform.mergeCookies(headers.Cookie || '', hopCookies);
         }
         const loc = r.headers.get('location');
-        if ([301, 302, 303, 307, 308].includes(r.status) && loc) {
+        if (!publicUrl && [301, 302, 303, 307, 308].includes(r.status) && loc) {
           targetUrl = new URL(loc, targetUrl).toString();
           method = 'GET';
           body = null;
@@ -145,7 +147,7 @@ const server = http.createServer((req, res) => {
         id: shop.id,
         cookies: remote.cookies,
         remoteProfile: remote.remoteProfile,
-        remoteItems: remote.remoteItems,
+        remoteItems: remote.remoteItems, remoteItemsComplete: remote.remoteItemsComplete,
         remoteOrders: remote.remoteOrders
       });
       persistState();

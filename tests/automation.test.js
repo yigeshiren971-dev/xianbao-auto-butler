@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const vm = require('node:vm');
 const { test } = require('node:test');
 const Engine = require('../src/core/engine');
 const Connector = require('../src/core/platform-connector');
@@ -18,6 +19,109 @@ const fixture = () => {
   state.sales.products.push(product);
   return { state, shop, product };
 };
+
+function connectorWith(fetch) {
+  const sandbox = { module: { exports: {} }, fetch, URL, URLSearchParams };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../src/core/platform-connector.js'), 'utf8'), sandbox);
+  return sandbox.module.exports;
+}
+
+test('collects real product metadata and refuses a login page or an unrelated URL', async () => {
+  const payload = '<script type="application/ld+json">{"@type":"Product","name":"原标题 &amp; 商品","description":"原描述","offers":{"price":"19.80"},"image":["https://images.example.test/a.png"]}</script>';
+  let calls = 0;
+  const connector = connectorWith(async (url, opts) => {
+    calls++;
+    assert.equal(url, 'https://item.taobao.com/item.htm?id=123456789012');
+    assert.equal(opts.credentials, 'omit');
+    assert.equal(opts.redirect, 'error');
+    return { ok: true, status: 200, text: async () => calls === 1 ? payload : '<title>登录 - 淘宝</title>' };
+  });
+  assert.equal((await connector.collectTransferSource('taobao', 'https://item.taobao.com.evil.test/item.htm?id=123456789012')).ok, false);
+  assert.equal(calls, 0);
+  const source = await connector.collectTransferSource('taobao', '商品分享 https://item.taobao.com/item.htm?id=123456789012&token=drop');
+  assert.equal(source.ok, true);
+  assert.equal(source.source.title, '原标题 & 商品');
+  assert.equal(source.source.price, 19.8);
+  const blocked = await connector.collectTransferSource('taobao', source.source.url);
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.source.itemId, '123456789012');
+});
+
+test('uses seller quantities, preserves zero, and never fills missing inventory with one', async () => {
+  const connector = connectorWith(async (url, opts) => {
+    const api = new URL(url).pathname.split('/')[2];
+    const data = opts.body ? JSON.parse(new URLSearchParams(opts.body).get('data')) : {};
+    let response = { ret: ['FAIL_SYS_API_NOT_FOUNDED'] };
+    if (api === 'mtop.idle.web.xyh.item.list') {
+      response = { ret: ['SUCCESS'], data: { nextPage: data.pageNumber === 1, cardList: data.pageNumber === 1 ?
+        [{ cardData: { itemId: '32101', title: 'A', quantity: 0 } }, { itemId: '32102', title: 'B', detailParams: { stock: '15' } }] :
+        [{ itemId: '32103', title: 'C' }, { itemId: '32104', title: 'D', skuList: [{ stock: 0 }, { stock: 7 }] }, { itemId: '32105', title: 'E' }] } };
+    } else if (api === 'mtop.idle.pc.idleitem.editDetail' && data.itemId === '32103') {
+      response = { ret: ['SUCCESS'], data: { itemId: data.itemId, itemPriceDTO: { quantity: '23' } } };
+    } else if (api === 'mtop.idle.pc.idleitem.editDetail') {
+      response = { ret: ['FAIL_SYS_SESSION_EXPIRED'] };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify(response) };
+  });
+  const remote = await connector.fetchShopRemoteData({ sellerId: '121', platform: 'xianyu', cookies: 'unb=121;cookie2=test;_m_h5_tk=token_100' });
+  assert.equal(remote.remoteItemsComplete, true);
+  assert.deepEqual(Array.from(remote.remoteItems, p => p.stock), [0, 15, 23, 7, null]);
+  assert.match(remote.remoteItems[4].stockSyncError, /授权/);
+
+  const { state, shop } = fixture();
+  Engine.dispatch(state, 'shop.sync', { id: shop.id, remoteItems: remote.remoteItems });
+  const known = state.sales.products.find(p => p.xianyuItemId === '32103');
+  const unknown = state.sales.products.find(p => p.xianyuItemId === '32105');
+  assert.equal(known.stock, 23);
+  assert.equal(unknown.stock, null);
+  Engine.dispatch(state, 'shop.sync', { id: shop.id, remoteItems: [{ itemId: '32103', stock: '' }] });
+  assert.equal(known.stock, 23);
+  assert.match(known.stockSyncError, /库存/);
+  assert.equal(unknown.online, true, 'partial sync must not mark missing items offline');
+  Engine.dispatch(state, 'shop.sync', { id: shop.id, remoteItemsComplete: true, remoteItems: [] });
+  assert.equal(unknown.online, false, 'explicitly complete catalog may mark listings offline');
+});
+
+test('transfer drafts cannot ship, and only a bound paid target listing may use the selected card or text', async () => {
+  const { state, shop } = fixture();
+  const kind = Engine.dispatch(state, 'kami.kind.create', { name: '真实卡种测试', type: 'fixed' }).kind;
+  Engine.dispatch(state, 'kami.stock.import', { kindId: kind.id, rawText: 'TESTCARD TESTPASS' });
+  const add = (number, settings = {}) => Engine.dispatch(state, 'service.transfer.create', {
+    source: { platform: 'taobao', itemId: '1000' + number, title: '源商品 ' + number }, price: 20, shopId: shop.id, ...settings
+  });
+  assert.equal(add(1, { fulfillment: 'kind' }).ok, false);
+  assert.equal(add(1, { fulfillment: 'text' }).ok, false);
+  const card = add(2, { fulfillment: 'kind', kindId: kind.id });
+  const text = add(3, { fulfillment: 'text', fixedText: '交付口令', requireBuyerConfirmation: true });
+  const manual = add(4);
+  assert.equal(card.product.kindId, '');
+  assert.equal(card.product.online, false);
+  assert.equal(state.kami.consignRules.length, 0);
+  assert.equal(Engine.dispatch(state, 'order.create', { productId: card.product.id, buyerNick: '测试买家' }).autoDelivery.ok, false);
+  const fallback = Engine.dispatch(state, 'kami.consign.create', { platform: 'xianyu', productId: '', contentMode: 'text', fixedText: '不能提前发货' });
+  assert.equal(fallback.ok, true);
+  const items = [2, 3, 4].map(n => ({ itemId: '2100' + n, title: '闲鱼实际商品 ' + n, stock: 10 }));
+  const order = n => ({ orderNo: 'TEST-SALE-' + n, xianyuItemId: '2100' + n, sellerUserId: shop.sellerId, status: 'pending_ship', quantity: 1 });
+  assert.equal(Engine.dispatch(state, 'shop.sync', { id: shop.id, remoteItems: items, remoteOrders: [order(2)] }).autoDeliveredOrders, 0);
+  const bind = (record, num) => {
+    const product = state.sales.products.find(p => p.xianyuItemId === '2100' + num);
+    const out = Engine.dispatch(state, 'service.transfer.bindPublished', { id: record.transfer.id, productId: product.id });
+    assert.equal(out.ok, true);
+    return out.product;
+  };
+  assert.equal(Engine.dispatch(state, 'service.transfer.bindPublished', { id: card.transfer.id, productId: card.product.id }).ok, false);
+  const boundCard = bind(card, 2);
+  const boundText = bind(text, 3);
+  bind(manual, 4);
+  const res = Engine.dispatch(state, 'shop.sync', { id: shop.id, remoteOrders: [order(2), order(3), order(4)] });
+  assert.equal(res.autoDeliveredOrders, 1);
+  assert.match(res.autoDeliveredList[0].message, /TESTCARD/);
+  assert.equal(boundCard.stock, 10, 'platform inventory is not decremented locally by delivery');
+  const textOrder = state.sales.orders.find(o => o.productId === boundText.id);
+  assert.equal(textOrder.status, 'pending_ship');
+  assert.ok(textOrder.buyerConfirmation);
+  assert.equal(state.sales.orders.find(o => o.orderNo === 'TEST-SALE-4').status, 'pending_ship');
+});
 
 test('buyer confirmation page does not release goods on GET, but explicit POST releases exactly once', async t => {
   const { state, shop, product } = fixture();

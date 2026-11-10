@@ -61,7 +61,7 @@ switch (cmd) {
         id: shop.id,
         cookies: rem.cookies,
         remoteProfile: rem.remoteProfile,
-        remoteItems: rem.remoteItems,
+        remoteItems: rem.remoteItems, remoteItemsComplete: rem.remoteItemsComplete,
         remoteOrders: rem.remoteOrders
       });
       console.log(JSON.stringify({ ...out, mtopToken: rem.remoteProfile.mtopToken }, null, 2));

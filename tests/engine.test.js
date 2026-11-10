@@ -523,15 +523,14 @@ const Platform = require('../src/core/platform-connector');
   const afSave = Engine.dispatch(st, 'refund.autoConfig.save', { name: '未发货秒退', maxAmount: 88 });
   assert.strictEqual(afSave.ok, true);
   const tfCreate = Engine.dispatch(st, 'service.transfer.create', {
-    sourcePlatform: 'pdd',
-    url: 'https://mobile.yangkeduo.com/goods.html',
-    title: '拼多多采集自动发卡商品',
+    source: { platform: 'pdd', itemId: '10987654321', url: 'https://mobile.yangkeduo.com/goods.html?goods_id=10987654321', title: '来源商品原标题' },
     price: 9.9,
-    shopId: createdXy.shop.id,
-    kindId: k1.id
+    shopId: createdXy.shop.id
   });
   assert.strictEqual(tfCreate.ok, true);
   assert.strictEqual(st.sales.transfers.length, 1);
+  assert.strictEqual(tfCreate.product.online, false);
+  assert.strictEqual(tfCreate.product.kindId, '');
   const fmRec = Engine.dispatch(st, 'common.forms.record', { direction: 'export', module: '订单导出', count: 5 });
   assert.strictEqual(fmRec.ok, true);
   const accSave = Engine.dispatch(st, 'settings.account.save', { username: 'kefu_main', role: '值班客服' });

@@ -3,6 +3,7 @@ import WebKit
 
 class RedirectCookieCollector: NSObject, URLSessionTaskDelegate {
     var collectedCookies: [String] = []
+    var publicListing = false
     private let lock = NSLock()
 
     func harvestCookies(from response: HTTPURLResponse?, url: URL?) {
@@ -35,6 +36,10 @@ class RedirectCookieCollector: NSObject, URLSessionTaskDelegate {
         newRequest request: URLRequest,
         completionHandler: @escaping (URLRequest?) -> Void
     ) {
+        if publicListing {
+            completionHandler(nil)
+            return
+        }
         harvestCookies(from: response, url: task.originalRequest?.url)
         var nextReq = request
         nextReq.httpShouldHandleCookies = false
@@ -106,7 +111,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
                     url: opts.url || '',
                     method: opts.method || 'GET',
                     headers: opts.headers || {},
-                    body: opts.body || ''
+                    body: opts.body || '',
+                    publicListing: opts.publicListing === true
                 });
             });
         };
@@ -369,26 +375,33 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
         let method = (dict["method"] as? String) ?? "GET"
         let headers = (dict["headers"] as? [String: String]) ?? [:]
         let bodyStr = (dict["body"] as? String) ?? ""
+        let publicListing = (dict["publicListing"] as? Bool) == true
+        if publicListing && !Self.isPublicListingURL(url) {
+            sendBridgeResponse(reqId: reqId, payload: ["ok": false, "status": 400])
+            return
+        }
 
         var request = URLRequest(url: url)
-        request.httpMethod = method
+        request.httpMethod = publicListing ? "GET" : method
+        if publicListing { request.timeoutInterval = 8 }
         request.httpShouldHandleCookies = false
-        for (k, v) in headers {
+        for (k, v) in (publicListing ? ["Accept": "text/html"] : headers) {
             request.setValue(v, forHTTPHeaderField: k)
         }
-        if !bodyStr.isEmpty && method != "GET" && method != "HEAD" {
+        if !publicListing && !bodyStr.isEmpty && method != "GET" && method != "HEAD" {
             request.httpBody = bodyStr.data(using: .utf8)
         }
 
         let collector = RedirectCookieCollector()
+        collector.publicListing = publicListing
         let session = URLSession(configuration: .ephemeral, delegate: collector, delegateQueue: nil)
         session.dataTask(with: request) { [weak self] data, response, error in
             let httpResp = response as? HTTPURLResponse
-            collector.harvestCookies(from: httpResp, url: url)
+            if !publicListing { collector.harvestCookies(from: httpResp, url: url) }
             let status = httpResp?.statusCode ?? 0
             let text = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
             let payload: [String: Any] = [
-                "ok": (status >= 200 && status < 400 && error == nil),
+                "ok": (status >= 200 && status < (publicListing ? 300 : 400) && error == nil),
                 "status": status,
                 "text": text,
                 "setCookies": collector.collectedCookies
@@ -396,6 +409,20 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
             self?.sendBridgeResponse(reqId: reqId, payload: payload)
             session.finishTasksAndInvalidate()
         }.resume()
+    }
+
+    private static func isPublicListingURL(_ url: URL) -> Bool {
+        let hosts = ["item.taobao.com", "detail.tmall.com", "mobile.yangkeduo.com", "mobile.pinduoduo.com", "detail.1688.com", "www.goofish.com"]
+        return url.scheme == "https" && hosts.contains(url.host ?? "") && url.user == nil && url.password == nil && url.port == nil
+    }
+
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                 for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if webView == self.webView, navigationAction.targetFrame == nil, navigationAction.navigationType == .linkActivated,
+           let url = navigationAction.request.url, url.scheme == "https", url.host == "www.goofish.com", url.path == "/publish" {
+            NSWorkspace.shared.open(url)
+        }
+        return nil
     }
 
     private func startQrSession(reqId: String, platform: String, urlStr: String) {

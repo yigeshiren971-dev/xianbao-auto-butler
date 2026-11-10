@@ -42,6 +42,22 @@
           if (!parsed.sales.addresses) parsed.sales.addresses = [];
           if (!parsed.sales.autoRefundRules) parsed.sales.autoRefundRules = [];
           if (!parsed.sales.transfers) parsed.sales.transfers = [];
+          for (const record of parsed.sales.transfers) {
+            if (record.status !== 'success' || record.targetItemId) continue;
+            const product = parsed.sales.products.find(p => p.id === record.productId && !p.xianyuItemId);
+            if (product) Object.assign(product, { transferDraft: record.id, online: false, listType: 'drafts' });
+            record.status = 'legacy';
+          }
+          for (const product of parsed.sales.products) {
+            const source = !product.xianyuItemId && /^(TAOBAO|PDD|ALIBABA|CURIO)采集商品-\d{4}$/.exec(product.title);
+            if (!source || product.transferDraft) continue;
+            const record = parsed.sales.transfers.find(t => t.productId === product.id) || {
+              id: 'legacy-transfer-' + product.id, productId: product.id, title: product.title,
+              sourcePlatform: source[1].toLowerCase(), targetShopId: product.shopId, status: 'legacy'
+            };
+            if (!parsed.sales.transfers.includes(record)) parsed.sales.transfers.push(record);
+            Object.assign(product, { transferDraft: record.id, online: false, listType: 'drafts' });
+          }
           if (!parsed.common.worryFree) parsed.common.worryFree = initTpl.common.worryFree;
           if (!parsed.common.forms) parsed.common.forms = [];
           if (!parsed.common.accounts) parsed.common.accounts = [];
@@ -71,6 +87,9 @@
   let searchQuery = '';
   let activeModal = null;
   let editingShopId = '';
+  let transferDraft = {};
+  let transferReading = false;
+  let bindingTransferId = '';
   let editingProductId = '';
   let editingKindId = '';
   let editingConsignId = '';
@@ -289,7 +308,7 @@
           { id: 'taobao', label: '淘宝搬家' },
           { id: 'pdd', label: '拼多多搬家' },
           { id: 'alibaba', label: '1688搬家' },
-          { id: 'curio', label: '闲鱼文玩搬家' }
+          { id: 'curio', label: '闲鱼商品搬家' }
         ]
       };
     }
@@ -630,7 +649,7 @@
       appSecret: qrModalState.appSecret,
       mtopToken: (remote.remoteProfile && remote.remoteProfile.mtopToken) || '',
       remoteProfile: remote.remoteProfile,
-      remoteItems: remote.remoteItems,
+      remoteItems: remote.remoteItems, remoteItemsComplete: remote.remoteItemsComplete,
       remoteOrders: remote.remoteOrders,
       remoteRefunds: remote.remoteRefunds
     });
@@ -692,7 +711,7 @@
               id: s.id,
               cookies: (!s.sellerId || !rem.authenticatedUserId || String(s.sellerId) === String(rem.authenticatedUserId)) ? rem.cookies : s.cookies,
               remoteProfile: rem.remoteProfile,
-              remoteItems: rem.remoteItems,
+              remoteItems: rem.remoteItems, remoteItemsComplete: rem.remoteItemsComplete,
               remoteOrders: rem.remoteOrders,
               remoteRefunds: rem.remoteRefunds
             });
@@ -725,7 +744,7 @@
       id: shop.id,
       cookies: (!shop.sellerId || !rem.authenticatedUserId || String(shop.sellerId) === String(rem.authenticatedUserId)) ? rem.cookies : shop.cookies,
       remoteProfile: rem.remoteProfile,
-      remoteItems: rem.remoteItems,
+      remoteItems: rem.remoteItems, remoteItemsComplete: rem.remoteItemsComplete,
       remoteOrders: rem.remoteOrders,
       remoteRefunds: rem.remoteRefunds
     });
@@ -765,7 +784,7 @@
               cookies: rem.cookies || harv.cookies,
               mtopToken: (rem.remoteProfile && rem.remoteProfile.mtopToken) || '',
               remoteProfile: rem.remoteProfile,
-              remoteItems: rem.remoteItems,
+              remoteItems: rem.remoteItems, remoteItemsComplete: rem.remoteItemsComplete,
               remoteOrders: rem.remoteOrders,
               remoteRefunds: rem.remoteRefunds
             });
@@ -790,7 +809,7 @@
               id: s.id,
               cookies: (!s.sellerId || !rem.authenticatedUserId || String(s.sellerId) === String(rem.authenticatedUserId)) ? (rem.cookies || s.cookies) : s.cookies,
               remoteProfile: rem.remoteProfile,
-              remoteItems: rem.remoteItems,
+              remoteItems: rem.remoteItems, remoteItemsComplete: rem.remoteItemsComplete,
               remoteOrders: rem.remoteOrders,
               remoteRefunds: rem.remoteRefunds
             });
@@ -823,7 +842,7 @@
           const remote = await Platform.fetchShopRemoteData(shop);
           healShopAuthenticatedCookies(remote);
           const snapshot = () => JSON.stringify([
-            state.sales.products.map(p => [p.id, p.title, p.online, p.stock]), state.sales.refunds.map(r => [r.id, r.status, r.latestNotice]),
+            state.sales.products.map(p => [p.id, p.title, p.online, p.stock, p.stockSyncError, Boolean(p.stockSyncedAt)]), state.sales.refunds.map(r => [r.id, r.status, r.latestNotice]),
             state.sales.orders.map(o => [o.id, o.status, o.itemTitle, o.buyerConfirmation?.sentAt, o.buyerConfirmation?.confirmedAt, o.remoteDelivery?.status]),
             Engine.getShopIdentity(shop), shop.imConnected, state.common.automation.activity?.[0]?.at
           ]);
@@ -832,7 +851,7 @@
           shop.imConnected = Boolean(remote.imConnected);
           const synced = Engine.dispatch(state, 'shop.sync', {
             id: shop.id, cookies: ownerMatches ? remote.cookies : shop.cookies,
-            remoteProfile: remote.remoteProfile, remoteItems: remote.remoteItems,
+            remoteProfile: remote.remoteProfile, remoteItems: remote.remoteItems, remoteItemsComplete: remote.remoteItemsComplete,
             remoteOrders: ownerMatches ? remote.remoteOrders : [], remoteRefunds: ownerMatches ? remote.remoteRefunds : []
           });
           if (ownerMatches) {
@@ -1830,6 +1849,12 @@ ${esc(renderedStmt)}
     return state.sales.products.filter(p => p.shopId === shopId && p.online && (!p.listType || p.listType === 'on-sale')).length;
   }
 
+  function renderProductStock(p) {
+    if (p.xianyuItemId && !p.stockSyncedAt) return `<span class="muted" title="${esc(p.stockSyncError || '平台未返回库存')}">待同步</span>${p.stockSyncError?.includes('授权') ? '<div class="cell-meta">请更新店铺授权</div>' : ''}`;
+    if (p.stock == null) return '<span class="muted">待同步</span>';
+    return `<strong>${esc(p.stock)}</strong> 件${p.stockSyncError ? `<div class="cell-meta" title="${esc(p.stockSyncError)}">上次同步值</div>` : ''}`;
+  }
+
   function renderShopIdentity(shop) {
     const { name, nickname, account } = Engine.getShopIdentity(shop);
     const accountLabel = shop.platform === 'taobao' ? '淘宝会员名' : '闲鱼号';
@@ -2179,7 +2204,7 @@ ${esc(renderedStmt)}
                       </td>
                       <td>${esc(shop ? Engine.getShopDisplayName(shop) : '默认店铺')}</td>
                       <td class="price-red">¥${Number(p.price || 0).toFixed(2)}</td>
-                      <td><strong>${p.stock}</strong> 件 / 已售 ${p.sales || 0}</td>
+                      <td>${renderProductStock(p)}<div class="cell-meta">已售 ${esc(p.sales || 0)}</div></td>
                       <td>
                         ${rule ? `
                           <span class="badge green">三段式已配</span>
@@ -2196,11 +2221,13 @@ ${esc(renderedStmt)}
                       </td>
                       <td style="font-size:12px;color:var(--muted)">${esc(p.lastPolishedAt || '—')}</td>
                       <td class="product-configuration">
+                        ${p.transferDraft ? `<button class="link-btn" data-nav="sales:transfer:${esc(state.sales.transfers.find(t => t.id === p.transferDraft)?.sourcePlatform || 'taobao')}">查看搬家记录</button>` : `
                         <button class="link-btn" data-action="config-product-consign" data-id="${p.id}">发货设置</button>
                         ${p.platform !== 'taobao' ? `<button class="link-btn" data-action="config-product-reply" data-id="${esc(p.id)}">智能回复</button>` : ''}
                         <button class="link-btn" data-action="config-product-templates" data-id="${esc(p.id)}">其他模板</button>
                         <button class="link-btn" data-action="product.polishOne" data-id="${p.id}">擦亮</button>
                         <button class="link-btn" data-action="product.remoteOnline" data-id="${p.id}">${p.online ? '下架' : '上架'}</button>
+                        `}
                         <button class="link-btn" data-action="edit-product" data-id="${p.id}">编辑</button>
                         <button class="link-btn danger" data-action="product.delete" data-id="${p.id}">删除</button>
                       </td>
@@ -2612,65 +2639,79 @@ ${esc(renderedStmt)}
   }
 
   // ==================== 销售管理 6：跨平台商品搬家 (transfer: 淘宝/拼多多/1688/文玩) ====================
+
+  const TRANSFER_LABELS = { taobao: '淘宝 / 天猫', pdd: '拼多多', alibaba: '1688', curio: '闲鱼' };
+
   function renderTransfer() {
     const sub = state.meta.activeSubView || 'taobao';
-    const platTitleMap = {
-      taobao: '淘宝/天猫商品一键搬家至闲鱼',
-      pdd: '拼多多商品一键搬家至闲鱼',
-      alibaba: '1688批发商品一键搬家至闲鱼',
-      curio: '闲鱼文玩/卡券商品一键搬家'
-    };
-    const transfers = (state.sales.transfers || []).filter(t => !sub || t.sourcePlatform === sub || sub === 'all');
-
+    const d = transferDraft.platform === sub ? transferDraft : {};
+    const catalogPlatform = { taobao: 'taobao', curio: 'xianyu' }[sub];
+    const sources = catalogPlatform ? state.sales.products.filter(p => p.platform === catalogPlatform && p.xianyuItemId && p.title) : [];
+    const shops = state.sales.shops.filter(s => s.platform === 'xianyu');
+    const rows = state.sales.transfers.filter(t => t.sourcePlatform === sub || sub === 'all');
+    const kinds = state.kami.kinds.filter(k => ['fixed', 'cycle'].includes(k.type));
     return `
-
+      <div class="panel transfer-panel">
+        <div class="panel-header"><div class="panel-title">从${esc(TRANSFER_LABELS[sub] || '来源平台')}搬家到闲鱼</div></div>
+        <p class="field-note">① 采集原标题和资料　② 保存搬家草稿并去闲鱼发布　③ 同步目标店铺，绑定实际在售商品。</p>
+        ${catalogPlatform ? `<div class="form-row">
+          <label for="tf-source-product">从已同步的${esc(TRANSFER_LABELS[sub])}商品选取</label>
+          <select class="field-select" id="tf-source-product"><option value="">${sources.length ? '请选择源商品' : '暂无已同步商品'}</option>
+          ${sources.map(p => `<option value="${esc(p.id)}" ${d.sourceProductId === p.id ? 'selected' : ''}>${esc(p.remoteTitle || p.title)}</option>`).join('')}</select>
+          <button class="link-btn" data-nav="sales:shops:${catalogPlatform}">前往授权店铺与同步商品</button>
+        </div>` : ''}
+        <div class="form-row">
+          <label for="tf-url">来源商品详情网址</label>
+          <div class="transfer-input-actions"><input class="field-input" id="tf-url" value="${esc(d.url || '')}" placeholder="粘贴已打开的完整商品详情网址" />
+            <button type="button" class="btn" id="btn-collect-transfer" ${transferReading ? 'disabled' : ''}>${transferReading ? '正在读取…' : '采集原标题'}</button></div>
+          <p class="field-note">分享短链接请先在来源平台打开，再复制含商品编号的详情网址。</p>
+          ${d.error ? `<p class="form-error" role="alert">${esc(d.error)}</p>` : ''}
+        </div>
+        ${d.manualSource ? `<div class="form-row">
+          <label for="tf-manual-title">原商品标题（从详情页复制）</label>
+          <div class="transfer-input-actions"><input class="field-input" id="tf-manual-title" value="${esc(d.manualTitle || '')}" />
+            <button type="button" class="btn" id="btn-use-manual-transfer">使用手动资料</button></div>
+        </div>` : ''}
+        ${d.source ? `<div class="transfer-preview">
+          <strong>原标题：${esc(d.source.title)}</strong>
+          <div class="cell-meta">${d.source.manual ? '手动录入' : '已采集'} · 商品编号 ${esc(d.source.itemId)}</div>
+          <div class="form-grid-2">
+            <div class="form-row"><label for="tf-title">发布标题</label><input class="field-input" id="tf-title" value="${esc(d.title)}" /></div>
+            <div class="form-row"><label for="tf-shopId">目标闲鱼店铺</label><select class="field-select" id="tf-shopId"><option value="">请选择店铺</option>
+              ${shops.map(s => `<option value="${esc(s.id)}" ${s.id === d.shopId ? 'selected' : ''}>${esc(Engine.getShopDisplayName(s))}</option>`).join('')}</select></div>
+            <div class="form-row"><label for="tf-price">计划售价（元）</label><input class="field-input" id="tf-price" type="number" min="0.01" step="0.01" value="${esc(d.price ?? '')}" /></div>
+            <div class="form-row"><label for="tf-stock">计划库存</label><input class="field-input" id="tf-stock" type="number" min="0" step="1" value="${esc(d.stock ?? '')}" placeholder="在闲鱼发布时确认实际库存" /></div>
+          </div>
+          <div class="form-row"><label for="tf-fulfillment">发布后如何发货</label><select class="field-select" id="tf-fulfillment">
+            <option value="manual" ${d.fulfillment === 'manual' ? 'selected' : ''}>人工发货 / 暂不配置</option>
+            <option value="kind" ${d.fulfillment === 'kind' ? 'selected' : ''}>付款后自动发卡密</option>
+            <option value="text" ${d.fulfillment === 'text' ? 'selected' : ''}>付款后自动发送固定文本 / 网盘口令</option>
+          </select></div>
+          ${d.fulfillment === 'kind' ? `<div class="form-row"><label for="tf-kindId">关联卡种（卡密发货必选）</label>
+            <select class="field-select" id="tf-kindId"><option value="">请选择已有卡种</option>${kinds.map(k =>
+              `<option value="${esc(k.id)}" ${k.id === d.kindId ? 'selected' : ''}>${esc(k.name)} · 可用 ${Engine.computeKindStats(state, k.id).unsold}</option>`).join('')}</select></div>` : ''}
+          ${d.fulfillment === 'text' ? `<div class="form-row"><label for="tf-fixedText">实际交付内容</label><textarea class="field-area" id="tf-fixedText">${esc(d.fixedText || '')}</textarea></div>` : ''}
+          ${d.fulfillment && d.fulfillment !== 'manual' ? `<label class="inline-check"><input type="checkbox" id="tf-confirm" ${d.confirm !== false ? 'checked' : ''} /> 先发声明，买家确认后发货</label>
+            <p class="field-note">关联平台商品后规则才生效。卡种需有可用卡密；买家确认需要已连接确认服务。</p>` : ''}
+          <button type="button" class="btn btn-primary" id="btn-submit-transfer">保存搬家草稿</button>
+        </div>` : ''}
+      </div>
       <div class="panel">
-        <div class="panel-header">
-          <div class="panel-title">${esc(platTitleMap[sub] || '跨平台商品采集搬家')}</div>
-        </div>
-        <div class="form-grid-2" style="background:var(--subtle);padding:16px;border-radius:8px;margin-bottom:16px">
-          <div class="form-row">
-            <label>源商品链接与采集标题</label>
-            <input class="field-input" id="tf-url" placeholder="粘贴淘宝 / 拼多多 / 1688 商品链接..." />
-            <input class="field-input" id="tf-title" placeholder="搬家后商品标题（选填，留空自动提取）" style="margin-top:6px" />
-          </div>
-          <div class="form-row">
-            <label>发布目标店铺、售价与绑定卡种</label>
-            <div style="display:flex;gap:8px">
-              <select class="field-select" id="tf-shopId" style="flex:1">
-                ${state.sales.shops.map(s => `<option value="${s.id}">${esc(Engine.getShopDisplayName(s))}</option>`).join('')}
-              </select>
-              <input class="field-input" id="tf-price" type="number" step="0.1" value="19.9" style="width:90px" />
-              <select class="field-select" id="tf-kindId" style="flex:1">
-                <option value="">-- 关联卡种 --</option>
-                ${state.kami.kinds.map(k => `<option value="${k.id}">${esc(k.name)}</option>`).join('')}
-              </select>
-            </div>
-            <button class="btn btn-primary" id="btn-submit-transfer" data-source="${esc(sub)}" style="margin-top:8px;width:100%">一键采集并发布到闲鱼商品库</button>
-          </div>
-        </div>
-
-        <div class="table-wrap" tabindex="0" role="region" aria-label="数据表格">
-        <table class="data-table">
-          <thead><tr><th>搬家单号</th><th>来源平台</th><th>采集商品标题</th><th>设定售价</th><th>生成商品ID</th><th>时间</th><th>操作</th></tr></thead>
-          <tbody>
-            ${transfers.length === 0 ? `<tr><td colspan="7" style="text-align:center;color:var(--muted);padding:24px">暂无搬家记录，在上方输入链接与标题即可一键生成闲鱼在售商品</td></tr>` : transfers.map(t => `
-              <tr>
-                <td class="mono">${esc(t.id)}</td>
-                <td><span class="badge yellow">${esc(t.sourcePlatform.toUpperCase())}</span></td>
-                <td><strong>${esc(t.title)}</strong><div style="font-size:11px;color:var(--muted)">${esc(t.url)}</div></td>
-                <td class="price-red">¥${Number(t.price || 0).toFixed(2)}</td>
-                <td class="mono">${esc(t.productId)}</td>
-                <td style="font-size:12px;color:var(--muted)">${esc(t.createdAt)}</td>
-                <td>
-                  <button class="link-btn" data-nav="sales:products:on-sale">查看商品</button>
-                  <button class="link-btn danger" data-action="service.transfer.delete" data-id="${t.id}">删除记录</button>
-                </td>
-              </tr>
-            `).join('')}
-          </tbody>
-        </table>
-        </div>
+        <div class="panel-header"><div class="panel-title">搬家记录</div></div>
+        ${rows.length ? `<div class="table-wrap" tabindex="0" role="region" aria-label="搬家记录">
+          <table class="data-table"><thead><tr><th>来源与原标题</th><th>目标店铺</th><th>状态</th><th>操作</th></tr></thead>
+            <tbody>${rows.map(t => `<tr><td><strong>${esc(t.originalTitle || t.title)}</strong><div class="cell-meta">${esc(TRANSFER_LABELS[t.sourcePlatform] || t.sourcePlatform)} · ${esc(t.sourceItemId || '来源未核验')}</div></td>
+              <td>${esc(Engine.getShopDisplayName(state.sales.shops.find(s => s.id === t.targetShopId)))}</td>
+              <td><span class="badge ${t.status === 'published' ? 'green' : 'gray'}">${t.status === 'published' ? '已绑定平台商品' : t.status === 'draft' ? '待发布 / 绑定' : '旧记录未核验'}</span>
+                ${t.targetItemId ? `<div class="cell-meta">${esc(t.targetItemId)}</div>` : ''}</td>
+              <td><div class="table-actions">
+                ${t.status === 'draft' ? `<button class="link-btn" data-action="copy-transfer" data-id="${esc(t.id)}">复制发布资料</button>
+                  <a class="link-btn" href="https://www.goofish.com/publish" target="_blank" rel="noopener noreferrer">去闲鱼发布</a>
+                  <button class="link-btn" data-action="bind-transfer" data-id="${esc(t.id)}">绑定已发布商品</button>` : ''}
+                ${t.status === 'legacy' ? '<span class="cell-meta">请重新采集后保存</span>' : ''}
+                <button class="link-btn danger" data-action="service.transfer.delete" data-id="${esc(t.id)}">删除记录</button>
+              </div></td></tr>`).join('')}
+            </tbody></table></div>` : '<div class="empty-box"><div class="empty-title">暂无搬家记录</div></div>'}
       </div>
     `;
   }
@@ -4076,6 +4117,24 @@ ${esc(renderedStmt)}
   }
 
   function renderModal() {
+    if (activeModal === 'transferBind') {
+      const t = state.sales.transfers.find(row => row.id === bindingTransferId);
+      if (!t) return '';
+      const shop = state.sales.shops.find(s => s.id === t.targetShopId);
+      const choices = state.sales.products.filter(p => p.shopId === t.targetShopId && p.platform === 'xianyu' &&
+        p.xianyuItemId && p.remoteSyncedAt && p.online && !p.transferDraft);
+      return `<div class="modal-backdrop"><div role="dialog" aria-modal="true" aria-labelledby="transfer-bind-title" class="modal-card">
+        <div class="modal-head"><h3 id="transfer-bind-title">绑定已发布的闲鱼商品</h3><button class="btn btn-sm" id="modal-close">关闭</button></div>
+        <p class="field-note">请在「${esc(Engine.getShopDisplayName(shop))}」发布，再同步该店铺。请核对真实商品编号，绑定后会按草稿的发货方式处理。</p>
+        <div class="form-row"><label for="tf-published-product">在售商品</label>
+          <select class="field-select" id="tf-published-product"><option value="">请选择已同步商品</option>
+            ${choices.map(p => `<option value="${esc(p.id)}">${esc(p.title)} · ${esc(p.xianyuItemId)}</option>`).join('')}
+          </select></div>
+        <p class="form-error" id="tf-bind-error" role="alert" hidden></p>
+        <div class="modal-foot"><button class="btn" id="tf-sync-published" ${shop ? '' : 'disabled'}>同步目标店铺</button>
+          <button class="btn btn-primary" id="tf-confirm-bind" ${choices.length ? '' : 'disabled'}>确认绑定</button></div>
+      </div></div>`;
+    }
     if (activeModal === 'productReply') return renderProductReply();
     if (activeModal === 'productTemplates') return renderProductTemplates();
     if (!activeModal) return '';
@@ -4359,7 +4418,8 @@ ${esc(renderedStmt)}
                 <label>售价 (元) 与库存</label>
                 <div style="display:flex;gap:8px">
                   <input class="field-input" id="m-prod-price" type="number" step="0.1" value="${p.price || 19.9}" />
-                  <input class="field-input" id="m-prod-stock" type="number" value="${p.stock != null ? p.stock : 50}" />
+                  <input class="field-input" id="m-prod-stock" type="number" value="${p.xianyuItemId && !p.stockSyncedAt ? '' : p.stock ?? (p.id ? '' : 50)}"
+                    ${p.xianyuItemId ? 'readonly placeholder="平台库存待同步" title="请使用商品列表的批量改库存操作更新平台库存"' : ''} />
                 </div>
               </div>
             </div>
@@ -4906,16 +4966,107 @@ ${esc(renderedStmt)}
       const autoReturnCard = Boolean((document.getElementById('af-returnCard') || {}).checked);
       execDispatch('refund.autoConfig.save', { name, actionType, shipStatus, maxAmount, autoReturnCard });
     });
+    const currentTransfer = () => {
+      const platform = state.meta.activeSubView;
+      if (transferDraft.platform !== platform) transferDraft = { platform };
+      return transferDraft;
+    };
+    const setTransferSource = (draft, source) => {
+      Object.assign(draft, { source, url: source.url, title: source.title, price: source.price ?? '',
+        stock: source.stock ?? '', fulfillment: draft.fulfillment || 'manual', error: '', manualSource: null });
+      render();
+    };
+    const transferUrl = document.getElementById('tf-url');
+    if (transferUrl) transferUrl.oninput = () => {
+      const draft = currentTransfer();
+      draft.url = transferUrl.value;
+      draft.sourceProductId = '';
+    };
+    for (const [id, field] of [['tf-title', 'title'], ['tf-shopId', 'shopId'], ['tf-price', 'price'], ['tf-stock', 'stock'],
+      ['tf-kindId', 'kindId'], ['tf-fixedText', 'fixedText'], ['tf-manual-title', 'manualTitle']]) {
+      const input = document.getElementById(id);
+      if (input) input.oninput = () => { currentTransfer()[field] = input.value; };
+    }
+    const tfFulfillment = document.getElementById('tf-fulfillment');
+    if (tfFulfillment) tfFulfillment.onchange = () => { currentTransfer().fulfillment = tfFulfillment.value; render(); };
+    const tfConfirm = document.getElementById('tf-confirm');
+    if (tfConfirm) tfConfirm.onchange = () => { currentTransfer().confirm = tfConfirm.checked; };
+    const tfSourceProduct = document.getElementById('tf-source-product');
+    const sourceFromCatalog = (platform, p) => {
+      const root = platform === 'taobao' ? 'https://item.taobao.com/item.htm?id=' : 'https://www.goofish.com/item?id=';
+      const source = p && Platform?.transferSource(platform, root + p.xianyuItemId);
+      return source ? { ...source, title: p.remoteTitle || p.title, description: p.desc, picUrl: p.picUrl, price: p.price } : null;
+    };
+    if (tfSourceProduct) tfSourceProduct.onchange = () => {
+      const draft = currentTransfer();
+      const p = state.sales.products.find(p => p.id === tfSourceProduct.value);
+      const source = sourceFromCatalog(draft.platform, p);
+      if (!source) return;
+      draft.sourceProductId = p.id;
+      setTransferSource(draft, source);
+    };
+    bindClick('btn-collect-transfer', async () => {
+      const draft = currentTransfer();
+      const input = draft.url;
+      const source = Platform?.transferSource(draft.platform, input);
+      if (!source) {
+        Object.assign(draft, { error: '请复制来源平台的完整商品详情网址，网址需含商品编号。', source: null, manualSource: null });
+        return render();
+      }
+      const catalogPlatform = { taobao: 'taobao', curio: 'xianyu' }[draft.platform];
+      const local = state.sales.products.find(p => p.platform === catalogPlatform && String(p.xianyuItemId) === source.itemId);
+      if (local?.title) return setTransferSource(draft, { ...sourceFromCatalog(draft.platform, local), url: source.url });
+      draft.error = '';
+      transferReading = true;
+      render();
+      try {
+        const result = await Platform.collectTransferSource(draft.platform, input);
+        if (transferDraft !== draft || draft.url !== input) return;
+        if (result.ok) setTransferSource(draft, result.source);
+        else Object.assign(draft, { source: null, manualSource: result.source || source, error: result.error });
+      } catch (_) {
+        if (transferDraft === draft && draft.url === input) Object.assign(draft, { source: null, manualSource: source, error: '暂时无法读取来源平台，请稍后重试或从原商品页复制资料。' });
+      } finally {
+        transferReading = false;
+        render();
+      }
+    });
+    bindClick('btn-use-manual-transfer', () => {
+      const draft = currentTransfer();
+      const title = String(draft.manualTitle || '').trim();
+      if (!title) { draft.error = '请填写从原详情页复制的商品标题'; return render(); }
+      setTransferSource(draft, { ...draft.manualSource, title, manual: true });
+    });
     bindClick('btn-submit-transfer', () => {
-      const btn = document.getElementById('btn-submit-transfer');
-      const sourcePlatform = btn ? btn.getAttribute('data-source') : 'taobao';
-      const url = (document.getElementById('tf-url') || {}).value;
-      const title = (document.getElementById('tf-title') || {}).value;
-      const shopId = (document.getElementById('tf-shopId') || {}).value;
-      const price = (document.getElementById('tf-price') || {}).value;
-      const kindId = (document.getElementById('tf-kindId') || {}).value;
-      execDispatch('service.transfer.create', { sourcePlatform, url, title, shopId, price, kindId });
-      statusNotice = '已完成商品采集搬家并加入在售商品库';
+      const draft = currentTransfer();
+      if (!draft.source || Platform?.transferSource(draft.platform, draft.url)?.itemId !== draft.source.itemId) {
+        draft.error = '来源链接已修改，请重新采集'; return render();
+      }
+      const result = Engine.dispatch(state, 'service.transfer.create', { source: draft.source, title: draft.title, shopId: draft.shopId,
+        price: draft.price, stock: draft.stock, fulfillment: draft.fulfillment, kindId: draft.kindId,
+        fixedText: draft.fixedText, requireBuyerConfirmation: draft.confirm !== false });
+      if (!result.ok) { draft.error = result.error; return render(); }
+      statusNotice = '已保存搬家草稿。请去闲鱼发布，随后同步并绑定实际商品。';
+      transferDraft = {};
+      saveState();
+      render();
+    });
+    bindClick('tf-sync-published', () => {
+      const t = state.sales.transfers.find(t => t.id === bindingTransferId);
+      if (t) return syncShopWithRemote(t.targetShopId);
+    });
+    bindClick('tf-confirm-bind', () => {
+      const productId = document.getElementById('tf-published-product').value;
+      const result = Engine.dispatch(state, 'service.transfer.bindPublished', { id: bindingTransferId, productId });
+      if (!result.ok) {
+        const message = document.getElementById('tf-bind-error');
+        message.textContent = result.error;
+        message.hidden = false;
+        return;
+      }
+      activeModal = null;
+      statusNotice = '已绑定真实闲鱼商品';
+      saveState();
       render();
     });
     // 订单操作
@@ -5377,7 +5528,7 @@ ${esc(renderedStmt)}
         kindId: (document.getElementById('m-prod-kindId') || {}).value,
         title: (document.getElementById('m-prod-title') || {}).value,
         price: (document.getElementById('m-prod-price') || {}).value,
-        stock: (document.getElementById('m-prod-stock') || {}).value
+        stock: document.getElementById('m-prod-stock')?.readOnly ? undefined : document.getElementById('m-prod-stock')?.value
       };
       activeModal = null;
       execDispatch(editingProductId ? 'product.update' : 'product.create', payload);
@@ -5529,6 +5680,29 @@ ${esc(renderedStmt)}
       el.onclick = () => {
         const act = el.getAttribute('data-action');
         const id = el.getAttribute('data-id');
+        if (act === 'bind-transfer') {
+          bindingTransferId = id;
+          activeModal = 'transferBind';
+          return render();
+        }
+        if (act === 'copy-transfer') {
+          const row = state.sales.transfers.find(t => t.id === id && t.status === 'draft');
+          if (!row) return;
+          const product = state.sales.products.find(p => p.id === row.productId);
+          const copy = [product?.title || row.title, product?.desc, '售价：¥' + (product?.price ?? row.price), row.url].filter(Boolean).join('\n');
+          const done = ok => { statusNotice = ok ? '已复制发布资料' : '复制失败，请从草稿箱手动复制'; render(); };
+          const fallback = () => {
+            const field = document.createElement('textarea');
+            field.value = copy;
+            field.style.cssText = 'position:fixed;opacity:0';
+            document.body.append(field);
+            field.select();
+            try { done(document.execCommand('copy')); } catch (_) { done(false); }
+            finally { field.remove(); }
+          };
+          if (navigator.clipboard?.writeText) return navigator.clipboard.writeText(copy).then(() => done(true), fallback);
+          return fallback();
+        }
         if (act === 'sync-one-shop') return syncShopWithRemote(id);
         if (act === 'product.polishOne') return runProductOperation('polish', [id]);
         if (act === 'product.remoteOnline') return runProductOperation(state.sales.products.find(p => p.id === id)?.online ? 'offline' : 'online', [id]);

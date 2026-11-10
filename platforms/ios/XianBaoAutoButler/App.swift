@@ -1,6 +1,13 @@
 import SwiftUI
 import WebKit
 
+private final class ListingRedirectBlocker: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
 class IOSBridgeCoordinator: NSObject, WKScriptMessageHandler {
     weak var webView: WKWebView?
 
@@ -15,23 +22,33 @@ class IOSBridgeCoordinator: NSObject, WKScriptMessageHandler {
         let method = (dict["method"] as? String) ?? "GET"
         let headers = (dict["headers"] as? [String: String]) ?? [:]
         let bodyStr = (dict["body"] as? String) ?? ""
+        let publicListing = (dict["publicListing"] as? Bool) == true
+        if publicListing && !(url.scheme == "https" && url.user == nil && url.password == nil && url.port == nil &&
+            ["item.taobao.com", "detail.tmall.com", "mobile.yangkeduo.com", "mobile.pinduoduo.com", "detail.1688.com", "www.goofish.com"].contains(url.host ?? "")) {
+            let js = "window.__XIANBAO_PENDING_REQ__['\(reqId)']({ok:false,status:400});delete window.__XIANBAO_PENDING_REQ__['\(reqId)'];"
+            webView?.evaluateJavaScript(js, completionHandler: nil)
+            return
+        }
 
         var request = URLRequest(url: url)
-        request.httpMethod = method
+        request.httpMethod = publicListing ? "GET" : method
+        if publicListing { request.timeoutInterval = 8 }
         request.httpShouldHandleCookies = false
-        for (k, v) in headers {
+        for (k, v) in (publicListing ? ["Accept": "text/html"] : headers) {
             request.setValue(v, forHTTPHeaderField: k)
         }
-        if !bodyStr.isEmpty && method != "GET" && method != "HEAD" {
+        if !publicListing && !bodyStr.isEmpty && method != "GET" && method != "HEAD" {
             request.httpBody = bodyStr.data(using: .utf8)
         }
 
-        URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
+        let session = publicListing ? URLSession(configuration: .ephemeral, delegate: ListingRedirectBlocker(), delegateQueue: nil) : .shared
+        session.dataTask(with: request) { [weak self] data, response, error in
+            defer { if publicListing { session.finishTasksAndInvalidate() } }
             let httpResp = response as? HTTPURLResponse
             let status = httpResp?.statusCode ?? 0
             let text = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
             var setCookies: [String] = []
-            if let headerFields = httpResp?.allHeaderFields {
+            if !publicListing, let headerFields = httpResp?.allHeaderFields {
                 var strFields: [String: String] = [:]
                 for (k, v) in headerFields {
                     strFields[String(describing: k)] = String(describing: v)
@@ -48,7 +65,7 @@ class IOSBridgeCoordinator: NSObject, WKScriptMessageHandler {
                 }
             }
             let payload: [String: Any] = [
-                "ok": (status >= 200 && status < 400 && error == nil),
+                "ok": (status >= 200 && status < (publicListing ? 300 : 400) && error == nil),
                 "status": status,
                 "text": text,
                 "setCookies": setCookies
@@ -84,7 +101,8 @@ struct WorkbenchWebView: UIViewRepresentable {
                     url: opts.url || '',
                     method: opts.method || 'GET',
                     headers: opts.headers || {},
-                    body: opts.body || ''
+                    body: opts.body || '',
+                    publicListing: opts.publicListing === true
                 });
             });
         };

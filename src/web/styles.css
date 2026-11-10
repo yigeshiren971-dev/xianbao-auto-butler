@@ -385,6 +385,11 @@ img { max-width: 100%; }
 .template-table th:last-child { width: 245px; }
 .form-error { margin-block: 10px; color: var(--danger, #9d2020); font-weight: 650; }
 .inline-statement-editor { margin-top: 12px; border-color: var(--mint-strong); }
+.transfer-panel { overflow-wrap: anywhere; }
+.transfer-input-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.transfer-input-actions > .field-input { flex: 1 1 16rem; }
+.transfer-preview { padding: 14px; background: var(--subtle); border: 1px solid var(--line); border-radius: 12px; }
+.transfer-preview > .form-grid-2 { margin-top: 12px; }
 .modal-card [hidden] { display: none; }
 @media (max-width: 600px) {
   #reply-hours:not([hidden]) { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }

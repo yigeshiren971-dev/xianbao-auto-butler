@@ -24,6 +24,10 @@
       for (const p of targets) {
         const shop = state.sales.shops.find(s => s.id === p.shopId);
         const key = 'product:' + p.id;
+        if (p.transferDraft) {
+          result.failed++; result.results.push({ id: p.id, ok: false, reason: '请先在闲鱼发布，再绑定同步后的商品' });
+          continue;
+        }
         if (inflight.has(key)) {
           result.failed++; result.results.push({ id: p.id, ok: false, reason: '商品操作进行中' });
           continue;
@@ -41,6 +45,9 @@
             else if (action === 'restock') patch = { stock: options.value };
             else {
               const key = options.mode === 'stock' ? 'stock' : 'price';
+              if (key === 'stock' && p.xianyuItemId && options.operator !== 'set' && (!p.stockSyncedAt || p.stockSyncError)) {
+                throw new Error('没有可用的平台库存，请同步库存或选择直接设定');
+              }
               const current = Number(p[key] || 0);
               const n = Number(options.value);
               if (!Number.isFinite(n)) throw new Error('请输入有效数值');
@@ -53,6 +60,10 @@
           if (action === 'polish') Engine.dispatch(state, 'product.polishOne', { id: p.id });
           else {
             Object.assign(p, patch);
+            if (p.xianyuItemId && 'stock' in patch) {
+              p.stockSyncedAt = stamp();
+              delete p.stockSyncError;
+            }
             if ('online' in patch) p.listType = patch.online ? 'on-sale' : 'manual-down';
           }
           result.succeeded++;
@@ -198,7 +209,8 @@
       const state = readState();
       if (!state.common.automation.platformRestockEnabled || !shop.cookies) return;
       const attempts = state.common.automation.restockAttempts ||= {};
-      const targets = state.sales.products.filter(p => p.shopId === shop.id && p.xianyuItemId && p.online && p.autoRestock && Number(p.stock) === 0);
+      const targets = state.sales.products.filter(p => p.shopId === shop.id && p.xianyuItemId && p.online && p.autoRestock &&
+        p.stock === 0 && p.stockSyncedAt && !p.stockSyncError);
       for (const p of targets) {
         const kind = state.kami.kinds.find(k => k.id === p.kindId && k.type === 'fixed');
         if (!kind || (attempts[p.id] && clock() - attempts[p.id] < 10 * 60000)) continue;

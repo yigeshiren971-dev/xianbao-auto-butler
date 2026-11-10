@@ -7,8 +7,13 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  const APP_VERSION = '2.5.4';
+  const APP_VERSION = '2.5.5';
   const APP_NAME = '闲宝自动管家';
+  function normalizeStock(value) {
+    if (typeof value !== 'number' && (typeof value !== 'string' || !/^\d+$/.test(value.trim()))) return null;
+    const n = Number(value);
+    return Number.isSafeInteger(n) && n >= 0 ? n : null;
+  }
 
   function fnv1aHex(input) {
     const str = String(input || '');
@@ -585,6 +590,7 @@
       (order.xianyuItemId ? String(p.xianyuItemId || '') === String(order.xianyuItemId) : order.productId && p.id === order.productId));
     const shop = state.sales.shops.find(s => s.id === order.shopId);
     const platform = order.platform || (shop && shop.platform) || (product && product.platform) || 'xianyu';
+    if (product?.transferDraft) return { ok: false, reason: '搬家草稿未关联闲鱼在售商品' };
 
     // 1. Risk buyer blacklist check
     if (state.common.automation.blockRiskBuyerDelivery) {
@@ -612,7 +618,13 @@
     }
 
     // 3. Match consign rule (付款后发货)
-    const rule = state.kami.consignRules.find(r => r.enabled && product && r.productId === product.id) ||
+    const specificRule = state.kami.consignRules.find(r => r.enabled && product && r.productId === product.id);
+    if (!specificRule && product?.transferManual) return { ok: false, reason: '该搬家商品设置为人工发货' };
+    if (!specificRule && (!product || product.transferAwaitingLink) &&
+        state.sales.transfers?.some(t => t.targetShopId === order.shopId && t.status === 'draft')) {
+      return { ok: false, reason: '待核对新上架商品的搬家绑定' };
+    }
+    const rule = specificRule ||
       state.kami.consignRules.find(r => r.enabled && !r.productId && (r.platform || 'xianyu') === platform);
     if (rule && rule.paidEnabled === false) {
       return { ok: false, reason: '该商品已关闭付款后自动发货' };
@@ -731,7 +743,8 @@
       rule.hitCount = (rule.hitCount || 0) + 1;
     }
 
-    if (product) {
+    // A marketplace order has already affected marketplace inventory.
+    if (product && !product.xianyuItemId) {
       product.sales = (product.sales || 0) + (order.quantity || 1);
       product.stock = Math.max(0, (product.stock || 1) - (order.quantity || 1));
       if (product.stock === 0 && (product.autoRestock || state.common.automation.restockOnSoldOut)) {
@@ -1077,17 +1090,27 @@
     for (const item of remoteItems) {
       const itemId = String(item.xianyuItemId || item.itemId || '');
       if (!itemId && !item.title) continue;
+      if (itemId && remoteItemIdSet.has(itemId)) continue;
       if (itemId) remoteItemIdSet.add(itemId);
+      const stock = normalizeStock(item.stock);
       const existing = state.sales.products.find(p => p.shopId === shop.id && (
         itemId ? String(p.xianyuItemId || '') === itemId : p.title === item.title
       ));
       if (existing) {
         existing.shopId = shop.id;
-        if (item.title) existing.title = String(item.title);
+        if (itemId) existing.remoteSyncedAt = shop.lastSyncAt;
+        if (item.title) existing.remoteTitle = existing.title = String(item.title);
         if (itemId) existing.xianyuItemId = itemId;
         existing.price = Number(item.price || existing.price);
         if (item.originalPrice != null) existing.originalPrice = Number(item.originalPrice);
-        existing.stock = Number(item.stock != null ? item.stock : existing.stock);
+        if (stock !== null) {
+          existing.stock = stock;
+          existing.stockSyncedAt = shop.lastSyncAt;
+          delete existing.stockSyncError;
+        } else {
+          if (!existing.stockSyncedAt) existing.stock = null;
+          existing.stockSyncError = item.stockSyncError || '平台未返回库存';
+        }
         if (item.sales != null) existing.sales = Number(item.sales);
         if (item.wantCnt != null) existing.wantCnt = Number(item.wantCnt);
         if (item.browseCnt != null) existing.browseCnt = Number(item.browseCnt);
@@ -1102,17 +1125,21 @@
         existing.platform = platform;
         syncedProducts++;
       } else {
-        const defaultKind = state.kami.kinds[0];
         const prod = {
           id: nextId(state, 'PD'),
           platform,
           xianyuItemId: itemId,
+          remoteSyncedAt: itemId ? shop.lastSyncAt : '',
           shopId: shop.id,
           title: String(item.title || ''),
+          remoteTitle: String(item.title || ''),
           price: Number(item.price || 0),
           originalPrice: Number(item.originalPrice || 0),
-          stock: Number(item.stock || 0),
-          kindId: item.kindId || (defaultKind ? defaultKind.id : ''),
+          stock,
+          stockSyncedAt: stock === null ? '' : shop.lastSyncAt,
+          stockSyncError: stock === null ? item.stockSyncError || '平台未返回库存' : '',
+          transferAwaitingLink: platform === 'xianyu' && state.sales.transfers.some(t => t.targetShopId === shop.id && t.status === 'draft'),
+          kindId: item.kindId || '',
           groupId: item.groupId || '',
           picUrl: String(item.picUrl || ''),
           desc: String(item.desc || item.title || ''),
@@ -1140,9 +1167,13 @@
         syncedProducts++;
       }
     }
-    if (remoteItemIdSet.size > 0) {
+    if (Array.isArray(payload.remoteItems)) {
       for (const p of state.sales.products) {
         if (p.shopId !== shop.id || !p.xianyuItemId || !p.online || remoteItemIdSet.has(String(p.xianyuItemId))) continue;
+        if (payload.remoteItemsComplete !== true) {
+          if (p.stockSyncedAt) p.stockSyncError = '本次未收到该商品的库存';
+          continue;
+        }
         // Keep the listing's rule binding for paid orders that arrive after the listing leaves the active catalog.
         p.online = false;
         p.listType = 'auto-down';
@@ -1457,6 +1488,7 @@
               mtopToken: payload.mtopToken,
               remoteProfile: payload.remoteProfile,
               remoteItems: payload.remoteItems,
+          remoteItemsComplete: payload.remoteItemsComplete,
               remoteOrders: payload.remoteOrders
             });
         return { ok: true, shop, sync: syncRes };
@@ -1528,6 +1560,7 @@
           mtopToken: payload.mtopToken,
           remoteProfile: payload.remoteProfile,
           remoteItems: payload.remoteItems,
+          remoteItemsComplete: payload.remoteItemsComplete,
           remoteOrders: payload.remoteOrders,
           remoteRefunds: payload.remoteRefunds
         });
@@ -1606,7 +1639,7 @@
           price: Number(payload.price || 0),
           originalPrice: Number(payload.originalPrice || 0),
           stock: Number(payload.stock || 0),
-          kindId: payload.kindId || (state.kami.kinds[0] && state.kami.kinds[0].id) || '',
+          kindId: payload.kindId || '',
           groupId: payload.groupId || '',
           picUrl: String(payload.picUrl || '').trim(),
           desc: String(payload.desc || title).trim(),
@@ -2892,35 +2925,84 @@
 
       // --- 销售管理：跨平台商品搬家（淘宝 / 拼多多 / 1688 / 文玩） ---
       case 'service.transfer.create': {
-        const sourcePlatform = payload.sourcePlatform || 'taobao';
-        const url = String(payload.url || '').trim();
-        const title = String(payload.title || (sourcePlatform.toUpperCase() + '采集商品-' + Date.now().toString().slice(-4))).trim();
-        const price = Number(payload.price || 19.9);
-        const shop = state.sales.shops.find(s => s.id === payload.shopId) || state.sales.shops[0];
+        const source = payload.source || {};
+        const sourcePlatform = source.platform;
+        const sourceItemId = String(source.itemId || '').trim();
+        const originalTitle = String(source.title || '').trim();
+        const title = String(payload.title || originalTitle).trim();
+        const price = Number(payload.price);
+        const shop = state.sales.shops.find(s => s.id === payload.shopId && s.platform === 'xianyu');
+        const fulfillment = payload.fulfillment || 'manual';
+        const kind = state.kami.kinds.find(k => k.id === payload.kindId && ['fixed', 'cycle'].includes(k.type));
+        const fixedText = String(payload.fixedText || '').trim();
+        if (!['taobao', 'pdd', 'alibaba', 'curio'].includes(sourcePlatform) || !/^\d{5,24}$/.test(sourceItemId) || !originalTitle || !title) {
+          return { ok: false, error: '请先采集真实商品资料' };
+        }
+        if (!shop) return { ok: false, error: '请选择目标闲鱼店铺' };
+        if (!Number.isFinite(price) || price <= 0) return { ok: false, error: '请输入有效售价' };
+        if (!['manual', 'kind', 'text'].includes(fulfillment) || (fulfillment === 'kind' && !kind) || (fulfillment === 'text' && !fixedText)) {
+          return { ok: false, error: fulfillment === 'kind' ? '卡密发货需要选择已有卡种' : '固定文本发货需要填写实际交付内容' };
+        }
+        const duplicate = state.sales.transfers.find(t => t.targetShopId === shop.id && t.sourcePlatform === sourcePlatform && t.sourceItemId === sourceItemId);
+        if (duplicate) return { ok: false, error: '该来源商品已在此店铺的搬家记录中' };
         const prodRes = dispatch(state, 'product.create', {
-          shopId: shop ? shop.id : '',
-          platform: shop ? shop.platform : 'xianyu',
-          title,
-          price,
-          stock: Number(payload.stock || 50),
-          desc: String(payload.desc || ('源自 ' + sourcePlatform + ' 搬家采集：' + title)).trim(),
-          kindId: payload.kindId || ''
+          shopId: shop.id, platform: 'xianyu', title, price, stock: normalizeStock(payload.stock) ?? 0,
+          desc: String(source.description || title).trim(), picUrl: source.picUrl || '',
+          online: false, listType: 'drafts', kindId: ''
         });
+        if (!prodRes.ok) return prodRes;
         const item = {
           id: nextId(state, 'TF'),
           sourcePlatform,
-          url: url || ('https://item.' + sourcePlatform + '.com/item.htm'),
-          title,
-          price,
-          targetShopId: shop ? shop.id : '',
-          productId: prodRes.product ? prodRes.product.id : '',
-          status: 'success',
+          sourceItemId, url: String(source.url || ''), originalTitle, title, price,
+          targetShopId: shop.id, productId: prodRes.product.id, status: 'draft',
+          fulfillment, kindId: fulfillment === 'kind' ? kind.id : '',
+          fixedText: fulfillment === 'text' ? fixedText : '',
+          requireBuyerConfirmation: fulfillment !== 'manual' && payload.requireBuyerConfirmation === true,
           createdAt: nowIso()
         };
+        prodRes.product.transferDraft = item.id;
         state.sales.transfers.unshift(item);
         return { ok: true, transfer: item, product: prodRes.product };
       }
+      case 'service.transfer.bindPublished': {
+        const transfer = state.sales.transfers.find(t => t.id === payload.id && t.status === 'draft');
+        if (!transfer) return { ok: false, error: '搬家草稿不存在或已绑定' };
+        const product = state.sales.products.find(p => p.id === payload.productId && p.shopId === transfer.targetShopId &&
+          p.platform === 'xianyu' && p.xianyuItemId && p.remoteSyncedAt && p.online && !p.transferDraft);
+        if (!product) return { ok: false, error: '请先同步目标闲鱼店铺，并选择该店铺的真实在售商品' };
+        if (state.sales.transfers.some(t => t.status === 'published' && t.productId === product.id)) {
+          return { ok: false, error: '该闲鱼商品已关联其他搬家记录' };
+        }
+        if (product.kindId || product.groupId || state.kami.consignRules.some(r => r.productId === product.id)) {
+          return { ok: false, error: '目标商品已有发货配置，请先在商品管理确认并解除，避免覆盖' };
+        }
+        if (transfer.fulfillment === 'kind' && !state.kami.kinds.some(k => k.id === transfer.kindId && ['fixed', 'cycle'].includes(k.type))) {
+          return { ok: false, error: '所选卡种已不存在，请重新采集并选择卡种' };
+        }
+        const manual = transfer.fulfillment === 'manual';
+        if (!manual) {
+          const rule = dispatch(state, 'kami.consign.saveForProduct', {
+            productId: product.id, platform: 'xianyu', name: '搬家商品付款后发货',
+            contentMode: transfer.fulfillment, targetId: transfer.kindId, fixedText: transfer.fixedText,
+            requireBuyerConfirmation: transfer.requireBuyerConfirmation, statementEnabled: transfer.requireBuyerConfirmation
+          });
+          if (!rule.ok) return rule;
+        }
+        const draft = state.sales.products.find(p => p.id === transfer.productId && p.transferDraft === transfer.id);
+        if (draft) state.sales.products = state.sales.products.filter(p => p.id !== draft.id);
+        product.transferManual = manual;
+        delete product.transferAwaitingLink;
+        transfer.productId = product.id;
+        transfer.targetItemId = product.xianyuItemId;
+        transfer.status = 'published';
+        transfer.publishedAt = nowIso();
+        return { ok: true, transfer, product };
+      }
       case 'service.transfer.delete': {
+        const draftIds = new Set(state.sales.products.filter(p => p.transferDraft === payload.id).map(p => p.id));
+        state.kami.consignRules = state.kami.consignRules.filter(r => !draftIds.has(r.productId));
+        state.sales.products = state.sales.products.filter(p => p.transferDraft !== payload.id);
         state.sales.transfers = state.sales.transfers.filter(x => x.id !== payload.id);
         return { ok: true };
       }
@@ -3152,6 +3234,7 @@
   return {
     APP_NAME,
     APP_VERSION,
+    normalizeStock,
     fnv1aHex,
     nowIso,
     createInitialState,
