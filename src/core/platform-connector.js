@@ -1614,29 +1614,27 @@
         });
     cookies = profileRes.cookies || cookies;
 
-    const headModule = (headRes.data && headRes.data.module) || {};
+    const headModule = (headRes.ok && headRes.data && headRes.data.module) || {};
     const headBase = headModule.base || {};
     const headShop = headModule.shop || {};
     const headTabs = headModule.tabs || {};
     const headSocial = headModule.social || {};
-    const navBase = (profileRes.data && profileRes.data.module && profileRes.data.module.base) || {};
+    const navBase = (profileRes.ok && profileRes.data && profileRes.data.module && profileRes.data.module.base) || {};
 
-    const resolvedNick =
-      headBase.displayName ||
-      navBase.nick ||
-      navBase.userNick ||
-      navBase.displayName ||
-      (profileRes.data && (profileRes.data.nick || profileRes.data.userNick || profileRes.data.displayName)) ||
-      cookieProfile.nick ||
-      (shop && shop.nick) ||
-      '';
-    const resolvedAccountNick =
-      cookieProfile.nick ||
-      navBase.userNick ||
-      headBase.displayName ||
-      (shop && shop.memberId) ||
-      resolvedNick ||
-      '';
+    const profileData = profileRes.ok ? profileRes.data || {} : {};
+    const pickText = (...values) => values
+      .filter(value => typeof value === 'string').map(value => value.trim()).find(Boolean) || '';
+    const resolvedAccountNick = pickText(
+      navBase.userNick, profileData.userNick, shop?.accountNick,
+      cookieProfile.userId && initialUid && cookieProfile.userId !== initialUid ? '' : cookieProfile.nick
+    );
+    const remoteNick = pickText(
+      headShop.shopName, headShop.shopTitle,
+      headBase.displayName, headBase.nick,
+      navBase.shopName, navBase.displayName, navBase.nick,
+      profileData.shopName, profileData.shopTitle, profileData.displayName, profileData.nick
+    );
+    const resolvedNick = pickText(remoteNick === resolvedAccountNick ? '' : remoteNick, shop?.nick, remoteNick);
     const resolvedUserId =
       String(
         shopIntendedUid ||

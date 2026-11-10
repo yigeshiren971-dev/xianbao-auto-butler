@@ -151,7 +151,7 @@ const Platform = require('../src/core/platform-connector');
   sandbox.self = sandbox.window;
   vm.runInNewContext(appJs, sandbox, { filename: 'app.js' });
   assert.ok(appRoot.innerHTML.includes('闲宝自动管家'), 'Initial render must populate #app');
-  assert.ok(appRoot.innerHTML.includes('brand-logo-svg'), 'Custom SVG brand logo must render in sidebar');
+  assert.ok(appRoot.innerHTML.includes('brand-logo-svg'), 'Shared brand logo must render in header');
   assert.ok(appRoot.innerHTML.includes('platform-switcher'), 'Global platform switcher must render in topbar');
   assert.ok(appRoot.innerHTML.includes('今日成交额'), 'Overview KPI grid must render');
   for (const [sec, vw] of [
@@ -161,8 +161,8 @@ const Platform = require('../src/core/platform-connector');
   ]) {
     sandbox.window.__XIANBAO_AGENT__.navigate(sec, vw);
     assert.ok(appRoot.innerHTML.includes('app-shell'), `View ${sec}/${vw} must render app-shell`);
-    assert.ok(appRoot.innerHTML.includes('top-header'), `View ${sec}/${vw} must render XianGuanjia top-header`);
-    assert.ok(appRoot.innerHTML.includes('left-aside'), `View ${sec}/${vw} must render XianGuanjia dual-column left-aside`);
+    assert.ok(appRoot.innerHTML.includes('top-header'), `View ${sec}/${vw} must render top header`);
+    assert.ok(appRoot.innerHTML.includes('workspace-navigation'), `View ${sec}/${vw} must render workspace navigation`);
   }
   for (const [sec, vw, sub] of [
     ['sales', 'overview', 'dashboard'],
@@ -212,7 +212,7 @@ const Platform = require('../src/core/platform-connector');
     ['common', 'settings', 'security']
   ]) {
     sandbox.window.__XIANBAO_AGENT__.navigate(sec, vw, sub);
-    assert.ok(appRoot.innerHTML.includes('sec-nav'), `SubView ${sec}/${vw}/${sub} must render sec-nav`);
+    assert.ok(appRoot.innerHTML.includes('page-nav'), `SubView ${sec}/${vw}/${sub} must render page navigation`);
   }
 
   // Verify consign editor has template select, inline add template, statement select, and inline add statement controls
@@ -247,6 +247,22 @@ const Platform = require('../src/core/platform-connector');
   assert.strictEqual(st.kami.statements.xianyu.content, expectedDefaultStmt, 'Default xianyu shipping statement must match user requirement');
   assert.strictEqual(st.kami.statements.taobao.content, expectedDefaultStmt, 'Default taobao shipping statement must match user requirement');
   assert.strictEqual(st.kami.statementList[0].content, expectedDefaultStmt, 'Default statementList[0] must match user requirement');
+
+  // Old authorizations may only contain account metadata. Later sync can supply a display name.
+  const nameState = Engine.createInitialState();
+  const authorized = Engine.dispatch(nameState, 'shop.authorizeQr', {
+    platform: 'xianyu', nick: '  ', remoteProfile: { nick: '  ', accountNick: 'test-seller' }
+  }).shop;
+  assert.strictEqual(Engine.getShopDisplayName(authorized), 'test-seller');
+  Engine.dispatch(nameState, 'shop.sync', { id: authorized.id, remoteProfile: { shopName: ' 平台店铺 ' } });
+  Engine.dispatch(nameState, 'shop.sync', { id: authorized.id, remoteProfile: { nick: ' ' } });
+  Engine.dispatch(nameState, 'shop.sync', { id: authorized.id, remoteProfile: { nick: 'test-seller', accountNick: 'test-seller' } });
+  assert.strictEqual(Engine.getShopDisplayName(authorized), '平台店铺');
+  Engine.dispatch(nameState, 'shop.update', { id: authorized.id, displayNameOverride: ' 我的店铺 ' });
+  Engine.dispatch(nameState, 'shop.sync', { id: authorized.id, remoteProfile: { displayName: '新平台名称' } });
+  assert.strictEqual(Engine.getShopDisplayName(authorized), '我的店铺');
+  Engine.dispatch(nameState, 'shop.update', { id: authorized.id, displayNameOverride: '' });
+  assert.strictEqual(Engine.getShopDisplayName(authorized), '新平台名称');
 
   // 6.5 Verify product operations on synced products (bindKind, update, polishOne) & shop.update
   const bindRes = Engine.dispatch(st, 'product.bindKind', { id: prodA.id, kindId: k1.id });
@@ -656,5 +672,5 @@ const Platform = require('../src/core/platform-connector');
   assert.strictEqual(xyPoll.ok, true);
   assert.strictEqual(tbPoll.ok, true);
 
-  console.log('ALL TESTS PASSED (Production Final v2.4.0 verified — All Submenus + Template & Statement + Order Title & Today GMV Ready)');
+  console.log('ALL TESTS PASSED: engine, workspace navigation, shop names, and platform connector');
 })();

@@ -2,8 +2,9 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+VERSION="$(node -p "require(process.argv[1]).version" "$ROOT/package.json")"
 OUT_DIR="$ROOT/dist/releases/android"
-APK_OUT="$OUT_DIR/XianBao-Auto-Butler-2.4.0-Android.apk"
+APK_OUT="$OUT_DIR/XianBao-Auto-Butler-${VERSION}-Android.apk"
 UNSIGNED_APK="$OUT_DIR/unsigned.apk"
 KEYSTORE="$OUT_DIR/xianbao-release.jks"
 

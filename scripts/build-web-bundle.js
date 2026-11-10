@@ -6,6 +6,7 @@ const path = require('path');
 const vm = require('vm');
 
 const root = path.resolve(__dirname, '..');
+const icon = 'data:image/svg+xml;base64,' + fs.readFileSync(path.join(root, 'assets/logo.svg')).toString('base64');
 const css = fs.readFileSync(path.join(root, 'src/web/styles.css'), 'utf8');
 const platformJs = fs.readFileSync(path.join(root, 'src/core/platform-connector.js'), 'utf8');
 const engineJs = fs.readFileSync(path.join(root, 'src/core/engine.js'), 'utf8');
@@ -17,11 +18,13 @@ new vm.Script(engineJs, { filename: 'engine.js' });
 new vm.Script(appJs, { filename: 'app.js' });
 
 const html = `<!DOCTYPE html>
-<html lang="zh-CN" data-theme="dark">
+<html lang="zh-CN" data-theme="light">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>闲宝自动管家</title>
+  <meta name="theme-color" content="#f3f6f2" />
+  <link rel="icon" href="${icon}" type="image/svg+xml" />
   <style>
 ${css}
   </style>
@@ -35,6 +38,7 @@ ${platformJs}
 ${engineJs}
   </script>
   <script>
+window.__XIANBAO_BRAND_ICON__ = ${JSON.stringify(icon)};
 ${appJs}
   </script>
 </body>
