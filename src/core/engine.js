@@ -7,7 +7,7 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  const APP_VERSION = '2.5.5';
+  const APP_VERSION = '2.5.6';
   const APP_NAME = '闲宝自动管家';
   function normalizeStock(value) {
     if (typeof value !== 'number' && (typeof value !== 'string' || !/^\d+$/.test(value.trim()))) return null;
@@ -978,9 +978,14 @@
     return away ? { matched: true, reply: offline.content, scenario: '不在线回复' } : { matched: false };
   }
 
-  function getOverviewMetrics(state) {
+  function getOverviewMetrics(state, scope = 'ALL') {
+    const inScope = item => scope === 'ALL' || (item.platform || 'xianyu') === scope;
+    const orders = state.sales.orders.filter(inScope);
+    const shops = state.sales.shops.filter(inScope);
+    const refunds = state.sales.refunds.filter(inScope);
+    const records = state.kami.records.filter(inScope);
     const todayPrefix = nowIso().slice(0, 10);
-    const hasLocalToday = state.sales.orders.some(o => String(o && o.createdAt || '').slice(0, 10) === todayPrefix);
+    const hasLocalToday = orders.some(o => String(o && o.createdAt || '').slice(0, 10) === todayPrefix);
     const allDatePrefixes = state.sales.orders
       .map(o => String(o && o.createdAt || '').slice(0, 10))
       .filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d))
@@ -996,29 +1001,29 @@
       o.status !== 'closed' &&
       o.status !== 'pending_pay' &&
       o.status !== 'wait_pay';
-    const todayValidOrders = state.sales.orders.filter(o =>
+    const todayValidOrders = orders.filter(o =>
       isValidRevenueOrder(o) &&
       (!o.createdAt || String(o.createdAt).slice(0, 10) === activeDatePrefix)
     );
     const orderRevenue = todayValidOrders.reduce((s, o) => s + Number(o.amount || 0), 0);
-    const hasOrderDates = state.sales.orders.some(o => Boolean(o && o.createdAt));
-    const shopRevenue = hasOrderDates ? 0 : state.sales.shops.reduce((s, x) => s + Number(x.todayRevenue || 0), 0);
+    const hasOrderDates = orders.some(o => Boolean(o && o.createdAt));
+    const shopRevenue = hasOrderDates ? 0 : shops.reduce((s, x) => s + Number(x.todayRevenue || 0), 0);
     const totalRevenue = Math.max(shopRevenue, orderRevenue);
-    const totalOrders = state.sales.orders.length;
-    const deliveredOrders = state.sales.orders.filter(o =>
+    const totalOrders = orders.length;
+    const deliveredOrders = orders.filter(o =>
       o.status === 'shipped' || o.status === 'completed' || o.status === 'rated'
     ).length;
     const unsoldCards = state.kami.stock.filter(s => s.status === 'unsold').length;
     const soldCards = state.kami.stock.filter(s => s.status === 'sold').length;
-    const avgLatency = state.kami.records.length
-      ? Math.round(state.kami.records.reduce((s, r) => s + (r.latencyMs || 80), 0) / state.kami.records.length)
+    const avgLatency = records.length
+      ? Math.round(records.reduce((s, r) => s + (r.latencyMs || 80), 0) / records.length)
       : 0;
-    const pendingRefunds = state.sales.refunds.filter(r => r.status === 'pending').length;
-    const xianyuShops = state.sales.shops.filter(s => (s.platform || 'xianyu') === 'xianyu').length;
-    const taobaoShops = state.sales.shops.filter(s => s.platform === 'taobao').length;
-    const xianyuOrders = state.sales.orders.filter(o => (o.platform || 'xianyu') === 'xianyu').length;
-    const taobaoOrders = state.sales.orders.filter(o => o.platform === 'taobao').length;
-    const giftDispatchedCount = state.kami.records.filter(r => r.stage === 'receive_gift' || r.stage === 'rate_gift').length;
+    const pendingRefunds = refunds.filter(r => r.status === 'pending').length;
+    const xianyuShops = shops.filter(s => (s.platform || 'xianyu') === 'xianyu').length;
+    const taobaoShops = shops.filter(s => s.platform === 'taobao').length;
+    const xianyuOrders = orders.filter(o => (o.platform || 'xianyu') === 'xianyu').length;
+    const taobaoOrders = orders.filter(o => o.platform === 'taobao').length;
+    const giftDispatchedCount = records.filter(r => r.stage === 'receive_gift' || r.stage === 'rate_gift').length;
 
     return {
       totalRevenue: Number(totalRevenue.toFixed(2)),
@@ -1420,11 +1425,24 @@
     if (!state.common.logs) state.common.logs = [];
 
     switch (action) {
+      case 'meta.setPlatformScope': {
+        const scope = payload.platformScope;
+        if (!['ALL', 'xianyu', 'taobao'].includes(scope)) return { ok: false, error: '无效的平台范围' };
+        state.meta.platformScope = scope;
+        const { activeView, activeSubView } = state.meta;
+        if ((activeView === 'shops' && ['all', 'xianyu', 'taobao'].includes(activeSubView)) ||
+            (activeView === 'orders' && ['xianyu', 'taobao'].includes(activeSubView))) {
+          state.meta.activeSubView = scope === 'ALL' ? 'all' : scope;
+        } else if (activeView === 'consign' && scope !== 'ALL' && ['xianyu-list', 'taobao-list'].includes(activeSubView)) {
+          state.meta.activeSubView = scope + '-list';
+        }
+        return { ok: true, meta: state.meta };
+      }
       case 'nav.set': {
         if (payload.section) state.meta.activeSection = payload.section;
         if (payload.view) state.meta.activeView = payload.view;
         if (payload.subView !== undefined) state.meta.activeSubView = payload.subView;
-        if (payload.platformScope) state.meta.platformScope = payload.platformScope;
+        if (['ALL', 'xianyu', 'taobao'].includes(payload.platformScope)) state.meta.platformScope = payload.platformScope;
         return { ok: true, meta: state.meta };
       }
 

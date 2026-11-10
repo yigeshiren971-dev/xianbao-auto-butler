@@ -541,6 +541,7 @@
           return {
             ok: Boolean(nat.ok),
             status: nat.status || 200,
+            location: nat.location || '',
             setCookies: nat.setCookies || [],
             text: nat.text || '',
             json,
@@ -564,6 +565,7 @@
             return {
               ok: Boolean(data.ok),
               status: data.status || 200,
+              location: data.location || '',
               setCookies: data.setCookies || [],
               text: data.text || '',
               json: data.json || null,
@@ -577,7 +579,7 @@
     // 3. Direct fetch (Node.js runtime or permissive WebView)
     if (typeof fetch === 'function') {
       try {
-        const fetchOpts = { method, headers, ...(opts.publicListing ? { redirect: 'error', credentials: 'omit',
+        const fetchOpts = { method, headers, ...(opts.publicListing ? { redirect: 'manual', credentials: 'omit',
           ...(typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function' ? { signal: AbortSignal.timeout(8000) } : {}) } : {}) };
         if (body && method !== 'GET' && method !== 'HEAD') {
           fetchOpts.body = body;
@@ -596,6 +598,7 @@
         return {
           ok: res.ok,
           status: res.status,
+          location: opts.publicListing ? res.headers?.get?.('location') || '' : '',
           setCookies,
           text,
           json,
@@ -1085,25 +1088,68 @@
     return null;
   }
 
+  const pddHosts = ['mobile.yangkeduo.com', 'mobile.pinduoduo.com'];
+  const pddGoodsPath = /^\/goods(?:1|2)?\.html$/;
+  const pddIdPaths = ['/mall_quality_assurance.html', '/duo_coupon_landing.html'];
+  const listingItemId = /^\d{5,24}$/;
+
+  function transferURLs(input) {
+    const urls = String(input || '').match(/https?:\/\/[^\s<>"“”。，、！？【】]+/gi) || [];
+    return urls.flatMap(raw => {
+      try {
+        const u = new URL(raw);
+        if (!u.port && !u.username && !u.password && ['http:', 'https:'].includes(u.protocol)) return [u];
+      } catch (_) {}
+      return [];
+    });
+  }
+
   function transferSource(platform, input) {
-    const raw = String(input || '').match(/https:\/\/[^\s<>"“”。，、]+/i)?.[0];
-    let u;
-    try { u = new URL(raw); } catch (_) { return null; }
-    if (u.port || u.username || u.password || u.protocol !== 'https:') return null;
+    const value = String(input || '').trim();
+    if (platform === 'pdd' && listingItemId.test(value)) {
+      return { platform, itemId: value, url: 'https://mobile.yangkeduo.com/goods.html?goods_id=' + value };
+    }
+    for (const u of transferURLs(input)) {
+      const source = listingFromURL(platform, u);
+      if (source) return source;
+    }
+    return null;
+  }
+
+  function listingFromURL(platform, u) {
+    if (u.protocol !== 'https:' && platform !== 'pdd') return null;
     const host = u.hostname;
     const path = u.pathname;
     let itemId, base;
     if (platform === 'taobao' && ['item.taobao.com', 'detail.tmall.com'].includes(host) && path === '/item.htm') {
       itemId = u.searchParams.get('id'); base = `https://${host}/item.htm?id=`;
-    } else if (platform === 'pdd' && ['mobile.yangkeduo.com', 'mobile.pinduoduo.com'].includes(host) && path === '/goods.html') {
+    } else if (platform === 'pdd' && pddHosts.includes(host) && (pddGoodsPath.test(path) || pddIdPaths.includes(path))) {
       itemId = u.searchParams.get('goods_id'); base = `https://${host}/goods.html?goods_id=`;
     } else if (platform === 'alibaba' && host === 'detail.1688.com') {
       itemId = path.match(/^\/offer\/(\d+)\.html$/)?.[1]; base = 'https://detail.1688.com/offer/';
     } else if (platform === 'curio' && ['www.goofish.com', 'goofish.com'].includes(host) && /^\/item\/?$/.test(path)) {
       itemId = u.searchParams.get('id'); base = 'https://www.goofish.com/item?id=';
     }
-    if (!itemId || !/^\d{5,24}$/.test(itemId)) return null;
+    if (!itemId || !listingItemId.test(itemId)) return null;
     return { platform, itemId, url: base + itemId + (platform === 'alibaba' ? '.html' : '') };
+  }
+
+  function pddShareURL(input) {
+    for (const u of transferURLs(input)) {
+      if (pddHosts.includes(u.hostname) && pddGoodsPath.test(u.pathname)) {
+        const token = u.searchParams.get('ps');
+        if (token && /^[a-z0-9_-]{4,64}$/i.test(token)) return `https://${u.hostname}${u.pathname}?ps=${token}`;
+      }
+      if (u.hostname === 'p.pinduoduo.com' && /^\/[a-z0-9_-]{4,64}\/?$/i.test(u.pathname)) {
+        return 'https://p.pinduoduo.com' + u.pathname.replace(/\/$/, '');
+      }
+    }
+    return '';
+  }
+
+  function isPublicListingURL(url) {
+    return ['taobao', 'pdd', 'alibaba', 'curio'].some(platform => transferSource(platform, url)?.url === url) ||
+      Boolean(url && pddShareURL(url) === url);
   }
 
   function publicListingData(html) {
@@ -1143,11 +1189,30 @@
   }
 
   async function collectTransferSource(platform, input) {
-    const source = transferSource(platform, input);
+    let source = transferSource(platform, input);
+    const get = url => requestRemote({ url, publicListing: true, headers: { Accept: 'text/html' } });
+    if (!source && platform === 'pdd') {
+      let link = pddShareURL(input);
+      if (!link) return { ok: false, error: '请粘贴拼多多分享链接、带 goods_id 的详情网址，或直接输入数字商品编号。' };
+      const seen = new Set();
+      while (link && !seen.has(link) && seen.size < 3) {
+        seen.add(link);
+        const out = await get(link);
+        if (![301, 302, 303, 307, 308].includes(out.status) || !out.location) break;
+        let target;
+        try { target = new URL(out.location, link).href; } catch (_) { break; }
+        source = transferSource('pdd', target);
+        if (source) break;
+        link = pddShareURL(target);
+      }
+      if (!source) return { ok: false, error: '短链接没有返回商品编号，可能已失效或仅能在 App 打开。请在浏览器打开商品页，复制地址栏中带 goods_id= 的网址；也可以直接粘贴数字商品编号。' };
+    }
     if (!source) return { ok: false, error: '请在来源平台打开分享链接，再复制带商品编号的完整详情网址' };
-    const out = await requestRemote({ url: source.url, publicListing: true, headers: { Accept: 'text/html' } });
+    const out = await get(source.url);
     const data = out.ok && publicListingData(out.text);
-    if (!data) return { ok: false, source, error: '来源平台未返回可读取的商品详情。淘宝可从已同步商品选取；也可从原详情页复制资料。' };
+    if (!data) return { ok: false, source, error: platform === 'pdd'
+      ? `已识别商品编号 ${source.itemId}，但拼多多没有返回可读取的原标题。可从原商品页复制标题继续。`
+      : '来源平台未返回可读取的商品详情。淘宝可从已同步商品选取；也可从原详情页复制资料。' };
     return { ok: true, source: { ...source, ...data } };
   }
 
@@ -2347,6 +2412,7 @@
     readXianyuIncomingMessages,
     fetchShopRemoteData,
     transferSource,
+    isPublicListingURL,
     collectTransferSource,
     deliverRemoteOrder,
     polishRemoteProduct,

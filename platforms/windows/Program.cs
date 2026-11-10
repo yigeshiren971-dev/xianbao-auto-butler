@@ -75,7 +75,7 @@ namespace XianBaoAutoButler
                 if (publicListing && (!Uri.TryCreate(targetUrl, UriKind.Absolute, out var listingUri) ||
                     listingUri.Scheme != "https" || !listingUri.IsDefaultPort || listingUri.UserInfo.Length != 0 ||
                     Array.IndexOf(new[] { "item.taobao.com", "detail.tmall.com", "mobile.yangkeduo.com",
-                        "mobile.pinduoduo.com", "detail.1688.com", "www.goofish.com" }, listingUri.Host) < 0))
+                        "mobile.pinduoduo.com", "p.pinduoduo.com", "detail.1688.com", "www.goofish.com" }, listingUri.Host) < 0))
                     throw new InvalidOperationException("Unsupported marketplace URL");
 
                 var cookies = new List<string>();
@@ -140,6 +140,7 @@ namespace XianBaoAutoButler
                     proxied = true,
                     ok = resp != null && resp.IsSuccessStatusCode,
                     status = resp != null ? (int)resp.StatusCode : 0,
+                    location = publicListing ? resp?.Headers.Location?.OriginalString ?? "" : "",
                     setCookies = cookies,
                     text = respText
                 });

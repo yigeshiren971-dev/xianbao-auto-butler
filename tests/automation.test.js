@@ -33,7 +33,7 @@ test('collects real product metadata and refuses a login page or an unrelated UR
     calls++;
     assert.equal(url, 'https://item.taobao.com/item.htm?id=123456789012');
     assert.equal(opts.credentials, 'omit');
-    assert.equal(opts.redirect, 'error');
+    assert.equal(opts.redirect, 'manual');
     return { ok: true, status: 200, text: async () => calls === 1 ? payload : '<title>登录 - 淘宝</title>' };
   });
   assert.equal((await connector.collectTransferSource('taobao', 'https://item.taobao.com.evil.test/item.htm?id=123456789012')).ok, false);
@@ -80,6 +80,51 @@ test('uses seller quantities, preserves zero, and never fills missing inventory 
   assert.equal(unknown.online, true, 'partial sync must not mark missing items offline');
   Engine.dispatch(state, 'shop.sync', { id: shop.id, remoteItemsComplete: true, remoteItems: [] });
   assert.equal(unknown.online, false, 'explicitly complete catalog may mark listings offline');
+});
+
+test('resolves Pinduoduo product links and returns a known ID even when the title is blocked', async () => {
+  const calls = [];
+  const direct = 'https://mobile.yangkeduo.com/goods.html?goods_id=123456789012';
+  const short = 'https://mobile.yangkeduo.com/goods2.html?ps=TestShare1';
+  const refused = 'https://p.pinduoduo.com/TestShare2';
+  const connector = connectorWith(async (url, opts) => {
+    calls.push(url);
+    assert.equal(opts.credentials, 'omit');
+    const redirect = url === short ? '/mall_quality_assurance.html?goods_id=123456789012&_oak_share_url=ignored'
+      : url === refused ? 'https://untrusted.example/goods.html?goods_id=123456789012' : null;
+    return { ok: !redirect, status: redirect ? 307 : 200, headers: { get: name => name === 'location' ? redirect : null },
+      text: async () => '<title>拼多多</title>' };
+  });
+  for (const input of ['123456789012', '活动 https://mobile.yangkeduo.com/goods1.html?goods_id=123456789012',
+    'https://mobile.yangkeduo.com/goods2.html?goods_id=123456789012&extra=123',
+    'https://mobile.yangkeduo.com/duo_coupon_landing.html?goods_id=123456789012']) {
+    assert.equal(connector.transferSource('pdd', input)?.url, direct);
+  }
+  assert.equal(connector.isPublicListingURL(short), true);
+  assert.equal(connector.isPublicListingURL(short + '&other=1'), false);
+  const result = await connector.collectTransferSource('pdd', '分享商品 ' + short + '，复制查看');
+  assert.equal(result.ok, false);
+  assert.equal(result.source.url, direct);
+  assert.match(result.error, /已识别商品编号/);
+  const unsafe = await connector.collectTransferSource('pdd', refused);
+  assert.equal(unsafe.ok, false);
+  assert.equal(unsafe.source, undefined);
+  assert.deepEqual(calls, [short, direct, refused]);
+});
+
+test('platform switch validates, selects matching tabs, and preserves shared card stock', () => {
+  const state = Engine.createInitialState();
+  Engine.dispatch(state, 'nav.set', { section: 'sales', view: 'shops', subView: 'xianyu' });
+  assert.equal(Engine.dispatch(state, 'meta.setPlatformScope', { platformScope: 'taobao' }).ok, true);
+  assert.equal(state.meta.activeSubView, 'taobao');
+  assert.equal(state.meta.platformScope, 'taobao');
+  assert.equal(Engine.dispatch(state, 'meta.setPlatformScope', { platformScope: 'pdd' }).ok, false);
+  assert.equal(state.meta.platformScope, 'taobao');
+  state.sales.orders.push({ platform: 'taobao', status: 'shipped', amount: 5 }, { platform: 'xianyu', status: 'shipped', amount: 8 });
+  state.kami.stock.push({ status: 'unsold' });
+  assert.equal(Engine.getOverviewMetrics(state, 'taobao').totalRevenue, 5);
+  assert.equal(Engine.getOverviewMetrics(state, 'taobao').unsoldCards, 1);
+  assert.equal(Engine.dispatch(state, 'meta.setPlatformScope', { platformScope: 'ALL' }).meta.activeSubView, 'all');
 });
 
 test('transfer drafts cannot ship, and only a bound paid target listing may use the selected card or text', async () => {

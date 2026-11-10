@@ -24,7 +24,8 @@ class IOSBridgeCoordinator: NSObject, WKScriptMessageHandler {
         let bodyStr = (dict["body"] as? String) ?? ""
         let publicListing = (dict["publicListing"] as? Bool) == true
         if publicListing && !(url.scheme == "https" && url.user == nil && url.password == nil && url.port == nil &&
-            ["item.taobao.com", "detail.tmall.com", "mobile.yangkeduo.com", "mobile.pinduoduo.com", "detail.1688.com", "www.goofish.com"].contains(url.host ?? "")) {
+            ["item.taobao.com", "detail.tmall.com", "mobile.yangkeduo.com", "mobile.pinduoduo.com",
+             "p.pinduoduo.com", "detail.1688.com", "www.goofish.com"].contains(url.host ?? "")) {
             let js = "window.__XIANBAO_PENDING_REQ__['\(reqId)']({ok:false,status:400});delete window.__XIANBAO_PENDING_REQ__['\(reqId)'];"
             webView?.evaluateJavaScript(js, completionHandler: nil)
             return
@@ -67,6 +68,7 @@ class IOSBridgeCoordinator: NSObject, WKScriptMessageHandler {
             let payload: [String: Any] = [
                 "ok": (status >= 200 && status < (publicListing ? 300 : 400) && error == nil),
                 "status": status,
+                "location": publicListing ? httpResp?.value(forHTTPHeaderField: "Location") ?? "" : "",
                 "text": text,
                 "setCookies": setCookies
             ]

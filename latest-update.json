@@ -1,29 +1,29 @@
 {
   "appName": "闲宝自动管家",
   "bundleId": "pro.xianbao.butler",
-  "version": "2.5.5",
-  "publishedAt": "2026-11-10T14:39:37.667Z",
+  "version": "2.5.6",
+  "publishedAt": "2026-11-10T15:00:44.621Z",
   "repository": "https://github.com/yigeshiren971-dev/xianbao-auto-butler",
   "packages": {
     "macos": {
-      "path": "dist/releases/macos/XianBao-Auto-Butler-2.5.5-macOS-arm64.dmg",
-      "sizeBytes": 1293341,
-      "sha256": "51787db2845899e7ac2217a4cc8ffc326ab99304e10439645e71e2c2d0718bdd"
+      "path": "dist/releases/macos/XianBao-Auto-Butler-2.5.6-macOS-arm64.dmg",
+      "sizeBytes": 1295446,
+      "sha256": "1e2bb881b3df8f07175f67168db01b468a96246bc2fc61e8a4e634299bac8b6f"
     },
     "windowsSetup": {
-      "path": "dist/releases/windows/XianBao-Auto-Butler-2.5.5-Windows-x64-Setup.exe",
-      "sizeBytes": 943113,
-      "sha256": "139f827bacea927f165fb3189ceac217c57791d64f1568d5dc1a6e77d1eb6d42"
+      "path": "dist/releases/windows/XianBao-Auto-Butler-2.5.6-Windows-x64-Setup.exe",
+      "sizeBytes": 948745,
+      "sha256": "542b442754ec3f126a91f59f58eea9975d7f99b16884013f3fdcfa5cbd954e51"
     },
     "windowsPortable": {
-      "path": "dist/releases/windows/XianBao-Auto-Butler-2.5.5-Windows-x64-Portable.zip",
-      "sizeBytes": 495185,
-      "sha256": "3bb19246efe820f4b4a6b7e74e61f30e09251704531f4cfb3f00151cf2101085"
+      "path": "dist/releases/windows/XianBao-Auto-Butler-2.5.6-Windows-x64-Portable.zip",
+      "sizeBytes": 499287,
+      "sha256": "3151a207f8f945d2081cbb3b9b58cde2984b33ab0ade9db7cfd33c3273e5f0c8"
     },
     "androidApk": {
-      "path": "dist/releases/android/XianBao-Auto-Butler-2.5.5-Android.apk",
-      "sizeBytes": 184574,
-      "sha256": "44b2cdded949c16a14f5ef4cd35e9d44e2652f35a7e435bddac95d66d2e13c69"
+      "path": "dist/releases/android/XianBao-Auto-Butler-2.5.6-Android.apk",
+      "sizeBytes": 186248,
+      "sha256": "fcee226dbbbac3ca5b291da24a999ad9e99a87c911a93d692eef760bd21a0439"
     },
     "iosIpa": {
       "exists": false

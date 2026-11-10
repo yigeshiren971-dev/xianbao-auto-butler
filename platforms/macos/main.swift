@@ -403,6 +403,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
             let payload: [String: Any] = [
                 "ok": (status >= 200 && status < (publicListing ? 300 : 400) && error == nil),
                 "status": status,
+                "location": publicListing ? httpResp?.value(forHTTPHeaderField: "Location") ?? "" : "",
                 "text": text,
                 "setCookies": collector.collectedCookies
             ]
@@ -412,7 +413,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
     }
 
     private static func isPublicListingURL(_ url: URL) -> Bool {
-        let hosts = ["item.taobao.com", "detail.tmall.com", "mobile.yangkeduo.com", "mobile.pinduoduo.com", "detail.1688.com", "www.goofish.com"]
+        let hosts = ["item.taobao.com", "detail.tmall.com", "mobile.yangkeduo.com", "mobile.pinduoduo.com",
+                     "p.pinduoduo.com", "detail.1688.com", "www.goofish.com"]
         return url.scheme == "https" && hosts.contains(url.host ?? "") && url.user == nil && url.password == nil && url.port == nil
     }
 

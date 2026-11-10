@@ -75,8 +75,7 @@ const server = http.createServer((req, res) => {
   if (req.method === 'POST' && url.pathname === '/api/platform/proxy') {
     readJsonBody(req).then(async parsed => {
       let targetUrl = String(parsed.url || '');
-      const publicUrl = parsed.publicListing === true && ['taobao', 'pdd', 'alibaba', 'curio']
-        .map(platform => Platform.transferSource(platform, targetUrl)).find(s => s?.url === targetUrl);
+      const publicUrl = parsed.publicListing === true && Platform.isPublicListingURL(targetUrl);
       if (parsed.publicListing ? !publicUrl : !/^https:\/\/([a-z0-9.-]+\.)?(goofish\.com|taobao\.com|goofish\.pro|alibaba\.com)\//i.test(targetUrl)) {
         return sendJson(res, 400, { ok: false, error: 'Unsupported target host' });
       }
@@ -114,6 +113,7 @@ const server = http.createServer((req, res) => {
         proxied: true,
         ok: r.ok,
         status: r.status,
+        location: publicUrl ? r.headers.get('location') || '' : '',
         setCookies,
         text,
         json

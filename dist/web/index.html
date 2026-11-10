@@ -953,6 +953,7 @@ img { max-width: 100%; }
           return {
             ok: Boolean(nat.ok),
             status: nat.status || 200,
+            location: nat.location || '',
             setCookies: nat.setCookies || [],
             text: nat.text || '',
             json,
@@ -976,6 +977,7 @@ img { max-width: 100%; }
             return {
               ok: Boolean(data.ok),
               status: data.status || 200,
+              location: data.location || '',
               setCookies: data.setCookies || [],
               text: data.text || '',
               json: data.json || null,
@@ -989,7 +991,7 @@ img { max-width: 100%; }
     // 3. Direct fetch (Node.js runtime or permissive WebView)
     if (typeof fetch === 'function') {
       try {
-        const fetchOpts = { method, headers, ...(opts.publicListing ? { redirect: 'error', credentials: 'omit',
+        const fetchOpts = { method, headers, ...(opts.publicListing ? { redirect: 'manual', credentials: 'omit',
           ...(typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function' ? { signal: AbortSignal.timeout(8000) } : {}) } : {}) };
         if (body && method !== 'GET' && method !== 'HEAD') {
           fetchOpts.body = body;
@@ -1008,6 +1010,7 @@ img { max-width: 100%; }
         return {
           ok: res.ok,
           status: res.status,
+          location: opts.publicListing ? res.headers?.get?.('location') || '' : '',
           setCookies,
           text,
           json,
@@ -1497,25 +1500,68 @@ img { max-width: 100%; }
     return null;
   }
 
+  const pddHosts = ['mobile.yangkeduo.com', 'mobile.pinduoduo.com'];
+  const pddGoodsPath = /^\/goods(?:1|2)?\.html$/;
+  const pddIdPaths = ['/mall_quality_assurance.html', '/duo_coupon_landing.html'];
+  const listingItemId = /^\d{5,24}$/;
+
+  function transferURLs(input) {
+    const urls = String(input || '').match(/https?:\/\/[^\s<>"“”。，、！？【】]+/gi) || [];
+    return urls.flatMap(raw => {
+      try {
+        const u = new URL(raw);
+        if (!u.port && !u.username && !u.password && ['http:', 'https:'].includes(u.protocol)) return [u];
+      } catch (_) {}
+      return [];
+    });
+  }
+
   function transferSource(platform, input) {
-    const raw = String(input || '').match(/https:\/\/[^\s<>"“”。，、]+/i)?.[0];
-    let u;
-    try { u = new URL(raw); } catch (_) { return null; }
-    if (u.port || u.username || u.password || u.protocol !== 'https:') return null;
+    const value = String(input || '').trim();
+    if (platform === 'pdd' && listingItemId.test(value)) {
+      return { platform, itemId: value, url: 'https://mobile.yangkeduo.com/goods.html?goods_id=' + value };
+    }
+    for (const u of transferURLs(input)) {
+      const source = listingFromURL(platform, u);
+      if (source) return source;
+    }
+    return null;
+  }
+
+  function listingFromURL(platform, u) {
+    if (u.protocol !== 'https:' && platform !== 'pdd') return null;
     const host = u.hostname;
     const path = u.pathname;
     let itemId, base;
     if (platform === 'taobao' && ['item.taobao.com', 'detail.tmall.com'].includes(host) && path === '/item.htm') {
       itemId = u.searchParams.get('id'); base = `https://${host}/item.htm?id=`;
-    } else if (platform === 'pdd' && ['mobile.yangkeduo.com', 'mobile.pinduoduo.com'].includes(host) && path === '/goods.html') {
+    } else if (platform === 'pdd' && pddHosts.includes(host) && (pddGoodsPath.test(path) || pddIdPaths.includes(path))) {
       itemId = u.searchParams.get('goods_id'); base = `https://${host}/goods.html?goods_id=`;
     } else if (platform === 'alibaba' && host === 'detail.1688.com') {
       itemId = path.match(/^\/offer\/(\d+)\.html$/)?.[1]; base = 'https://detail.1688.com/offer/';
     } else if (platform === 'curio' && ['www.goofish.com', 'goofish.com'].includes(host) && /^\/item\/?$/.test(path)) {
       itemId = u.searchParams.get('id'); base = 'https://www.goofish.com/item?id=';
     }
-    if (!itemId || !/^\d{5,24}$/.test(itemId)) return null;
+    if (!itemId || !listingItemId.test(itemId)) return null;
     return { platform, itemId, url: base + itemId + (platform === 'alibaba' ? '.html' : '') };
+  }
+
+  function pddShareURL(input) {
+    for (const u of transferURLs(input)) {
+      if (pddHosts.includes(u.hostname) && pddGoodsPath.test(u.pathname)) {
+        const token = u.searchParams.get('ps');
+        if (token && /^[a-z0-9_-]{4,64}$/i.test(token)) return `https://${u.hostname}${u.pathname}?ps=${token}`;
+      }
+      if (u.hostname === 'p.pinduoduo.com' && /^\/[a-z0-9_-]{4,64}\/?$/i.test(u.pathname)) {
+        return 'https://p.pinduoduo.com' + u.pathname.replace(/\/$/, '');
+      }
+    }
+    return '';
+  }
+
+  function isPublicListingURL(url) {
+    return ['taobao', 'pdd', 'alibaba', 'curio'].some(platform => transferSource(platform, url)?.url === url) ||
+      Boolean(url && pddShareURL(url) === url);
   }
 
   function publicListingData(html) {
@@ -1555,11 +1601,30 @@ img { max-width: 100%; }
   }
 
   async function collectTransferSource(platform, input) {
-    const source = transferSource(platform, input);
+    let source = transferSource(platform, input);
+    const get = url => requestRemote({ url, publicListing: true, headers: { Accept: 'text/html' } });
+    if (!source && platform === 'pdd') {
+      let link = pddShareURL(input);
+      if (!link) return { ok: false, error: '请粘贴拼多多分享链接、带 goods_id 的详情网址，或直接输入数字商品编号。' };
+      const seen = new Set();
+      while (link && !seen.has(link) && seen.size < 3) {
+        seen.add(link);
+        const out = await get(link);
+        if (![301, 302, 303, 307, 308].includes(out.status) || !out.location) break;
+        let target;
+        try { target = new URL(out.location, link).href; } catch (_) { break; }
+        source = transferSource('pdd', target);
+        if (source) break;
+        link = pddShareURL(target);
+      }
+      if (!source) return { ok: false, error: '短链接没有返回商品编号，可能已失效或仅能在 App 打开。请在浏览器打开商品页，复制地址栏中带 goods_id= 的网址；也可以直接粘贴数字商品编号。' };
+    }
     if (!source) return { ok: false, error: '请在来源平台打开分享链接，再复制带商品编号的完整详情网址' };
-    const out = await requestRemote({ url: source.url, publicListing: true, headers: { Accept: 'text/html' } });
+    const out = await get(source.url);
     const data = out.ok && publicListingData(out.text);
-    if (!data) return { ok: false, source, error: '来源平台未返回可读取的商品详情。淘宝可从已同步商品选取；也可从原详情页复制资料。' };
+    if (!data) return { ok: false, source, error: platform === 'pdd'
+      ? `已识别商品编号 ${source.itemId}，但拼多多没有返回可读取的原标题。可从原商品页复制标题继续。`
+      : '来源平台未返回可读取的商品详情。淘宝可从已同步商品选取；也可从原详情页复制资料。' };
     return { ok: true, source: { ...source, ...data } };
   }
 
@@ -2759,6 +2824,7 @@ img { max-width: 100%; }
     readXianyuIncomingMessages,
     fetchShopRemoteData,
     transferSource,
+    isPublicListingURL,
     collectTransferSource,
     deliverRemoteOrder,
     polishRemoteProduct,
@@ -2778,7 +2844,7 @@ img { max-width: 100%; }
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  const APP_VERSION = '2.5.5';
+  const APP_VERSION = '2.5.6';
   const APP_NAME = '闲宝自动管家';
   function normalizeStock(value) {
     if (typeof value !== 'number' && (typeof value !== 'string' || !/^\d+$/.test(value.trim()))) return null;
@@ -3749,9 +3815,14 @@ img { max-width: 100%; }
     return away ? { matched: true, reply: offline.content, scenario: '不在线回复' } : { matched: false };
   }
 
-  function getOverviewMetrics(state) {
+  function getOverviewMetrics(state, scope = 'ALL') {
+    const inScope = item => scope === 'ALL' || (item.platform || 'xianyu') === scope;
+    const orders = state.sales.orders.filter(inScope);
+    const shops = state.sales.shops.filter(inScope);
+    const refunds = state.sales.refunds.filter(inScope);
+    const records = state.kami.records.filter(inScope);
     const todayPrefix = nowIso().slice(0, 10);
-    const hasLocalToday = state.sales.orders.some(o => String(o && o.createdAt || '').slice(0, 10) === todayPrefix);
+    const hasLocalToday = orders.some(o => String(o && o.createdAt || '').slice(0, 10) === todayPrefix);
     const allDatePrefixes = state.sales.orders
       .map(o => String(o && o.createdAt || '').slice(0, 10))
       .filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d))
@@ -3767,29 +3838,29 @@ img { max-width: 100%; }
       o.status !== 'closed' &&
       o.status !== 'pending_pay' &&
       o.status !== 'wait_pay';
-    const todayValidOrders = state.sales.orders.filter(o =>
+    const todayValidOrders = orders.filter(o =>
       isValidRevenueOrder(o) &&
       (!o.createdAt || String(o.createdAt).slice(0, 10) === activeDatePrefix)
     );
     const orderRevenue = todayValidOrders.reduce((s, o) => s + Number(o.amount || 0), 0);
-    const hasOrderDates = state.sales.orders.some(o => Boolean(o && o.createdAt));
-    const shopRevenue = hasOrderDates ? 0 : state.sales.shops.reduce((s, x) => s + Number(x.todayRevenue || 0), 0);
+    const hasOrderDates = orders.some(o => Boolean(o && o.createdAt));
+    const shopRevenue = hasOrderDates ? 0 : shops.reduce((s, x) => s + Number(x.todayRevenue || 0), 0);
     const totalRevenue = Math.max(shopRevenue, orderRevenue);
-    const totalOrders = state.sales.orders.length;
-    const deliveredOrders = state.sales.orders.filter(o =>
+    const totalOrders = orders.length;
+    const deliveredOrders = orders.filter(o =>
       o.status === 'shipped' || o.status === 'completed' || o.status === 'rated'
     ).length;
     const unsoldCards = state.kami.stock.filter(s => s.status === 'unsold').length;
     const soldCards = state.kami.stock.filter(s => s.status === 'sold').length;
-    const avgLatency = state.kami.records.length
-      ? Math.round(state.kami.records.reduce((s, r) => s + (r.latencyMs || 80), 0) / state.kami.records.length)
+    const avgLatency = records.length
+      ? Math.round(records.reduce((s, r) => s + (r.latencyMs || 80), 0) / records.length)
       : 0;
-    const pendingRefunds = state.sales.refunds.filter(r => r.status === 'pending').length;
-    const xianyuShops = state.sales.shops.filter(s => (s.platform || 'xianyu') === 'xianyu').length;
-    const taobaoShops = state.sales.shops.filter(s => s.platform === 'taobao').length;
-    const xianyuOrders = state.sales.orders.filter(o => (o.platform || 'xianyu') === 'xianyu').length;
-    const taobaoOrders = state.sales.orders.filter(o => o.platform === 'taobao').length;
-    const giftDispatchedCount = state.kami.records.filter(r => r.stage === 'receive_gift' || r.stage === 'rate_gift').length;
+    const pendingRefunds = refunds.filter(r => r.status === 'pending').length;
+    const xianyuShops = shops.filter(s => (s.platform || 'xianyu') === 'xianyu').length;
+    const taobaoShops = shops.filter(s => s.platform === 'taobao').length;
+    const xianyuOrders = orders.filter(o => (o.platform || 'xianyu') === 'xianyu').length;
+    const taobaoOrders = orders.filter(o => o.platform === 'taobao').length;
+    const giftDispatchedCount = records.filter(r => r.stage === 'receive_gift' || r.stage === 'rate_gift').length;
 
     return {
       totalRevenue: Number(totalRevenue.toFixed(2)),
@@ -4191,11 +4262,24 @@ img { max-width: 100%; }
     if (!state.common.logs) state.common.logs = [];
 
     switch (action) {
+      case 'meta.setPlatformScope': {
+        const scope = payload.platformScope;
+        if (!['ALL', 'xianyu', 'taobao'].includes(scope)) return { ok: false, error: '无效的平台范围' };
+        state.meta.platformScope = scope;
+        const { activeView, activeSubView } = state.meta;
+        if ((activeView === 'shops' && ['all', 'xianyu', 'taobao'].includes(activeSubView)) ||
+            (activeView === 'orders' && ['xianyu', 'taobao'].includes(activeSubView))) {
+          state.meta.activeSubView = scope === 'ALL' ? 'all' : scope;
+        } else if (activeView === 'consign' && scope !== 'ALL' && ['xianyu-list', 'taobao-list'].includes(activeSubView)) {
+          state.meta.activeSubView = scope + '-list';
+        }
+        return { ok: true, meta: state.meta };
+      }
       case 'nav.set': {
         if (payload.section) state.meta.activeSection = payload.section;
         if (payload.view) state.meta.activeView = payload.view;
         if (payload.subView !== undefined) state.meta.activeSubView = payload.subView;
-        if (payload.platformScope) state.meta.platformScope = payload.platformScope;
+        if (['ALL', 'xianyu', 'taobao'].includes(payload.platformScope)) state.meta.platformScope = payload.platformScope;
         return { ok: true, meta: state.meta };
       }
 
@@ -6332,7 +6416,7 @@ window.__XIANBAO_BRAND_ICON__ = "data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMTI4I
             parsed.meta.activeSection = 'library';
             if (parsed.meta.activeSubView === 'all') parsed.meta.activeSubView = 'message';
           }
-          if (!parsed.meta.platformScope) parsed.meta.platformScope = 'ALL';
+          if (!['ALL', 'xianyu', 'taobao'].includes(parsed.meta.platformScope)) parsed.meta.platformScope = 'ALL';
           if (!parsed.meta.activeSubView || (parsed.meta.activeView === 'overview' && parsed.meta.activeSubView === 'all')) parsed.meta.activeSubView = 'dashboard';
           if (parsed.common.automation) {
             parsed.common.automation.currentVersion = Engine.APP_VERSION;
@@ -6454,7 +6538,7 @@ window.__XIANBAO_BRAND_ICON__ = "data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMTI4I
       title: '销售管理',
       items: [
         { section: 'sales', view: 'overview', defaultSub: 'dashboard', label: '经营概览' },
-        { section: 'sales', view: 'shops', defaultSub: 'xianyu', label: '授权店铺' },
+        { section: 'sales', view: 'shops', defaultSub: 'all', label: '授权店铺' },
         { section: 'sales', view: 'products', defaultSub: 'on-sale', label: '商品管理' },
         { section: 'sales', view: 'orders', defaultSub: 'all', label: '订单管理' },
         { section: 'sales', view: 'refunds', defaultSub: 'all', label: '售后管理' },
@@ -6501,9 +6585,9 @@ window.__XIANBAO_BRAND_ICON__ = "data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMTI4I
   ];
 
   function getSecNavConfig(section, view) {
-    const prods = state.sales.products || [];
-    const ords = state.sales.orders || [];
-    const rfs = state.sales.refunds || [];
+    const prods = state.sales.products.filter(p => matchPlatformScope(p.platform));
+    const ords = state.sales.orders.filter(o => matchPlatformScope(o.platform));
+    const rfs = state.sales.refunds.filter(r => matchPlatformScope(r.platform));
     const shops = state.sales.shops || [];
 
     if (section === 'sales' && view === 'overview') {
@@ -6520,6 +6604,7 @@ window.__XIANBAO_BRAND_ICON__ = "data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMTI4I
       return {
         title: '店铺管理',
         items: [
+          { id: 'all', label: '全部店铺', badge: shops.filter(s => matchPlatformScope(s.platform)).length },
           { id: 'xianyu', label: '闲鱼店铺', badge: shops.filter(s => (s.platform || 'xianyu') === 'xianyu').length },
           { id: 'taobao', label: '淘宝店铺', badge: shops.filter(s => s.platform === 'taobao').length },
           { id: 'detail', label: '店铺详情配置' }
@@ -7279,8 +7364,8 @@ window.__XIANBAO_BRAND_ICON__ = "data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMTI4I
 
   function renderTopHeader() {
     const scope = state.meta.platformScope || 'ALL';
-    const pendingOrders = state.sales.orders.filter(o => o.status === 'pending_ship').length;
-    const pendingRefunds = state.sales.refunds.filter(r => r.status === 'pending').length;
+    const pendingOrders = state.sales.orders.filter(o => o.status === 'pending_ship' && matchPlatformScope(o.platform)).length;
+    const pendingRefunds = state.sales.refunds.filter(r => r.status === 'pending' && matchPlatformScope(r.platform)).length;
     return `
       <header class="top-header">
         <div class="header-start">
@@ -7937,9 +8022,10 @@ ${esc(renderedStmt)}
   // ==================== 销售管理 1：统计总览 (overview: dashboard / shop-rank / realtime-flow) ====================
   function renderOverview() {
     const sub = state.meta.activeSubView || 'dashboard';
-    const m = Engine.getOverviewMetrics(state);
+    const m = Engine.getOverviewMetrics(state, state.meta.platformScope);
     const shops = state.sales.shops.filter(s => matchPlatformScope(s.platform));
-    const recentRecords = state.kami.records.slice(0, 12);
+    const records = state.kami.records.filter(r => matchPlatformScope(r.platform));
+    const recentRecords = records.slice(0, 12);
 
     const kpiHtml = `
       <div class="overview-grid">
@@ -7963,7 +8049,7 @@ ${esc(renderedStmt)}
         ${[
           ['orders', '已发货订单', `${m.deliveredOrders} / ${m.totalOrders}`, `赠礼 ${m.giftDispatchedCount} 次 · 平均耗时 ${m.avgLatency}ms`, 'sales:orders:sended'],
           ['stock', '可用卡密', m.unsoldCards, `已售 ${m.soldCards} 张 · ${state.kami.kinds.length} 个卡种`, 'kami:stock:unsold'],
-          ['products', '在售商品', state.sales.products.filter(p => p.online).length, `待处理售后 ${m.pendingRefunds} 笔 · 回复规则 ${state.common.autoReplies.length} 条`, 'sales:products:on-sale']
+          ['products', '在售商品', state.sales.products.filter(p => p.online && matchPlatformScope(p.platform)).length, `待处理售后 ${m.pendingRefunds} 笔 · 回复规则 ${state.common.autoReplies.length} 条`, 'sales:products:on-sale']
         ].map(([symbol, label, value, note, target]) => `
           <button type="button" class="metric-card" data-nav="${target}">
             <span class="metric-top"><span class="metric-icon">${icon(symbol)}</span>${icon('chevron', 15)}</span>
@@ -8030,9 +8116,9 @@ ${esc(renderedStmt)}
     }
 
     if (sub === 'realtime-flow') {
-      const paidCnt = state.kami.records.filter(r => r.stage === 'paid').length;
-      const rcvCnt = state.kami.records.filter(r => r.stage === 'receive_gift').length;
-      const rateCnt = state.kami.records.filter(r => r.stage === 'rate_gift').length;
+      const paidCnt = records.filter(r => r.stage === 'paid').length;
+      const rcvCnt = records.filter(r => r.stage === 'receive_gift').length;
+      const rateCnt = records.filter(r => r.stage === 'rate_gift').length;
       return `
         ${kpiHtml}
         <div class="panel">
@@ -8178,7 +8264,7 @@ ${esc(renderedStmt)}
   }
 
   function renderShops() {
-    const sub = state.meta.activeSubView || 'xianyu';
+    const sub = state.meta.activeSubView || 'all';
     const detail = sub === 'detail';
     const list = state.sales.shops.filter(s => {
       if (sub === 'xianyu' || sub === 'taobao') return (s.platform || 'xianyu') === sub;
@@ -8447,7 +8533,7 @@ ${esc(renderedStmt)}
             <span>所属店铺</span>
             <select class="field-select" id="filter-prod-shop">
               <option value="ALL">全部店铺</option>
-              ${state.sales.shops.map(s => `<option value="${s.id}" ${prodShopFilter === s.id ? 'selected' : ''}>${esc(Engine.getShopDisplayName(s))}</option>`).join('')}
+              ${state.sales.shops.filter(s => matchPlatformScope(s.platform)).map(s => `<option value="${s.id}" ${prodShopFilter === s.id ? 'selected' : ''}>${esc(Engine.getShopDisplayName(s))}</option>`).join('')}
             </select>
           </div>
           <div class="filter-item">
@@ -8969,10 +9055,10 @@ ${esc(renderedStmt)}
           <button class="link-btn" data-nav="sales:shops:${catalogPlatform}">前往授权店铺与同步商品</button>
         </div>` : ''}
         <div class="form-row">
-          <label for="tf-url">来源商品详情网址</label>
-          <div class="transfer-input-actions"><input class="field-input" id="tf-url" value="${esc(d.url || '')}" placeholder="粘贴已打开的完整商品详情网址" />
+          <label for="tf-url">${sub === 'pdd' ? '拼多多分享链接或商品编号' : '来源商品详情网址'}</label>
+          <div class="transfer-input-actions"><input class="field-input" id="tf-url" value="${esc(d.url || '')}" placeholder="${sub === 'pdd' ? '可粘贴整段分享文字，也可输入数字商品编号' : '粘贴已打开的完整商品详情网址'}" />
             <button type="button" class="btn" id="btn-collect-transfer" ${transferReading ? 'disabled' : ''}>${transferReading ? '正在读取…' : '采集原标题'}</button></div>
-          <p class="field-note">分享短链接请先在来源平台打开，再复制含商品编号的详情网址。</p>
+          <p class="field-note">${sub === 'pdd' ? '商品编号是地址栏中 goods_id= 后的数字，到下一个 & 为止。分享短链接可直接粘贴；只有小程序口令时，请打开商品后复制网页链接。' : '分享短链接请先在来源平台打开，再复制含商品编号的详情网址。'}</p>
           ${d.error ? `<p class="form-error" role="alert">${esc(d.error)}</p>` : ''}
         </div>
         ${d.manualSource ? `<div class="form-row">
@@ -11088,14 +11174,22 @@ ${esc(renderedStmt)}
         execDispatch('nav.set', {
           section: state.meta.activeSection,
           view: state.meta.activeView,
-          subView
+          subView,
+          platformScope: state.meta.platformScope !== 'ALL' && ['shops', 'orders'].includes(state.meta.activeView) &&
+            ['xianyu', 'taobao'].includes(subView) ? subView : undefined
         });
       };
     });
 
     qAll('[data-plat-scope]').forEach(el => {
       el.onclick = () => {
-        execDispatch('meta.setPlatformScope', { platformScope: el.getAttribute('data-plat-scope') });
+        const scope = el.getAttribute('data-plat-scope');
+        if (scope !== state.meta.platformScope) {
+          prodShopFilter = 'ALL';
+          selectedProducts.clear();
+        }
+        statusNotice = '';
+        execDispatch('meta.setPlatformScope', { platformScope: scope });
       };
     });
 
@@ -11289,6 +11383,7 @@ ${esc(renderedStmt)}
       const draft = currentTransfer();
       draft.url = transferUrl.value;
       draft.sourceProductId = '';
+      draft.manualSource = null;
     };
     for (const [id, field] of [['tf-title', 'title'], ['tf-shopId', 'shopId'], ['tf-price', 'price'], ['tf-stock', 'stock'],
       ['tf-kindId', 'kindId'], ['tf-fixedText', 'fixedText'], ['tf-manual-title', 'manualTitle']]) {
@@ -11317,12 +11412,12 @@ ${esc(renderedStmt)}
       const draft = currentTransfer();
       const input = draft.url;
       const source = Platform?.transferSource(draft.platform, input);
-      if (!source) {
+      if (!source && draft.platform !== 'pdd') {
         Object.assign(draft, { error: '请复制来源平台的完整商品详情网址，网址需含商品编号。', source: null, manualSource: null });
         return render();
       }
       const catalogPlatform = { taobao: 'taobao', curio: 'xianyu' }[draft.platform];
-      const local = state.sales.products.find(p => p.platform === catalogPlatform && String(p.xianyuItemId) === source.itemId);
+      const local = source && state.sales.products.find(p => p.platform === catalogPlatform && String(p.xianyuItemId) === source.itemId);
       if (local?.title) return setTransferSource(draft, { ...sourceFromCatalog(draft.platform, local), url: source.url });
       draft.error = '';
       transferReading = true;
@@ -11331,7 +11426,11 @@ ${esc(renderedStmt)}
         const result = await Platform.collectTransferSource(draft.platform, input);
         if (transferDraft !== draft || draft.url !== input) return;
         if (result.ok) setTransferSource(draft, result.source);
-        else Object.assign(draft, { source: null, manualSource: result.source || source, error: result.error });
+        else {
+          const manualSource = result.source || source;
+          Object.assign(draft, { source: null, manualSource, error: result.error });
+          if (manualSource) draft.url = manualSource.url;
+        }
       } catch (_) {
         if (transferDraft === draft && draft.url === input) Object.assign(draft, { source: null, manualSource: source, error: '暂时无法读取来源平台，请稍后重试或从原商品页复制资料。' });
       } finally {
@@ -11342,6 +11441,9 @@ ${esc(renderedStmt)}
     bindClick('btn-use-manual-transfer', () => {
       const draft = currentTransfer();
       const title = String(draft.manualTitle || '').trim();
+      if (!draft.manualSource || Platform?.transferSource(draft.platform, draft.url)?.itemId !== draft.manualSource.itemId) {
+        draft.error = '链接已修改，请重新采集商品编号'; return render();
+      }
       if (!title) { draft.error = '请填写从原详情页复制的商品标题'; return render(); }
       setTransferSource(draft, { ...draft.manualSource, title, manual: true });
     });

@@ -24,7 +24,7 @@
             parsed.meta.activeSection = 'library';
             if (parsed.meta.activeSubView === 'all') parsed.meta.activeSubView = 'message';
           }
-          if (!parsed.meta.platformScope) parsed.meta.platformScope = 'ALL';
+          if (!['ALL', 'xianyu', 'taobao'].includes(parsed.meta.platformScope)) parsed.meta.platformScope = 'ALL';
           if (!parsed.meta.activeSubView || (parsed.meta.activeView === 'overview' && parsed.meta.activeSubView === 'all')) parsed.meta.activeSubView = 'dashboard';
           if (parsed.common.automation) {
             parsed.common.automation.currentVersion = Engine.APP_VERSION;
@@ -146,7 +146,7 @@
       title: '销售管理',
       items: [
         { section: 'sales', view: 'overview', defaultSub: 'dashboard', label: '经营概览' },
-        { section: 'sales', view: 'shops', defaultSub: 'xianyu', label: '授权店铺' },
+        { section: 'sales', view: 'shops', defaultSub: 'all', label: '授权店铺' },
         { section: 'sales', view: 'products', defaultSub: 'on-sale', label: '商品管理' },
         { section: 'sales', view: 'orders', defaultSub: 'all', label: '订单管理' },
         { section: 'sales', view: 'refunds', defaultSub: 'all', label: '售后管理' },
@@ -193,9 +193,9 @@
   ];
 
   function getSecNavConfig(section, view) {
-    const prods = state.sales.products || [];
-    const ords = state.sales.orders || [];
-    const rfs = state.sales.refunds || [];
+    const prods = state.sales.products.filter(p => matchPlatformScope(p.platform));
+    const ords = state.sales.orders.filter(o => matchPlatformScope(o.platform));
+    const rfs = state.sales.refunds.filter(r => matchPlatformScope(r.platform));
     const shops = state.sales.shops || [];
 
     if (section === 'sales' && view === 'overview') {
@@ -212,6 +212,7 @@
       return {
         title: '店铺管理',
         items: [
+          { id: 'all', label: '全部店铺', badge: shops.filter(s => matchPlatformScope(s.platform)).length },
           { id: 'xianyu', label: '闲鱼店铺', badge: shops.filter(s => (s.platform || 'xianyu') === 'xianyu').length },
           { id: 'taobao', label: '淘宝店铺', badge: shops.filter(s => s.platform === 'taobao').length },
           { id: 'detail', label: '店铺详情配置' }
@@ -971,8 +972,8 @@
 
   function renderTopHeader() {
     const scope = state.meta.platformScope || 'ALL';
-    const pendingOrders = state.sales.orders.filter(o => o.status === 'pending_ship').length;
-    const pendingRefunds = state.sales.refunds.filter(r => r.status === 'pending').length;
+    const pendingOrders = state.sales.orders.filter(o => o.status === 'pending_ship' && matchPlatformScope(o.platform)).length;
+    const pendingRefunds = state.sales.refunds.filter(r => r.status === 'pending' && matchPlatformScope(r.platform)).length;
     return `
       <header class="top-header">
         <div class="header-start">
@@ -1629,9 +1630,10 @@ ${esc(renderedStmt)}
   // ==================== 销售管理 1：统计总览 (overview: dashboard / shop-rank / realtime-flow) ====================
   function renderOverview() {
     const sub = state.meta.activeSubView || 'dashboard';
-    const m = Engine.getOverviewMetrics(state);
+    const m = Engine.getOverviewMetrics(state, state.meta.platformScope);
     const shops = state.sales.shops.filter(s => matchPlatformScope(s.platform));
-    const recentRecords = state.kami.records.slice(0, 12);
+    const records = state.kami.records.filter(r => matchPlatformScope(r.platform));
+    const recentRecords = records.slice(0, 12);
 
     const kpiHtml = `
       <div class="overview-grid">
@@ -1655,7 +1657,7 @@ ${esc(renderedStmt)}
         ${[
           ['orders', '已发货订单', `${m.deliveredOrders} / ${m.totalOrders}`, `赠礼 ${m.giftDispatchedCount} 次 · 平均耗时 ${m.avgLatency}ms`, 'sales:orders:sended'],
           ['stock', '可用卡密', m.unsoldCards, `已售 ${m.soldCards} 张 · ${state.kami.kinds.length} 个卡种`, 'kami:stock:unsold'],
-          ['products', '在售商品', state.sales.products.filter(p => p.online).length, `待处理售后 ${m.pendingRefunds} 笔 · 回复规则 ${state.common.autoReplies.length} 条`, 'sales:products:on-sale']
+          ['products', '在售商品', state.sales.products.filter(p => p.online && matchPlatformScope(p.platform)).length, `待处理售后 ${m.pendingRefunds} 笔 · 回复规则 ${state.common.autoReplies.length} 条`, 'sales:products:on-sale']
         ].map(([symbol, label, value, note, target]) => `
           <button type="button" class="metric-card" data-nav="${target}">
             <span class="metric-top"><span class="metric-icon">${icon(symbol)}</span>${icon('chevron', 15)}</span>
@@ -1722,9 +1724,9 @@ ${esc(renderedStmt)}
     }
 
     if (sub === 'realtime-flow') {
-      const paidCnt = state.kami.records.filter(r => r.stage === 'paid').length;
-      const rcvCnt = state.kami.records.filter(r => r.stage === 'receive_gift').length;
-      const rateCnt = state.kami.records.filter(r => r.stage === 'rate_gift').length;
+      const paidCnt = records.filter(r => r.stage === 'paid').length;
+      const rcvCnt = records.filter(r => r.stage === 'receive_gift').length;
+      const rateCnt = records.filter(r => r.stage === 'rate_gift').length;
       return `
         ${kpiHtml}
         <div class="panel">
@@ -1870,7 +1872,7 @@ ${esc(renderedStmt)}
   }
 
   function renderShops() {
-    const sub = state.meta.activeSubView || 'xianyu';
+    const sub = state.meta.activeSubView || 'all';
     const detail = sub === 'detail';
     const list = state.sales.shops.filter(s => {
       if (sub === 'xianyu' || sub === 'taobao') return (s.platform || 'xianyu') === sub;
@@ -2139,7 +2141,7 @@ ${esc(renderedStmt)}
             <span>所属店铺</span>
             <select class="field-select" id="filter-prod-shop">
               <option value="ALL">全部店铺</option>
-              ${state.sales.shops.map(s => `<option value="${s.id}" ${prodShopFilter === s.id ? 'selected' : ''}>${esc(Engine.getShopDisplayName(s))}</option>`).join('')}
+              ${state.sales.shops.filter(s => matchPlatformScope(s.platform)).map(s => `<option value="${s.id}" ${prodShopFilter === s.id ? 'selected' : ''}>${esc(Engine.getShopDisplayName(s))}</option>`).join('')}
             </select>
           </div>
           <div class="filter-item">
@@ -2661,10 +2663,10 @@ ${esc(renderedStmt)}
           <button class="link-btn" data-nav="sales:shops:${catalogPlatform}">前往授权店铺与同步商品</button>
         </div>` : ''}
         <div class="form-row">
-          <label for="tf-url">来源商品详情网址</label>
-          <div class="transfer-input-actions"><input class="field-input" id="tf-url" value="${esc(d.url || '')}" placeholder="粘贴已打开的完整商品详情网址" />
+          <label for="tf-url">${sub === 'pdd' ? '拼多多分享链接或商品编号' : '来源商品详情网址'}</label>
+          <div class="transfer-input-actions"><input class="field-input" id="tf-url" value="${esc(d.url || '')}" placeholder="${sub === 'pdd' ? '可粘贴整段分享文字，也可输入数字商品编号' : '粘贴已打开的完整商品详情网址'}" />
             <button type="button" class="btn" id="btn-collect-transfer" ${transferReading ? 'disabled' : ''}>${transferReading ? '正在读取…' : '采集原标题'}</button></div>
-          <p class="field-note">分享短链接请先在来源平台打开，再复制含商品编号的详情网址。</p>
+          <p class="field-note">${sub === 'pdd' ? '商品编号是地址栏中 goods_id= 后的数字，到下一个 & 为止。分享短链接可直接粘贴；只有小程序口令时，请打开商品后复制网页链接。' : '分享短链接请先在来源平台打开，再复制含商品编号的详情网址。'}</p>
           ${d.error ? `<p class="form-error" role="alert">${esc(d.error)}</p>` : ''}
         </div>
         ${d.manualSource ? `<div class="form-row">
@@ -4780,14 +4782,22 @@ ${esc(renderedStmt)}
         execDispatch('nav.set', {
           section: state.meta.activeSection,
           view: state.meta.activeView,
-          subView
+          subView,
+          platformScope: state.meta.platformScope !== 'ALL' && ['shops', 'orders'].includes(state.meta.activeView) &&
+            ['xianyu', 'taobao'].includes(subView) ? subView : undefined
         });
       };
     });
 
     qAll('[data-plat-scope]').forEach(el => {
       el.onclick = () => {
-        execDispatch('meta.setPlatformScope', { platformScope: el.getAttribute('data-plat-scope') });
+        const scope = el.getAttribute('data-plat-scope');
+        if (scope !== state.meta.platformScope) {
+          prodShopFilter = 'ALL';
+          selectedProducts.clear();
+        }
+        statusNotice = '';
+        execDispatch('meta.setPlatformScope', { platformScope: scope });
       };
     });
 
@@ -4981,6 +4991,7 @@ ${esc(renderedStmt)}
       const draft = currentTransfer();
       draft.url = transferUrl.value;
       draft.sourceProductId = '';
+      draft.manualSource = null;
     };
     for (const [id, field] of [['tf-title', 'title'], ['tf-shopId', 'shopId'], ['tf-price', 'price'], ['tf-stock', 'stock'],
       ['tf-kindId', 'kindId'], ['tf-fixedText', 'fixedText'], ['tf-manual-title', 'manualTitle']]) {
@@ -5009,12 +5020,12 @@ ${esc(renderedStmt)}
       const draft = currentTransfer();
       const input = draft.url;
       const source = Platform?.transferSource(draft.platform, input);
-      if (!source) {
+      if (!source && draft.platform !== 'pdd') {
         Object.assign(draft, { error: '请复制来源平台的完整商品详情网址，网址需含商品编号。', source: null, manualSource: null });
         return render();
       }
       const catalogPlatform = { taobao: 'taobao', curio: 'xianyu' }[draft.platform];
-      const local = state.sales.products.find(p => p.platform === catalogPlatform && String(p.xianyuItemId) === source.itemId);
+      const local = source && state.sales.products.find(p => p.platform === catalogPlatform && String(p.xianyuItemId) === source.itemId);
       if (local?.title) return setTransferSource(draft, { ...sourceFromCatalog(draft.platform, local), url: source.url });
       draft.error = '';
       transferReading = true;
@@ -5023,7 +5034,11 @@ ${esc(renderedStmt)}
         const result = await Platform.collectTransferSource(draft.platform, input);
         if (transferDraft !== draft || draft.url !== input) return;
         if (result.ok) setTransferSource(draft, result.source);
-        else Object.assign(draft, { source: null, manualSource: result.source || source, error: result.error });
+        else {
+          const manualSource = result.source || source;
+          Object.assign(draft, { source: null, manualSource, error: result.error });
+          if (manualSource) draft.url = manualSource.url;
+        }
       } catch (_) {
         if (transferDraft === draft && draft.url === input) Object.assign(draft, { source: null, manualSource: source, error: '暂时无法读取来源平台，请稍后重试或从原商品页复制资料。' });
       } finally {
@@ -5034,6 +5049,9 @@ ${esc(renderedStmt)}
     bindClick('btn-use-manual-transfer', () => {
       const draft = currentTransfer();
       const title = String(draft.manualTitle || '').trim();
+      if (!draft.manualSource || Platform?.transferSource(draft.platform, draft.url)?.itemId !== draft.manualSource.itemId) {
+        draft.error = '链接已修改，请重新采集商品编号'; return render();
+      }
       if (!title) { draft.error = '请填写从原详情页复制的商品标题'; return render(); }
       setTransferSource(draft, { ...draft.manualSource, title, manual: true });
     });
