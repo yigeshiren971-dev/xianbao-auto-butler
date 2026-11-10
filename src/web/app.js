@@ -17,6 +17,9 @@
           parsed.meta = parsed.meta || {};
           parsed.meta.version = Engine.APP_VERSION;
           parsed.meta.theme = 'light';
+          if (['accounts', 'portability'].includes(parsed.meta.activeView)) {
+            Object.assign(parsed.meta, { activeSection: 'common', activeView: 'settings', activeSubView: 'general' });
+          }
           if (!parsed.meta.platformScope) parsed.meta.platformScope = 'ALL';
           if (!parsed.meta.activeSubView || (parsed.meta.activeView === 'overview' && parsed.meta.activeSubView === 'all')) parsed.meta.activeSubView = 'dashboard';
           if (parsed.common.automation) {
@@ -54,6 +57,12 @@
   }
 
   let state = loadState();
+  const automation = window.XianBaoAutomation?.createRunner({ Engine, Platform, readState: () => state, persist: saveState });
+  const replyStartedAt = Date.now();
+  const selectedProducts = new Set();
+  let visibleProducts = [];
+  let visibleOrders = [];
+  let productOperationBusy = false;
   let navigationOpen = false;
   let searchQuery = '';
   let activeModal = null;
@@ -136,7 +145,7 @@
     },
     {
       id: 'kami',
-      title: '卡密仓库',
+      title: '虚拟发货管理',
       items: [
         { section: 'kami', view: 'kinds', defaultSub: 'list', label: '卡种管理' },
         { section: 'kami', view: 'stock', defaultSub: 'all', label: '卡密库存' },
@@ -152,9 +161,7 @@
       title: '系统设置',
       items: [
         { section: 'common', view: 'settings', defaultSub: 'general', label: '偏好设置' },
-        { section: 'common', view: 'accounts', defaultSub: 'list', label: '账号' },
         { section: 'common', view: 'logs', defaultSub: 'all', label: '日志' },
-        { section: 'common', view: 'portability', defaultSub: 'backup', label: '客户端' }
       ]
     }
   ];
@@ -419,7 +426,7 @@
         title: '自动化任务',
         items: [
           { id: 'tasks', label: '守护任务总览' },
-          { id: 'polish', label: '定时擦亮设置' }
+          { id: 'polish', label: '定时任务设置' }
         ]
       };
     }
@@ -433,15 +440,6 @@
         ]
       };
     }
-    if (section === 'common' && view === 'accounts') {
-      return {
-        title: '系统账号',
-        items: [
-          { id: 'list', label: '子账号列表', badge: (state.common.accounts || []).length },
-          { id: 'roles', label: '角色权限说明' }
-        ]
-      };
-    }
     if (section === 'common' && view === 'logs') {
       return {
         title: '系统日志',
@@ -451,11 +449,7 @@
       };
     }
     return {
-      title: '客户端管理',
-      items: [
-        { id: 'backup', label: '数据备份与迁移' },
-        { id: 'client', label: '版本与热更新' }
-      ]
+      title: '工作台', items: []
     };
   }
   function renderBrandLogo(size = 36) {
@@ -642,21 +636,13 @@
   }
 
   async function pushAutoDeliveredOrders(shop, autoDeliveredList) {
-    if (!Platform || !Array.isArray(autoDeliveredList) || !autoDeliveredList.length) return;
-    for (const item of autoDeliveredList) {
-      const ord = state.sales.orders.find(o => o.id === item.orderId || o.orderNo === item.orderNo) || item;
-      const ordShop = state.sales.shops.find(s => s.id === (ord && ord.shopId));
-      const activeShop = (ordShop && ordShop.cookies) ? ordShop : ((shop && shop.cookies) ? shop : state.sales.shops.find(s => s.cookies));
-      if (ord && activeShop) {
-        try {
-          await Platform.deliverRemoteOrder(activeShop, {
-            ...ord,
-            ...item,
-            messages: item.messages || ord.deliveryMessages || (item.message ? [item.message] : [])
-          }, item.message || ord.deliveryMessage || '');
-        } catch (_) {}
-      }
+    let sent = 0;
+    for (const item of autoDeliveredList || []) {
+      const order = state.sales.orders.find(o => o.id === item.orderId);
+      if (!order || order.shopId !== shop.id || !automation) continue;
+      if (await automation.sendDelivery(shop, order, item.messages || order.deliveryMessages)) sent++;
     }
+    return sent;
   }
 
   function healShopAuthenticatedCookies(rem) {
@@ -819,53 +805,59 @@
     try {
       let changed = false;
       let deliveredCount = 0;
-      const seenCookieFingerprints = new Set();
-      const sortedShops = [...state.sales.shops].sort((a, b) => (b.cookies ? 1 : 0) - (a.cookies ? 1 : 0));
-      for (const s of sortedShops) {
-        if (!s.cookies) continue;
-        const fp = String(s.cookies).slice(0, 120);
-        if (seenCookieFingerprints.has(fp)) continue;
-        seenCookieFingerprints.add(fp);
+      const seenShops = new Set();
+      for (const shop of [...state.sales.shops]) {
+        if (!shop.cookies) continue;
+        const identity = (shop.platform || 'xianyu') + ':' + (shop.sellerId || shop.id);
+        if (seenShops.has(identity)) continue;
+        seenShops.add(identity);
         try {
-          const rem = await Platform.fetchShopRemoteData(s);
-          healShopAuthenticatedCookies(rem);
-          const prevOrderSnapshot = state.sales.orders.map(o => `${o.orderNo}:${o.status}`).join('|');
-          const prevRefundSnapshot = state.sales.refunds.map(r => `${r.refundNo}:${r.status}:${(r.progressNodes || []).length}:${r.latestNotice || ''}`).join('|');
-          const prevProdCount = state.sales.products.length;
-          const sOut = Engine.dispatch(state, 'shop.sync', {
-            id: s.id,
-            cookies: (!s.sellerId || !rem.authenticatedUserId || String(s.sellerId) === String(rem.authenticatedUserId)) ? (rem.cookies || s.cookies) : s.cookies,
-            remoteProfile: rem.remoteProfile,
-            remoteItems: rem.remoteItems,
-            remoteOrders: rem.remoteOrders,
-            remoteRefunds: rem.remoteRefunds
+          const remote = await Platform.fetchShopRemoteData(shop);
+          healShopAuthenticatedCookies(remote);
+          const snapshot = () => JSON.stringify([
+            state.sales.products.map(p => [p.id, p.title, p.online, p.stock]), state.sales.refunds.map(r => [r.id, r.status, r.latestNotice]),
+            state.sales.orders.map(o => [o.id, o.status, o.itemTitle, o.buyerConfirmation?.sentAt, o.buyerConfirmation?.confirmedAt, o.remoteDelivery?.status]),
+            Engine.getShopDisplayName(shop), shop.imConnected, state.common.automation.activity?.[0]?.at
+          ]);
+          const previous = snapshot();
+          const ownerMatches = !shop.sellerId || !remote.authenticatedUserId || String(shop.sellerId) === String(remote.authenticatedUserId);
+          shop.imConnected = Boolean(remote.imConnected);
+          const synced = Engine.dispatch(state, 'shop.sync', {
+            id: shop.id, cookies: ownerMatches ? remote.cookies : shop.cookies,
+            remoteProfile: remote.remoteProfile, remoteItems: remote.remoteItems,
+            remoteOrders: ownerMatches ? remote.remoteOrders : [], remoteRefunds: ownerMatches ? remote.remoteRefunds : []
           });
-          if (sOut && Array.isArray(sOut.autoDeliveredList) && sOut.autoDeliveredList.length > 0) {
-            await pushAutoDeliveredOrders(s, sOut.autoDeliveredList);
-            deliveredCount += sOut.autoDeliveredList.length;
-            changed = true;
+          if (ownerMatches) {
+            deliveredCount += await pushAutoDeliveredOrders(shop, synced.autoDeliveredList);
+            saveState();
+            await automation?.confirmations(shop, remote.remoteOrders);
+            await automation?.replies(shop, remote, replyStartedAt);
+            await automation?.restock(shop);
           }
-          const nextOrderSnapshot = state.sales.orders.map(o => `${o.orderNo}:${o.status}`).join('|');
-          const nextRefundSnapshot = state.sales.refunds.map(r => `${r.refundNo}:${r.status}:${(r.progressNodes || []).length}:${r.latestNotice || ''}`).join('|');
-          if (nextOrderSnapshot !== prevOrderSnapshot || nextRefundSnapshot !== prevRefundSnapshot || state.sales.products.length !== prevProdCount) {
-            changed = true;
-          }
+          changed = changed || previous !== snapshot();
         } catch (_) {}
       }
       if (changed) {
-        if (deliveredCount > 0) {
-          statusNotice = `⚡ 已自动同步并完成 ${deliveredCount} 笔订单自动发货`;
-        }
-        saveState();
-        const activeTag = document.activeElement && document.activeElement.tagName;
-        const isTyping = activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT';
-        if (!activeModal && !isTyping) {
-          render();
-        }
+        if (deliveredCount) statusNotice = `平台已接收 ${deliveredCount} 笔自动发货`;
+        const tag = document.activeElement?.tagName;
+        if (!activeModal && !['INPUT', 'TEXTAREA', 'SELECT'].includes(tag)) render();
       }
     } finally {
       bgOrderPollBusy = false;
     }
+  }
+
+  async function runProductOperation(action, ids, options) {
+    if (!automation || productOperationBusy || !ids.length) return;
+    productOperationBusy = true;
+    statusNotice = `正在处理 ${ids.length} 件商品…`;
+    render();
+    try {
+      const result = await automation.products(action, ids, options);
+      const reason = result.results.find(r => !r.ok)?.reason;
+      statusNotice = `商品操作完成：成功 ${result.succeeded} 件，失败 ${result.failed} 件${reason ? ' · ' + reason : ''}`;
+      return result;
+    } finally { productOperationBusy = false; render(); }
   }
 
   function saveState() {
@@ -883,13 +875,19 @@
 
   function execDispatch(action, payload) {
     const res = Engine.dispatch(state, action, payload);
-    if (action === 'order.ship' && res && res.ok && res.order && Platform) {
-      const ord = res.order;
-      const shop = state.sales.shops.find(s => s.id === ord.shopId && s.cookies) || state.sales.shops.find(s => s.cookies);
-      if (shop) {
-        Platform.deliverRemoteOrder(shop, ord, ord.deliveryMessage || ord.deliveredCard || '').catch(() => {});
+    const deliveries = ['order.deliverManual', 'order.swapCard'].includes(action) && res.ok ? [res] :
+      action === 'order.batchShip' ? (res.deliveries || []) : [];
+    for (const delivery of deliveries) {
+      const order = delivery.order;
+      const shop = state.sales.shops.find(s => s.id === order?.shopId);
+      if (automation && shop && (shop.cookies || shop.appKey) && order.sessionId) {
+        automation.sendDelivery(shop, order, delivery.deliveryMessages).then(ok => {
+          statusNotice = ok ? '平台已接收发货' : '发货未获平台确认，请检查订单';
+          render();
+        });
       }
     }
+    if (res && res.ok === false) statusNotice = res.reason || res.error || '操作未完成';
     saveState();
     render();
     return res;
@@ -980,7 +978,7 @@
               </button>`;
             }).join('')}
           </section>`).join('')}
-        <div class="nav-footer"><span>客户端</span><span>v${esc(state.meta.version)}</span></div>
+        <div class="nav-footer"><span>版本</span><span>v${esc(state.meta.version)}</span></div>
       </nav>
     `;
   }
@@ -1043,6 +1041,7 @@
       rateGiftTemplateId: existing.rateGiftTemplateId || existing.templateId || defaultTpl.id || 'tpl-default-msg',
       rateGiftPostscript: existing.rateGiftPostscript || '感谢五星好评！这是您的好评专属福利',
       statementEnabled: existing.statementEnabled !== false,
+      requireBuyerConfirmation: Boolean(existing.requireBuyerConfirmation),
       statementId: existing.statementId || '',
       statement: existing.statement || '',
       autoRestock: existing.autoRestock !== false,
@@ -1093,7 +1092,8 @@
     d.rateGiftText = val('m-cs-rateGiftText', d.rateGiftText);
     d.rateGiftTemplateId = val('m-cs-rateGiftTemplateId', d.rateGiftTemplateId);
     d.rateGiftPostscript = val('m-cs-rateGiftPostscript', d.rateGiftPostscript);
-    d.statementEnabled = chk('m-cs-statementEnabled', d.statementEnabled);
+    d.requireBuyerConfirmation = chk('m-cs-statementEnabled', d.requireBuyerConfirmation);
+    if (d.requireBuyerConfirmation) d.statementEnabled = true;
     d.statementId = val('m-cs-statementId', d.statementId);
     d.statement = val('m-cs-statement', d.statement);
     d.autoRestock = chk('m-cs-autoRestock', d.autoRestock);
@@ -1125,9 +1125,9 @@
     const selectedStmtObj = d.statementId ? stmtList.find(s => s.id === d.statementId) : null;
     const platStmt = (state.kami.statements && state.kami.statements[d.platform || 'xianyu']) || { content: '' };
     const rawStmt = d.statement || (selectedStmtObj && selectedStmtObj.content) || platStmt.content || '';
-    const renderedStmt = rawStmt
-      .replace(/\{\$订单编号\}/g, sampleOrder.orderNo)
-      .replace(/\{\$发货确认链接\}/g, 'https://h5.m.goofish.com/item?id=' + sampleOrder.orderNo);
+    const renderedStmt = Engine.renderTemplate(rawStmt, {
+      order_no: sampleOrder.orderNo, confirm_url: '［买家确认链接］'
+    });
 
     return `
       <div class="panel" style="background:var(--subtle);border:1px dashed var(--line);margin-top:12px">
@@ -1146,9 +1146,9 @@
             <strong>[气泡${d.againSend ? '2' : '1'} · 阶段一付款后发货消息]：</strong>
 ${esc(mainMsg)}
           </div>
-          ${d.statementEnabled && renderedStmt ? `
+          ${d.requireBuyerConfirmation && renderedStmt ? `
             <div style="background:var(--mint);border:1px solid var(--line);padding:8px 12px;border-radius:6px;color:#475569;white-space:pre-wrap">
-              <strong>[独立发货声明消息（${esc(selectedStmtObj ? selectedStmtObj.title : '全局/单品防骗免责声明')}）]：</strong>
+              <strong>[付款后先发声明（${esc(selectedStmtObj ? selectedStmtObj.title : '全局/单品防骗免责声明')}）]：</strong>
 ${esc(renderedStmt)}
             </div>
           ` : '<div style="color:#94a3b8;font-size:12px">当前未启用发货声明或声明内容为空</div>'}
@@ -1196,7 +1196,7 @@ ${esc(renderedStmt)}
           <div class="filter-group">
             <button type="button" class="btn btn-sm ${showInlineAddTpl ? 'btn-primary' : ''}" id="btn-inline-toggle-add-tpl">+ 添加内容模板</button>
             <button type="button" class="btn btn-sm ${showInlineAddStmt ? 'btn-primary' : ''}" id="btn-inline-toggle-add-stmt">+ 添加发货声明</button>
-            <button type="button" class="btn btn-sm ${showInlineAddKind ? 'btn-primary' : ''}" id="btn-inline-toggle-add-kind">+ 快速新建卡种</button>
+            ${d.contentMode === 'kind' ? `<button type="button" class="btn btn-sm ${showInlineAddKind ? 'btn-primary' : ''}" id="btn-inline-toggle-add-kind">+ 快速新建卡种</button>` : ''}
           </div>
         </div>
 
@@ -1291,7 +1291,7 @@ ${esc(renderedStmt)}
         ` : ''}
 
         <!-- 页内内联面板 3：快速新建卡种 -->
-        ${showInlineAddKind ? `
+        ${showInlineAddKind && d.contentMode === 'kind' ? `
           <div class="panel" id="inline-add-kind-panel" style="border:1.5px solid #206547;background:#f4fbf7;margin-bottom:12px">
             <div class="panel-header">
               <div class="panel-title">📦 在发货设置中快速新建卡种并导入初始卡密</div>
@@ -1321,7 +1321,7 @@ ${esc(renderedStmt)}
           </div>
         ` : ''}
 
-        <div class="stage-grid">
+        <div class="stage-grid delivery-stages">
           <!-- 阶段一：付款后发货 -->
           <div class="stage-card ${d.paidEnabled ? 'active-stage' : ''}">
             <div class="stage-card-head">
@@ -1338,22 +1338,24 @@ ${esc(renderedStmt)}
                 <option value="none" ${d.contentMode === 'none' ? 'selected' : ''}>无卡密（仅发通知或改状态）</option>
               </select>
             </div>
-            <div class="form-row">
+            ${['kind', 'group'].includes(d.contentMode) ? `<div class="form-row">
               <label style="display:flex;justify-content:space-between;align-items:center">
-                <span>选择主发卡种 / 组合</span>
-                <button type="button" class="link-btn" id="btn-stage1-add-kind">+ 新建卡种</button>
+                <span>${d.contentMode === 'group' ? '选择组合' : '选择卡种'}</span>
+                ${d.contentMode === 'kind' ? '<button type="button" class="link-btn" id="btn-stage1-add-kind">+ 新建卡种</button>' : ''}
               </label>
               <select class="field-select" id="m-cs-targetId">
                 <option value="">-- 请选择卡种或组合 --</option>
-                ${state.kami.kinds.map(k => `<option value="${k.id}" ${d.targetId === k.id ? 'selected' : ''}>[卡种] ${esc(k.name)}</option>`).join('')}
-                ${state.kami.groups.map(g => `<option value="${g.id}" ${d.targetId === g.id ? 'selected' : ''}>[组合] ${esc(g.name)}</option>`).join('')}
+                ${(d.contentMode === 'kind' ? state.kami.kinds : []).map(k => `<option value="${k.id}" ${d.targetId === k.id ? 'selected' : ''}>[卡种] ${esc(k.name)}</option>`).join('')}
+                ${(d.contentMode === 'group' ? state.kami.groups : []).map(g => `<option value="${g.id}" ${d.targetId === g.id ? 'selected' : ''}>[组合] ${esc(g.name)}</option>`).join('')}
               </select>
-            </div>
-            <div class="form-row">
+            </div>` : ''}
+            ${d.contentMode === 'text' ? `<div class="form-row">
               <label>固定文本或网盘口令（当内容方式选固定文本时生效）</label>
-              <input class="field-input" id="m-cs-fixedText" value="${esc(d.fixedText)}" placeholder="输入网盘链接、提取码或固定发货文案..." />
-              <input type="hidden" id="m-cs-apiUrl" value="${esc(d.apiUrl)}" />
-            </div>
+              <textarea class="field-area" id="m-cs-fixedText" placeholder="输入网盘链接、提取码或固定发货文案…">${esc(d.fixedText)}</textarea>
+            </div>` : ''}
+            <input type="hidden" id="m-cs-apiUrl" value="${esc(d.apiUrl)}" />
+            <label class="inline-check"><input type="checkbox" id="m-cs-statementEnabled" ${d.requireBuyerConfirmation ? 'checked' : ''} /> 先发声明，买家确认后发货</label>
+            ${d.requireBuyerConfirmation && !state.common.confirmationRelay?.url ? '<div class="field-note">请先在偏好设置连接确认服务；连接前订单会保留为待发货。</div>' : ''}
             <div class="form-grid-2">
               <div class="form-row">
                 <label>发卡数量策略</label>
@@ -1474,10 +1476,7 @@ ${esc(renderedStmt)}
         <div class="panel" style="margin-top:12px;background:var(--subtle)">
           <div class="panel-header" style="margin-bottom:10px;padding-bottom:8px">
             <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
-              <label style="display:inline-flex;align-items:center;gap:6px;font-weight:700;cursor:pointer">
-                <input type="checkbox" id="m-cs-statementEnabled" ${d.statementEnabled !== false ? 'checked' : ''} />
-                <span>启用发货声明（防骗与售后免责声明）</span>
-              </label>
+              <strong>发货声明内容</strong>
               <select class="field-select" id="m-cs-statementId" style="width:260px">
                 <option value="" ${!d.statementId ? 'selected' : ''}>使用${platName}全局默认发货声明</option>
                 ${stmtList.map(st => `<option value="${st.id}" ${d.statementId === st.id ? 'selected' : ''}>${st.isDefault ? '[默认] ' : ''}${esc(st.title)} (${st.position === 'top' ? '前置' : '后置'})</option>`).join('')}
@@ -1785,12 +1784,14 @@ ${esc(renderedStmt)}
     const name = Engine.getShopDisplayName(shop);
     const account = [shop.accountNick, shop.memberId, shop.sellerId]
       .map(v => String(v || '').trim()).find(v => v && v !== name);
+    const accountFallback = !shop.displayNameOverride && !shop.platformDisplayName && !shop.shopName && !shop.displayName &&
+      (!shop.nick || [shop.accountNick, shop.memberId, shop.sellerId].includes(shop.nick));
     return `
       <div class="shop-identity">
         <div class="shop-monogram" aria-hidden="true">${esc(Array.from(name)[0] || '店')}</div>
         <div class="shop-identity-text">
           <strong>${esc(name)}</strong>
-          <span>${shop.platform === 'taobao' ? '淘宝' : '闲鱼'}${account ? ` · ${esc(account)}` : ''}</span>
+          <span>${shop.platform === 'taobao' ? '淘宝' : '闲鱼'}${accountFallback ? ' · 公开名称待同步' : ''}${account ? ` · ${esc(account)}` : ''}</span>
         </div>
       </div>`;
   }
@@ -1984,6 +1985,11 @@ ${esc(renderedStmt)}
             <div class="form-row">
               <label>计划名称</label>
               <input class="field-input" id="at-name" value="早晚高峰自动上下架计划" />
+              <label for="at-product">计划适用商品</label>
+              <select class="field-select" id="at-product">
+                <option value="">请选择商品</option>
+                ${state.sales.products.filter(p => p.xianyuItemId && matchPlatformScope(p.platform)).map(p => `<option value="${esc(p.id)}">${esc(p.title)}</option>`).join('')}
+              </select>
             </div>
             <div class="form-row">
               <label>每日上架时间 / 下架时间</label>
@@ -2006,7 +2012,7 @@ ${esc(renderedStmt)}
                     <td><strong>${esc(r.name)}</strong></td>
                     <td class="mono">${esc(r.upTime)}</td>
                     <td class="mono">${esc(r.downTime)}</td>
-                    <td><span class="badge green">开启</span></td>
+                    <td><span class="badge gray">${r.restockOnSoldOut ? '开启' : '关闭'}</span></td>
                     <td><span class="badge ${r.enabled ? 'yellow' : 'gray'}">${r.enabled ? '已启用' : '已停用'}</span></td>
                     <td>
                       <button class="link-btn" data-action="product.automatic.toggle" data-id="${r.id}">${r.enabled ? '停用' : '启用'}</button>
@@ -2049,6 +2055,10 @@ ${esc(renderedStmt)}
       return p.listType === sub;
     }).filter(p => !searchQuery || p.title.toLowerCase().includes(searchQuery.toLowerCase()) || String(p.xianyuItemId || '').includes(searchQuery));
 
+    visibleProducts = filtered.map(p => p.id);
+    const checkedCount = visibleProducts.filter(id => selectedProducts.has(id)).length;
+    const busy = productOperationBusy ? 'disabled' : '';
+    const noSelection = checkedCount ? busy : 'disabled';
     return `
       <div class="toolbar">
         <div class="filter-group">
@@ -2069,10 +2079,11 @@ ${esc(renderedStmt)}
 
         <div class="filter-group">
           <button class="btn btn-primary" id="btn-new-product">+ 发布/登记商品</button>
-          <button class="btn" id="btn-open-batch-edit">批量改价/改库存</button>
-          <button class="btn" id="btn-batch-polish-all">一键擦亮全部</button>
-          <button class="btn" id="btn-batch-online-all">批量上架</button>
-          <button class="btn" id="btn-batch-offline-all">批量下架</button>
+          <span class="selection-count">已选 ${checkedCount} 件</span>
+          <button class="btn" id="btn-open-batch-edit" ${noSelection}>批量改价/改库存</button>
+          <button class="btn" id="btn-batch-polish-all" ${busy}>${checkedCount ? '擦亮选中' : '一键擦亮当前列表'}</button>
+          <button class="btn" id="btn-batch-online-all" ${noSelection}>批量上架</button>
+          <button class="btn" id="btn-batch-offline-all" ${noSelection}>批量下架</button>
         </div>
       </div>
 
@@ -2091,7 +2102,7 @@ ${esc(renderedStmt)}
             <table class="data-table">
               <thead>
                 <tr>
-                  <th>平台 / 宝贝ID</th>
+                  <th class="check-cell"><input type="checkbox" id="product-select-all" aria-label="全选当前列表" ${checkedCount === filtered.length ? 'checked' : ''} /></th><th>平台 / 宝贝ID</th>
                   <th>商品标题</th>
                   <th>所属店铺</th>
                   <th>价格</th>
@@ -2109,6 +2120,7 @@ ${esc(renderedStmt)}
                   const kind = state.kami.kinds.find(k => k.id === p.kindId);
                   return `
                     <tr>
+                      <td class="check-cell"><input type="checkbox" data-product-select="${esc(p.id)}" aria-label="选择 ${esc(p.title)}" ${selectedProducts.has(p.id) ? 'checked' : ''} /></td>
                       <td>
                         <span class="badge ${p.platform === 'taobao' ? 'orange' : 'yellow'}">${p.platform === 'taobao' ? '淘宝' : '闲鱼'}</span>
                         <div class="mono" style="font-size:11px;color:var(--muted);margin-top:2px">${esc(p.xianyuItemId || p.id)}</div>
@@ -2135,8 +2147,8 @@ ${esc(renderedStmt)}
                       <td style="font-size:12px;color:var(--muted)">${esc(p.lastPolishedAt || '—')}</td>
                       <td>
                         <button class="link-btn" data-action="config-product-consign" data-id="${p.id}">发货设置</button>
-                        <button class="link-btn" data-action="product.polish" data-id="${p.id}">擦亮</button>
-                        <button class="link-btn" data-action="product.toggleOnline" data-id="${p.id}">${p.online ? '下架' : '上架'}</button>
+                        <button class="link-btn" data-action="product.polishOne" data-id="${p.id}">擦亮</button>
+                        <button class="link-btn" data-action="product.remoteOnline" data-id="${p.id}">${p.online ? '下架' : '上架'}</button>
                         <button class="link-btn" data-action="edit-product" data-id="${p.id}">编辑</button>
                         <button class="link-btn danger" data-action="product.delete" data-id="${p.id}">删除</button>
                       </td>
@@ -2153,6 +2165,24 @@ ${esc(renderedStmt)}
 
 
   // ==================== 销售管理 4：订单管理 (orders, 含 16 个子页面) ====================
+  function orderDeliveryLabel(order) {
+    if (order.remoteDelivery?.status === 'failed') return '平台未确认发货';
+    if (order.remoteDelivery?.status === 'sending') return '发货请求已发出，待平台确认';
+    if (order.remoteDelivery?.status === 'sent' && order.status === 'pending_ship') return '发货内容已发至聊天';
+    if (order.status !== 'pending_ship' || !order.buyerConfirmation) return '';
+    const gate = order.buyerConfirmation;
+    if (gate.confirmedAt) return gate.deliveryError || '买家已确认，待发货';
+    if (gate.sentAt) return '待买家确认发货';
+    if (gate.sendAttemptedAt) return '声明未获平台确认';
+    return state.common.confirmationRelay?.url ? '待发送发货声明' : '待连接确认服务';
+  }
+
+  function detailCell(value, label = '展开查看') {
+    const text = String(value || '');
+    if (text.length <= 36 && !text.includes('\n')) return esc(text || '—');
+    return `<details class="cell-details"><summary>${label}</summary><div class="cell-details-text">${esc(text)}</div></details>`;
+  }
+
   function renderOrders() {
     const sub = state.meta.activeSubView || 'all';
 
@@ -2310,6 +2340,7 @@ ${esc(renderedStmt)}
       return true;
     }).filter(o => !searchQuery || o.orderNo.toLowerCase().includes(searchQuery.toLowerCase()) || o.buyerNick.toLowerCase().includes(searchQuery.toLowerCase()) || String(o.itemTitle || '').toLowerCase().includes(searchQuery.toLowerCase()));
 
+    visibleOrders = filtered.map(o => o.id);
     const statusBadge = st => {
       const map = {
         pending_pay: ['gray', '待付款'],
@@ -2347,19 +2378,17 @@ ${esc(renderedStmt)}
           </div>
         ` : `
           <div class="table-wrap" tabindex="0" role="region" aria-label="数据表格">
-            <table class="data-table">
+            <table class="data-table orders-table">
+              <colgroup><col class="col-identifier"><col class="col-title"><col class="col-amount"><col class="col-state"><col class="col-delivery"><col class="col-note"><col class="col-actions"></colgroup>
               <thead>
                 <tr>
                   <th>平台 / 订单号</th>
-                  <th>买家昵称</th>
-                  <th>商品名称</th>
+                  <th>商品 / 买家</th>
                   <th>实付金额</th>
                   <th>订单状态</th>
-                  <th>阶段1：付款发卡</th>
-                  <th>阶段2：收货赠礼</th>
-                  <th>阶段3：好评赠礼</th>
+                  <th>发货与赠礼</th>
                   <th>卖家备注</th>
-                  <th>全功能操作</th>
+                  <th>操作</th>
                 </tr>
               </thead>
               <tbody>
@@ -2373,26 +2402,28 @@ ${esc(renderedStmt)}
                         <div class="mono" style="font-size:12px;margin-top:2px">${esc(o.orderNo)}</div>
                         ${o.createdAt ? `<div style="font-size:11px;color:var(--muted)">${esc(o.createdAt)}</div>` : ''}
                       </td>
-                      <td><strong>${esc(o.buyerNick)}</strong></td>
-                      <td>${esc(itemTitleText)}</td>
+                      <td><strong>${esc(itemTitleText)}</strong><div class="cell-meta">${esc(o.buyerNick)}</div></td>
                       <td class="price-red">¥${Number(o.amount || 0).toFixed(2)} × ${o.quantity || 1}</td>
                       <td>
                         ${statusBadge(o.status)}
+                        ${orderDeliveryLabel(o) ? `<div class="cell-meta">${esc(orderDeliveryLabel(o))}</div>` : ''}
                         ${o.statusName ? `<div style="font-size:11px;color:var(--muted);margin-top:3px">${esc(o.statusName)}</div>` : ''}
                       </td>
-                      <td class="mono" style="font-size:11.5px;max-width:160px;word-break:break-all">${esc(o.deliveredCard || '待发放')}</td>
-                      <td class="mono" style="font-size:11.5px;color:#305493">${esc(o.receiveGiftCard || '—')}</td>
-                      <td class="mono" style="font-size:11.5px;color:#e67e22">${esc(o.rateGiftCard || '—')}</td>
-                      <td style="font-size:12px;color:var(--muted)">${esc(o.sellerRemark || '—')}</td>
-                      <td>
-                        <button class="link-btn" data-action="order.deliverManual" data-id="${o.id}">秒发</button>
+                      <td class="delivery-cell">
+                        <div><span class="cell-meta">付款</span> ${detailCell(o.deliveredCard || '—', '查看发货内容')}</div>
+                        ${o.receiveGiftCard ? `<div><span class="cell-meta">收货</span> ${detailCell(o.receiveGiftCard, '查看赠礼')}</div>` : ''}
+                        ${o.rateGiftCard ? `<div><span class="cell-meta">好评</span> ${detailCell(o.rateGiftCard, '查看赠礼')}</div>` : ''}
+                      </td>
+                      <td>${detailCell(o.sellerRemark)}</td>
+                      <td><div class="table-actions">
+                        <button class="link-btn" data-action="order.deliverManual" data-id="${o.id}" ${o.status !== 'pending_ship' || o.remoteDelivery || (o.buyerConfirmation && !o.buyerConfirmation.confirmedAt) ? 'disabled' : ''}>发货</button>
                         <button class="link-btn" data-action="order.swapCard" data-id="${o.id}">换卡</button>
                         <button class="link-btn" data-action="order.confirmReceive" data-id="${o.id}">确认收货(赠)</button>
                         <button class="link-btn" data-action="order.confirmRate" data-id="${o.id}">好评(赠)</button>
                         <button class="link-btn" data-action="open-order-remark" data-id="${o.id}">备注/改价</button>
                         <button class="link-btn" data-action="open-order-logistics" data-id="${o.id}">物流</button>
                         <button class="link-btn danger" data-action="order.blacklistBuyer" data-id="${o.id}">拉黑</button>
-                      </td>
+                      </div></td>
                     </tr>
                   `;
                 }).join('')}
@@ -3422,20 +3453,18 @@ ${esc(renderedStmt)}
       </div>
       <div class="panel">
         <div class="table-wrap" tabindex="0" role="region" aria-label="数据表格">
-        <table class="data-table">
-          <thead><tr><th>流水号</th><th>触发阶段</th><th>订单号</th><th>买家</th><th>商品标题</th><th>卡种/组合</th><th>发放卡密</th><th>耗时</th><th>时间</th><th>操作</th></tr></thead>
+        <table class="data-table records-table">
+          <colgroup><col class="col-identifier"><col class="col-state"><col class="col-title"><col class="col-delivery"><col class="col-note"><col class="col-actions"></colgroup>
+          <thead><tr><th>订单 / 流水</th><th>阶段 / 结果</th><th>商品 / 买家</th><th>发货内容 / 卡种</th><th>时间</th><th>操作</th></tr></thead>
           <tbody>
-            ${list.length === 0 ? `<tr><td colspan="10" style="text-align:center;color:var(--muted);padding:24px">暂无发货记录</td></tr>` : list.map(r => `
+            ${list.length === 0 ? `<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:24px">暂无发货记录</td></tr>` : list.map(r => `
               <tr>
-                <td class="mono">${esc(r.id)}</td>
-                <td><span class="badge ${r.stage === 'receive_gift' ? 'blue' : r.stage === 'rate_gift' ? 'orange' : 'green'}">${esc(r.trigger)}</span></td>
-                <td class="mono">${esc(r.orderNo)}</td>
-                <td>${esc(r.buyerNick)}</td>
-                <td>${esc(r.productTitle)}</td>
-                <td>${esc(r.kindName)}</td>
-                <td class="mono" style="font-size:12px">${esc(r.cardSummary)}</td>
-                <td class="mono">${r.latencyMs || 1}ms</td>
-                <td style="font-size:12px;color:var(--muted)">${esc(r.createdAt)}</td>
+                <td><div class="mono">${esc(r.orderNo || '—')}</div><div class="cell-meta">${esc(r.id)}</div></td>
+                <td><span class="badge ${r.status === 'failed' ? 'red' : r.status === 'sending' ? 'gray' : 'green'}">${esc(r.trigger || '发货')}</span>
+                  ${r.status === 'failed' || r.status === 'sending' ? '<div class="cell-meta">平台未确认</div>' : ''}</td>
+                <td><strong>${esc(r.productTitle || '—')}</strong><div class="cell-meta">${esc(r.buyerNick)}</div></td>
+                <td>${detailCell(r.cardSummary, '查看发货内容')}<div class="cell-meta">${esc(r.kindName)}</div></td>
+                <td><div>${esc(r.createdAt)}</div><div class="cell-meta">${Number(r.latencyMs || 0)} ms</div></td>
                 <td>
                   ${r.returnedToStock ? '<span class="badge gray">已退回库</span>' : `<button class="link-btn" data-action="kami.record.returnToKind" data-id="${r.id}">退卡回库</button>`}
                 </td>
@@ -3495,19 +3524,21 @@ ${esc(renderedStmt)}
     const sub = state.meta.activeSubView || 'list';
     const effScene = ['consult', 'unpaid', 'received', 'aftersale'].includes(sub) ? sub : autoReplySceneFilter;
     const list = state.common.autoReplies.filter(r => effScene === 'ALL' || (r.scene || 'consult') === effScene);
-    const sceneLabel = s => ({ consult: '售前咨询', unpaid: '拍下未付款催付', received: '确认收货关怀', aftersale: '售后安抚' }[s] || '售前咨询');
+    const sceneLabel = s => ({ ALL: '所有场景', consult: '售前咨询', unpaid: '拍下未付款催付', received: '确认收货关怀', aftersale: '售后安抚' }[s] || '售前咨询');
 
     return `
       <div class="toolbar">
         <div class="filter-group">
           <button class="btn btn-primary" id="btn-new-autoreply">+ 新增自动回复规则</button>
           <button class="btn" id="btn-import-preset-autoreply">一键导入标准客服词库</button>
+          <button class="btn" data-nav="common:automation:tasks">自动回复开关</button>
         </div>
       </div>
 
       <div class="panel">
         <div class="panel-header">
-          <div class="panel-title">IM 智能自动回复在线演练测试</div>
+          <div class="panel-title">测试回复规则</div>
+          <span class="badge ${state.sales.shops.some(s => s.imConnected) ? 'green' : 'gray'}">${!state.common.automation.replyLiveConfigured || state.common.automation.autoReplyEnabled === false ? '自动回复未启用' : state.sales.shops.some(s => s.imConnected) ? '闲鱼消息已连接' : '闲鱼消息未连接'}</span>
         </div>
         <div style="display:flex;gap:10px;align-items:center">
           <select class="field-select" id="ar-test-scene" style="width:140px">
@@ -3536,7 +3567,7 @@ ${esc(renderedStmt)}
             ${list.length === 0 ? `<tr><td colspan="7" style="text-align:center;color:var(--muted);padding:24px">暂无自动回复规则，点击「一键导入标准客服词库」即可快速启用</td></tr>` : list.map(r => `
               <tr>
                 <td><span class="badge blue">${esc(sceneLabel(r.scene))}</span></td>
-                <td>${r.matchType === 'exact' ? '精准匹配' : r.matchType === 'regex' ? '正则匹配' : '包含关键词'}</td>
+                <td>${r.matchType === 'any' ? '任意消息' : r.matchType === 'exact' ? '精准匹配' : r.matchType === 'regex' ? '正则匹配' : '包含关键词'}</td>
                 <td><strong>${esc(r.keyword)}</strong></td>
                 <td style="max-width:340px">${esc(r.reply)}</td>
                 <td class="mono">${r.hitCount || 0}</td>
@@ -3644,86 +3675,15 @@ ${esc(renderedStmt)}
 
   function renderWorryFree() {
     const sub = state.meta.activeSubView || 'config';
-    const wf = state.common.worryFree || {};
-    const enrolledIds = Array.isArray(wf.enrolledProductIds) ? wf.enrolledProductIds : [];
-
-    if (sub === 'products') {
-      return `
-        <div class="toolbar">
-          <div class="filter-group">
-            <button class="btn btn-primary" id="btn-wf-enroll-all">全店商品一键加入无忧卖</button>
-            <button class="btn" id="btn-wf-exit-all">一键全部退出</button>
-          </div>
-        </div>
-        <div class="panel">
-          <div class="panel-header">
-            <div class="panel-title">闲鱼无忧卖托管商品列表（支持单品报名/退出全托管）</div>
-          </div>
-          <div class="table-wrap" tabindex="0" role="region" aria-label="数据表格">
-          <table class="data-table">
-            <thead><tr><th>宝贝ID</th><th>商品标题</th><th>售价</th><th>库存</th><th>无忧卖托管状态</th><th>操作</th></tr></thead>
-            <tbody>
-              ${state.sales.products.length === 0 ? `<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:24px">暂无在售商品</td></tr>` : state.sales.products.map(p => {
-                const isEnrolled = enrolledIds.includes(p.id) || Boolean(p.worryFreeEnrolled);
-                return `
-                  <tr>
-                    <td class="mono">${esc(p.xianyuItemId || p.id)}</td>
-                    <td><strong>${esc(p.title)}</strong></td>
-                    <td class="price-red">¥${Number(p.price || 0).toFixed(2)}</td>
-                    <td>${p.stock} 件</td>
-                    <td><span class="badge ${isEnrolled ? 'green' : 'gray'}">${isEnrolled ? '无忧卖托管中' : '未报名'}</span></td>
-                    <td>
-                      ${isEnrolled
-                        ? `<button class="link-btn danger" data-action="common.worryfree.exitProduct" data-id="${p.id}">退出无忧卖</button>`
-                        : `<button class="link-btn" data-action="common.worryfree.enrollProduct" data-id="${p.id}">报名加入无忧卖</button>`}
-                    </td>
-                  </tr>
-                `;
-              }).join('')}
-            </tbody>
-          </table>
-          </div>
-        </div>
-      `;
-    }
-
+    const list = state.sales.products.filter(p => p.platform !== 'taobao' && p.online);
     return `
-      <div class="toolbar">
-        <button class="btn btn-primary" id="btn-save-worryfree">保存无忧卖托管配置</button>
-      </div>
       <div class="panel">
-        <div class="panel-header">
-          <div class="panel-title">闲鱼无忧卖全托管设置（24小时无人值守店群守护）</div>
-          <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer">
-            <input type="checkbox" id="wf-enabled" ${wf.enabled !== false ? 'checked' : ''} />
-            <strong>开启无忧卖总开关</strong>
-          </label>
-        </div>
-        <div class="stage-grid">
-          <div class="stage-card active-stage">
-            <div class="stage-card-head">
-              <span>1. 售罄秒补库存</span>
-              <input type="checkbox" id="wf-autoReplenish" ${wf.autoReplenish !== false ? 'checked' : ''} />
-            </div>
-            <p style="color:var(--muted);font-size:12.5px;line-height:1.6">买家拍下导致商品库存归零时，自动根据卡密仓库剩余未售卡密数量秒级回填库存，防止宝贝下架断流。</p>
-          </div>
-          <div class="stage-card active-stage">
-            <div class="stage-card-head">
-              <span>2. 智能流量擦亮</span>
-              <input type="checkbox" id="wf-autoPolish" ${wf.autoPolish !== false ? 'checked' : ''} />
-            </div>
-            <p style="color:var(--muted);font-size:12.5px;line-height:1.6">在闲鱼早晚流量高峰自动执行全店在售宝贝擦亮与曝光度提升，保持搜索靠前。</p>
-          </div>
-          <div class="stage-card active-stage">
-            <div class="stage-card-head">
-              <span>3. 风控与售后兜底</span>
-              <input type="checkbox" id="wf-autoRefund" ${wf.autoRefundUnshipped !== false ? 'checked' : ''} />
-            </div>
-            <p style="color:var(--muted);font-size:12.5px;line-height:1.6">黑名单风险买家拍下自动阻断发卡；未发货申请仅退款自动秒退，避免店铺纠纷率上升。</p>
-          </div>
-        </div>
-      </div>
-    `;
+        <div class="panel-header"><div class="panel-title">闲鱼无忧卖</div><span class="badge gray">平台报名未接入</span></div>
+        <p class="field-note">报名、退出和资格以闲鱼 App 的无忧卖页面为准。此处不会把本地设置当作平台报名结果。</p>
+        ${sub === 'products' ? `<div class="table-wrap" tabindex="0" role="region" aria-label="闲鱼在售商品">
+          <table class="data-table"><thead><tr><th>商品</th><th>平台编号</th><th>无忧卖状态</th></tr></thead><tbody>
+          ${list.length ? list.map(p => `<tr><td>${esc(p.title)}</td><td class="mono">${esc(p.xianyuItemId || '—')}</td><td>待平台核实</td></tr>`).join('') : '<tr><td colspan="3">暂无闲鱼在售商品</td></tr>'}</tbody></table></div>` : ''}
+      </div>`;
   }
 
   function renderBlacklist() {
@@ -3816,46 +3776,29 @@ ${esc(renderedStmt)}
   }
 
   function renderAutomation() {
-    const auto = state.common.automation;
-    const toggleItems = [
-      { key: 'autoPolishEnabled', title: '每日定时自动擦亮在售宝贝', desc: `计划时间：${auto.autoPolishCron}｜上次擦亮：${auto.lastPolishedAt}` },
-      { key: 'restockOnSoldOut', title: '商品售罄后自动同步卡密库存上架', desc: '当商品库存为 0 且绑定卡种仍有余卡时，自动补充商品库存' },
-      { key: 'autoAgreeUnshippedRefund', title: '未发货订单申请退款自动秒退', desc: '未触发发卡的订单申请退款时自动同意，保护卖家响应时效' },
-      { key: 'blockRiskBuyerDelivery', title: '黑名单买家拍下自动阻断发卡', desc: '命中黑名单或限购阈值时立即标记为拦截状态，不消耗卡密' },
-      { key: 'autoReplyEnabled', title: 'IM 关键词智能自动回复引擎', desc: `冷却时间：${auto.autoReplyCooldownSec} 秒` },
-      { key: 'autoRateOnComplete', title: '买家确认收货/好评后自动回评', desc: '交易完成后自动调用默认回评模板给买家发送五星好评' }
-    ];
-
+    const a = state.common.automation;
     return `
       <div class="panel">
-        <div class="panel-header">
-          <div class="panel-title">自动化守护任务中心</div>
-          <button class="btn btn-primary" data-action="common.automation.polishNow">立即擦亮全店商品</button>
+        <div class="panel-header"><div class="panel-title">运行计划</div><button class="btn" data-action="common.automation.polishNow">立即擦亮在售商品</button></div>
+        <div class="form-grid-2">
+          <div class="form-row"><label for="auto-polish-time">每日擦亮时间（北京时间）</label><input class="field-input" type="time" id="auto-polish-time" value="${esc(a.autoPolishCron || '09:00')}" /></div>
+          <div class="form-row"><label for="auto-reply-cooldown">同一会话回复间隔（秒）</label><input class="field-input" type="number" id="auto-reply-cooldown" min="0" max="3600" value="${Number(a.autoReplyCooldownSec ?? 30)}" /></div>
         </div>
-        <div class="table-wrap" tabindex="0" role="region" aria-label="数据表格">
-        <table class="data-table">
-          <thead><tr><th>守护任务名称</th><th>运行策略说明</th><th>当前状态</th><th>操作</th></tr></thead>
-          <tbody>
-            ${toggleItems.map(it => `
-              <tr>
-                <td><strong>${esc(it.title)}</strong></td>
-                <td style="color:var(--muted)">${esc(it.desc)}</td>
-                <td><span class="badge ${auto[it.key] ? 'green' : 'gray'}">${auto[it.key] ? '运行中' : '已关闭'}</span></td>
-                <td>
-                  <button class="btn btn-sm ${auto[it.key] ? 'btn-primary' : ''}" data-action="common.automation.toggle" data-key="${it.key}">
-                    ${auto[it.key] ? '关闭任务' : '开启任务'}
-                  </button>
-                </td>
-              </tr>
-            `).join('')}
-          </tbody>
-        </table>
+        <div class="task-checks">
+          <label class="inline-check"><input type="checkbox" id="auto-polish-enabled" ${a.autoPolishConfigured && a.autoPolishEnabled ? 'checked' : ''}/> 每日定时擦亮</label>
+          <label class="inline-check"><input type="checkbox" id="auto-reply-enabled" ${a.replyLiveConfigured && a.autoReplyEnabled !== false ? 'checked' : ''}/> 闲鱼自动回复</label>
+          <label class="inline-check"><input type="checkbox" id="auto-restock-enabled" ${a.platformRestockEnabled ? 'checked' : ''}/> 售罄后按可用卡密补货</label>
         </div>
+        <p class="field-note">任务在应用打开且店铺授权有效时运行。自动退款、自动回评和重发新商品暂未接入平台。</p>
+        <button class="btn btn-primary" id="btn-save-auto-runner">保存运行计划</button>
       </div>
-    `;
+      <div class="panel"><div class="panel-header"><div class="panel-title">最近执行结果</div></div>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="任务执行记录"><table class="data-table"><thead><tr><th>任务</th><th>结果</th><th>详情</th><th>时间</th></tr></thead><tbody>
+          ${(a.activity || []).length ? a.activity.map(r => `<tr><td>${esc(r.task)}</td><td><span class="badge ${r.ok ? 'green' : 'red'}">${r.ok ? '成功' : '未完成'}</span></td><td>${esc(r.detail)}</td><td>${esc(new Date(r.at).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' }))}</td></tr>`).join('') : '<tr><td colspan="4">暂无执行记录</td></tr>'}
+        </tbody></table></div>
+      </div>`;
   }
 
-  // ==================== 系统其他 1：系统配置 (settings: general / sound / security) ====================
   function renderSettings() {
     const sub = state.meta.activeSubView || 'general';
     const snd = state.common.soundConfig || {};
@@ -3921,6 +3864,15 @@ ${esc(renderedStmt)}
         <button class="btn btn-primary" id="btn-save-general-settings">保存基础设置</button>
       </div>
       <div class="panel">
+        <div class="panel-header"><div class="panel-title">买家确认服务</div></div>
+        <div class="form-grid-2">
+          <div class="form-row"><label for="confirm-relay-url">公开 HTTPS 地址</label><input class="field-input" id="confirm-relay-url" placeholder="https://confirm.example.com" value="${esc(state.common.confirmationRelay?.url || '')}" /></div>
+          <div class="form-row"><label for="confirm-relay-secret">服务密钥（留空保留现有密钥）</label><input class="field-input" type="password" id="confirm-relay-secret" autocomplete="off" /></div>
+        </div>
+        <p class="field-note">启用买家确认的订单需要此服务。未连接时订单保留待发货。</p>
+        <button class="btn" id="btn-save-confirm-relay">保存确认服务</button>
+      </div>
+      <div class="panel">
         <div class="panel-header"><div class="panel-title">订单全生命周期买家关怀消息配置</div></div>
         <div class="form-grid-2">
           <div class="form-row">
@@ -3956,50 +3908,6 @@ ${esc(renderedStmt)}
     `;
   }
 
-  function renderAccounts() {
-    const accs = state.common.accounts || [];
-    return `
-      <div class="panel">
-        <div class="panel-header"><div class="panel-title">系统子账号与客服角色管理</div></div>
-        <div class="form-grid-2" style="background:var(--subtle);padding:14px;border-radius:8px;margin-bottom:14px">
-          <div class="form-row">
-            <label>子账号登录名</label>
-            <input class="field-input" id="acc-username" placeholder="如：kefu_01" />
-          </div>
-          <div class="form-row">
-            <label>角色权限</label>
-            <div style="display:flex;gap:8px">
-              <select class="field-select" id="acc-role" style="flex:1">
-                <option value="超级管理员">超级管理员</option>
-                <option value="值班客服专员">值班客服专员</option>
-                <option value="卡密库管员">卡密库管员</option>
-              </select>
-              <button class="btn btn-primary" id="btn-save-account">+ 新增子账号</button>
-            </div>
-          </div>
-        </div>
-        <div class="table-wrap" tabindex="0" role="region" aria-label="数据表格">
-        <table class="data-table">
-          <thead><tr><th>编号</th><th>子账号名称</th><th>角色权限</th><th>管辖店铺</th><th>状态</th><th>创建时间</th><th>操作</th></tr></thead>
-          <tbody>
-            ${accs.length === 0 ? `<tr><td colspan="7" style="text-align:center;color:var(--muted);padding:20px">当前仅主账号运行，可在上方添加客服子账号</td></tr>` : accs.map(a => `
-              <tr>
-                <td class="mono">${esc(a.id)}</td>
-                <td><strong>${esc(a.username)}</strong></td>
-                <td><span class="badge blue">${esc(a.role)}</span></td>
-                <td>全部授权店铺</td>
-                <td><span class="badge green">正常</span></td>
-                <td style="font-size:12px;color:var(--muted)">${esc(a.createdAt)}</td>
-                <td><button class="link-btn danger" data-action="settings.account.delete" data-id="${a.id}">删除</button></td>
-              </tr>
-            `).join('')}
-          </tbody>
-        </table>
-        </div>
-      </div>
-    `;
-  }
-
   function renderLogs() {
     const records = state.kami.records.slice(0, 30);
     return `
@@ -4025,27 +3933,6 @@ ${esc(renderedStmt)}
     `;
   }
 
-  function renderPortability() {
-    return `
-      <div class="panel">
-        <div class="panel-header">
-          <div class="panel-title">客户端数据备份、迁移与版本管理（v${esc(state.meta.version)}）</div>
-          <div class="filter-group">
-            <button class="btn btn-primary" id="btn-export-state-json">导出全量备份 JSON</button>
-            <button class="btn" id="btn-Check-update">检查 GitHub 版本更新</button>
-          </div>
-        </div>
-        <div class="form-row">
-          <label>从备份 JSON 恢复或迁移工作台数据</label>
-          <textarea class="field-area" id="import-state-textarea" placeholder="在此粘贴备份的 JSON 内容..."></textarea>
-        </div>
-        <button class="btn btn-primary" id="btn-import-state-json">立即恢复备份数据</button>
-      </div>
-    `;
-  }
-
-
-  // ==================== 弹窗渲染系统 (renderModal) ====================
   function renderModal() {
     if (!activeModal) return '';
 
@@ -4471,6 +4358,7 @@ ${esc(renderedStmt)}
               <div class="form-row">
                 <label>触发场景</label>
                 <select class="field-select" id="m-ar-scene">
+                  <option value="ALL">所有场景</option>
                   <option value="consult">售前咨询</option>
                   <option value="unpaid">未付款催付</option>
                   <option value="received">确认收货关怀</option>
@@ -4478,8 +4366,9 @@ ${esc(renderedStmt)}
                 </select>
               </div>
               <div class="form-row">
-                <label>关键词（多个词用 | 分隔）</label>
-                <input class="field-input" id="m-ar-kw" placeholder="在吗|秒发吗|怎么发" />
+                <label for="m-ar-mode">触发条件</label>
+                <select class="field-select" id="m-ar-mode"><option value="contains">命中任意一个关键词</option><option value="any">任意买家文字消息</option></select>
+                <input class="field-input" id="m-ar-kw" aria-label="关键词" placeholder="在吗 | 秒发吗 | 怎么发" />
               </div>
             </div>
             <div class="form-row">
@@ -4634,9 +4523,7 @@ ${esc(renderedStmt)}
     if (vw === 'forms') return renderForms();
     if (vw === 'automation') return renderAutomation();
     if (vw === 'settings') return renderSettings();
-    if (vw === 'accounts') return renderAccounts();
     if (vw === 'logs') return renderLogs();
-    if (vw === 'portability') return renderPortability();
     return renderOverview();
   }
 
@@ -4829,30 +4716,50 @@ ${esc(renderedStmt)}
     }
 
     bindClick('btn-new-product', () => { editingProductId = ''; activeModal = 'productModal'; render(); });
-    bindClick('btn-open-batch-edit', () => { activeModal = 'batchEditModal'; render(); });
+    const selectedVisible = () => visibleProducts.filter(id => selectedProducts.has(id));
+    qAll('[data-product-select]').forEach(el => { el.onchange = () => {
+      const id = el.getAttribute('data-product-select');
+      if (el.checked) selectedProducts.add(id); else selectedProducts.delete(id);
+      render();
+    }; });
+    const selectAll = document.getElementById('product-select-all');
+    if (selectAll) {
+      selectAll.indeterminate = selectedVisible().length > 0 && selectedVisible().length < visibleProducts.length;
+      selectAll.onchange = () => {
+        for (const id of visibleProducts) if (selectAll.checked) selectedProducts.add(id); else selectedProducts.delete(id);
+        render();
+      };
+    }
+    bindClick('btn-open-batch-edit', () => { if (selectedVisible().length) { activeModal = 'batchEditModal'; render(); } });
     bindClick('modal-submit-batch-edit', () => {
-      const mode = (document.getElementById('m-be-mode') || {}).value;
-      const operator = (document.getElementById('m-be-op') || {}).value;
-      const value = (document.getElementById('m-be-val') || {}).value;
+      const mode = document.getElementById('m-be-mode')?.value;
+      const operator = document.getElementById('m-be-op')?.value;
+      const value = document.getElementById('m-be-val')?.value;
       activeModal = null;
-      execDispatch('product.batchEdit', { mode, operator, value });
+      return runProductOperation('edit', selectedVisible(), { mode, operator, value });
     });
-    bindClick('btn-batch-polish-all', () => execDispatch('product.batchPolish', {}));
-    bindClick('btn-batch-online-all', () => execDispatch('product.batchOnline', { online: true }));
-    bindClick('btn-batch-offline-all', () => execDispatch('product.batchOnline', { online: false }));
+    bindClick('btn-batch-polish-all', () => runProductOperation('polish', selectedVisible().length ? selectedVisible() : visibleProducts));
+    bindClick('btn-batch-online-all', () => runProductOperation('online', selectedVisible()));
+    bindClick('btn-batch-offline-all', () => runProductOperation('offline', selectedVisible()));
 
     // 循环发布 / 自动上下架 / 运费模板 / 地址库 / 自动退款 / 搬家
     bindClick('btn-save-republish', () => {
       const productId = (document.getElementById('rp-productId') || {}).value;
       const intervalHours = (document.getElementById('rp-hours') || {}).value;
       const timeWindow = (document.getElementById('rp-window') || {}).value;
-      execDispatch('product.republish.save', { productId, intervalHours, timeWindow, deleteOld: true });
+      const mode = document.getElementById('rp-mode')?.value;
+      if (mode !== 'polish_only') { statusNotice = '重发新商品暂未接入平台'; render(); return; }
+      execDispatch('product.republish.save', { productId, intervalHours, timeWindow, republishType: 'polish_orig', deleteOld: false, platformEnabled: true });
     });
     bindClick('btn-save-automatic', () => {
       const name = (document.getElementById('at-name') || {}).value;
       const upTime = (document.getElementById('at-up') || {}).value;
       const downTime = (document.getElementById('at-down') || {}).value;
-      execDispatch('product.automatic.save', { name, upTime, downTime, autoRestock: true });
+      const productId = document.getElementById('at-product')?.value;
+      if (!productId || !/^([01]\d|2[0-3]):[0-5]\d$/.test(upTime) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(downTime) || upTime === downTime) {
+        statusNotice = '请选择商品，并填写不同的上架、下架时间'; render(); return;
+      }
+      execDispatch('product.automatic.save', { name, upTime, downTime, productId, platformEnabled: true, restockOnSoldOut: false });
     });
     bindClick('btn-save-addr-change', () => {
       const orderNo = (document.getElementById('ac-orderNo') || {}).value;
@@ -4892,15 +4799,9 @@ ${esc(renderedStmt)}
       statusNotice = '已完成商品采集搬家并加入在售商品库';
       render();
     });
-    bindClick('btn-save-account', () => {
-      const username = (document.getElementById('acc-username') || {}).value;
-      const role = (document.getElementById('acc-role') || {}).value;
-      if (username) execDispatch('settings.account.save', { username, role });
-    });
-
     // 订单操作
     bindClick('btn-create-order', () => { activeModal = 'orderModal'; render(); });
-    bindClick('btn-batch-ship-orders', () => execDispatch('order.batchShip', {}));
+    bindClick('btn-batch-ship-orders', () => execDispatch('order.batchShip', { ids: visibleOrders }));
     bindClick('btn-new-refund', () => { activeModal = 'refundModal'; render(); });
 
     // 卡种与库存操作
@@ -5003,6 +4904,7 @@ ${esc(renderedStmt)}
       });
       if (res && res.ok && res.statement) {
         d.statementEnabled = true;
+        d.requireBuyerConfirmation = true;
         d.statementId = res.statement.id;
         d.statement = res.statement.content;
         showInlineAddStmt = false;
@@ -5041,6 +4943,8 @@ ${esc(renderedStmt)}
     });
 
     // 发货设置下拉框联动实时预览
+    const csContent = document.getElementById('m-cs-contentMode');
+    if (csContent) csContent.onchange = () => { syncConsignDraftFromDom(); render(); };
     const csTplSel = document.getElementById('m-cs-templateId');
     if (csTplSel) {
       csTplSel.onchange = () => {
@@ -5053,11 +4957,7 @@ ${esc(renderedStmt)}
       csStmtSel.onchange = () => {
         syncConsignDraftFromDom();
         const d = getConsignDraft();
-        const found = (state.kami.statementList || []).find(s => s.id === csStmtSel.value);
-        if (found) {
-          d.statementEnabled = true;
-          d.statement = found.content;
-        }
+        d.statement = '';
         render();
       };
     }
@@ -5156,24 +5056,36 @@ ${esc(renderedStmt)}
     bindClick('btn-test-autoreply', () => {
       autoReplyTestScene = (document.getElementById('ar-test-scene') || {}).value || 'consult';
       autoReplyTestInput = (document.getElementById('ar-test-input') || {}).value || '';
-      autoReplyTestResult = Engine.dispatch(state, 'common.autoreply.match', { message: autoReplyTestInput, scene: autoReplyTestScene });
+      autoReplyTestResult = Engine.matchAutoReply(state, autoReplyTestInput, '', autoReplyTestScene, '', false);
       render();
     });
     bindClick('btn-new-buylimit', () => { activeModal = 'buyLimitModal'; render(); });
     bindClick('btn-new-blacklist', () => { activeModal = 'blacklistModal'; render(); });
 
-    bindClick('btn-save-worryfree', () => {
-      const enabled = Boolean((document.getElementById('wf-enabled') || {}).checked);
-      const autoReplenish = Boolean((document.getElementById('wf-autoReplenish') || {}).checked);
-      const autoPolish = Boolean((document.getElementById('wf-autoPolish') || {}).checked);
-      const autoRefundUnshipped = Boolean((document.getElementById('wf-autoRefund') || {}).checked);
-      execDispatch('common.worryfree.save', { enabled, autoReplenish, autoPolish, autoRefundUnshipped });
-      statusNotice = '已保存闲鱼无忧卖全托管设置';
-      render();
+    bindClick('btn-save-auto-runner', () => {
+      const a = state.common.automation;
+      a.autoPolishCron = document.getElementById('auto-polish-time')?.value || '09:00';
+      a.autoPolishEnabled = Boolean(document.getElementById('auto-polish-enabled')?.checked);
+      a.autoPolishConfigured = true;
+      a.autoReplyCooldownSec = Math.min(3600, Math.max(0, Number(document.getElementById('auto-reply-cooldown')?.value || 0)));
+      a.autoReplyEnabled = Boolean(document.getElementById('auto-reply-enabled')?.checked);
+      a.replyLiveConfigured = true;
+      a.platformRestockEnabled = Boolean(document.getElementById('auto-restock-enabled')?.checked);
+      saveState(); statusNotice = '运行计划已保存'; render();
     });
-    bindClick('btn-wf-enroll-all', () => execDispatch('common.worryfree.batchAction', { action: 'enroll' }));
-    bindClick('btn-wf-exit-all', () => execDispatch('common.worryfree.batchAction', { action: 'exit' }));
-
+    bindClick('btn-save-confirm-relay', () => {
+      const address = document.getElementById('confirm-relay-url')?.value.trim();
+      const secret = document.getElementById('confirm-relay-secret')?.value.trim() || state.common.confirmationRelay?.secret || '';
+      try {
+        if (!address) { delete state.common.confirmationRelay; }
+        else {
+          const url = new URL(address);
+          if (url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash || secret.length < 32) throw new Error();
+          state.common.confirmationRelay = { url: url.origin, secret };
+        }
+        saveState(); statusNotice = '确认服务配置已保存'; render();
+      } catch (_) { statusNotice = '请使用 HTTPS 根地址及至少 32 个字符的服务密钥'; render(); }
+    });
     bindClick('btn-save-general-settings', () => {
       execDispatch('settings.dispose.save', {
         orderAutoMsgConfig: {
@@ -5267,7 +5179,13 @@ ${esc(renderedStmt)}
     bindClick('modal-submit-consign', () => {
       syncConsignDraftFromDom();
       const d = getConsignDraft();
+      if (d.contentMode === 'text' && !d.fixedText.trim()) {
+        const field = document.getElementById('m-cs-fixedText');
+        field?.setCustomValidity('请填写固定文本或网盘口令'); field?.reportValidity(); field?.setCustomValidity('');
+        return;
+      }
       const payload = Object.assign({}, d, {
+        targetId: ['kind', 'group'].includes(d.contentMode) ? d.targetId : '',
         id: editingConsignId || d.id || undefined
       });
       activeModal = null;
@@ -5327,12 +5245,19 @@ ${esc(renderedStmt)}
       }
     });
 
+    const replyMode = document.getElementById('m-ar-mode');
+    if (replyMode) replyMode.onchange = () => { document.getElementById('m-ar-kw').disabled = replyMode.value === 'any'; };
     bindClick('modal-submit-autoreply', () => {
       const scene = (document.getElementById('m-ar-scene') || {}).value;
       const keyword = (document.getElementById('m-ar-kw') || {}).value;
       const reply = (document.getElementById('m-ar-reply') || {}).value;
-      activeModal = null;
-      execDispatch('common.autoreply.create', { scene, keyword, reply });
+      const matchType = replyMode?.value || 'contains';
+      const result = Engine.dispatch(state, 'common.autoreply.create', { scene, keyword, reply, matchType });
+      if (result.ok) { activeModal = null; saveState(); statusNotice = '自动回复规则已保存'; render(); }
+      else {
+        const field = document.getElementById(!String(reply || '').trim() ? 'm-ar-reply' : 'm-ar-kw');
+        field?.setCustomValidity(result.error); field?.reportValidity(); field?.setCustomValidity('');
+      }
     });
 
     bindClick('modal-submit-buylimit', () => {
@@ -5394,6 +5319,10 @@ ${esc(renderedStmt)}
         const act = el.getAttribute('data-action');
         const id = el.getAttribute('data-id');
         if (act === 'sync-one-shop') return syncShopWithRemote(id);
+        if (act === 'product.polishOne') return runProductOperation('polish', [id]);
+        if (act === 'product.remoteOnline') return runProductOperation(state.sales.products.find(p => p.id === id)?.online ? 'offline' : 'online', [id]);
+        if (act === 'common.automation.polishNow') return runProductOperation('polish',
+          state.sales.products.filter(p => p.online && p.platform !== 'taobao' && matchPlatformScope(p.platform)).map(p => p.id));
         if (act === 'reauth-shop') {
           const shop = state.sales.shops.find(s => s.id === id);
           return openQrModal(shop ? shop.platform : 'xianyu', shop);
@@ -5518,23 +5447,6 @@ ${esc(renderedStmt)}
       if (typeof a.click === 'function') a.click();
     });
 
-    bindClick('btn-export-state-json', () => {
-      const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `xianbao-backup-${Date.now()}.json`;
-      if (typeof a.click === 'function') a.click();
-    });
-
-    bindClick('btn-import-state-json', () => {
-      const raw = (document.getElementById('import-state-textarea') || {}).value;
-      if (!raw) return;
-      try {
-        const parsed = JSON.parse(raw);
-        execDispatch('state.replace', { state: parsed });
-      } catch (_) {}
-    });
   }
 
   // Expose AX (Agent Experience) programmatic interface
@@ -5582,6 +5494,7 @@ ${esc(renderedStmt)}
   if (typeof setInterval === 'function' && typeof window !== 'undefined' && window.navigator && !window.__XIANBAO_TEST_MODE__) {
     const bgTimer = setInterval(() => {
       pollRemoteOrdersAndAutoDeliver().catch(() => {});
+      automation?.maintenance().catch(() => {});
     }, 10000);
     if (bgTimer && typeof bgTimer.unref === 'function') bgTimer.unref();
   }

@@ -7,7 +7,7 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  const APP_VERSION = '2.5.0';
+  const APP_VERSION = '2.5.1';
   const APP_NAME = '闲宝自动管家';
 
   function fnv1aHex(input) {
@@ -40,7 +40,7 @@
     if (!shop) return '未绑定店铺';
     const account = shopName(shop.accountNick, shop.memberId, shop.sellerId);
     const nick = shopName(shop.nick);
-    return shopName(shop.displayNameOverride, nick === account ? '' : nick, shop.shopName, shop.displayName, account, nick)
+    return shopName(shop.displayNameOverride, shop.platformDisplayName, shop.shopName, shop.displayName, nick === account ? '' : nick, account, nick)
       || (shop.platform === 'taobao' ? '淘宝店铺（名称待同步）' : '闲鱼店铺（名称待同步）');
   }
 
@@ -325,21 +325,23 @@
     const cardPwd = vars.card_pwd || '';
     const cardInfo = vars.card_info || (cardNo && cardPwd ? `${cardNo} / ${cardPwd}` : (cardNo || cardPwd || ''));
     const orderNo = vars.order_no || '';
-    const confirmUrl = vars.confirm_url || `https://m.goofish.pro/kami/confirm/${orderNo || 'ORD'}`;
+    const confirmUrl = vars.confirm_url || '';
     return String(templateStr || '')
-      .replace(/\{\$?卡密信息\}|\{card_info\}/g, cardInfo)
-      .replace(/\{card_no\}|\{\$?卡号\}/g, cardNo)
-      .replace(/\{card_pwd\}|\{\$?卡密\}|\{\$?密码\}/g, cardPwd)
-      .replace(/\{order_no\}|\{\$?订单编号\}|\{\$?订单号\}/g, orderNo)
+      .replace(/'\s*\.\s*"\\n\\n/g, '\n\n')
+      .replace(/\\n"\s*\.\s*'/g, '\n')
+      .replace(/\{\$?卡密信息\}|\{card_info\}/g, () => cardInfo)
+      .replace(/\{card_no\}|\{\$?卡号\}/g, () => cardNo)
+      .replace(/\{card_pwd\}|\{\$?卡密\}|\{\$?密码\}/g, () => cardPwd)
+      .replace(/\{order_no\}|\{\$?订单编号\}|\{\$?订单号\}/g, () => orderNo)
       .replace(/\{item_title\}|\{\$?商品标题\}/g, vars.item_title || '')
       .replace(/\{buyer_nick\}|\{\$?买家昵称\}/g, vars.buyer_nick || '')
-      .replace(/\{price\}|\{\$?实付金额\}/g, priceStr)
-      .replace(/\{quantity\}|\{\$?购买数量\}|\{\$?数量\}/g, qty)
+      .replace(/\{price\}|\{\$?实付金额\}/g, () => priceStr)
+      .replace(/\{quantity\}|\{\$?购买数量\}|\{\$?数量\}/g, () => qty)
       .replace(/\{postscript\}|\{\$?发货附言\}/g, vars.postscript || '')
       .replace(/\{spec_text\}|\{\$?商品规格\}/g, vars.spec_text || '默认规格')
-      .replace(/\{pay_time\}|\{\$?付款时间\}/g, payTime)
-      .replace(/\{send_time\}|\{\$?发货时间\}|\{\$?当前时间\}/g, sendTime)
-      .replace(/\{confirm_url\}|\{\$?发货确认链接\}/g, confirmUrl)
+      .replace(/\{pay_time\}|\{\$?付款时间\}/g, () => payTime)
+      .replace(/\{send_time\}|\{\$?发货时间\}|\{\$?当前时间\}/g, () => sendTime)
+      .replace(/\{confirm_url\}|\{\$?发货确认链接\}/g, () => confirmUrl)
       .replace(/\{\$?分段符\}|\{\$?换行符\}/g, '\n');
   }
 
@@ -488,6 +490,7 @@
       templateId: payload.templateId || (existing && existing.templateId) || 'TP-01',
       trigger: payload.trigger || (existing && existing.trigger) || 'paid',
       postscript: String(payload.postscript != null ? payload.postscript : (existing ? existing.postscript || '' : '')).trim(),
+      requireBuyerConfirmation: payload.requireBuyerConfirmation != null ? Boolean(payload.requireBuyerConfirmation) : Boolean(existing?.requireBuyerConfirmation),
       statementEnabled: payload.statementEnabled != null ? Boolean(payload.statementEnabled) : (existing ? existing.statementEnabled !== false : true),
       statementId: payload.statementId != null ? String(payload.statementId) : (existing && existing.statementId ? existing.statementId : 'GLOBAL'),
       statement: String(payload.statement != null ? payload.statement : (payload.statementId ? '' : (existing ? existing.statement || '' : ''))).trim(),
@@ -557,13 +560,10 @@
     const startMs = Date.now();
     const order = state.sales.orders.find(o => o.id === orderId || o.orderNo === orderId);
     if (!order) return { ok: false, error: '订单不存在' };
+    if (order.status !== 'pending_ship' || order.remoteDelivery) return { ok: false, reason: '订单当前不可发货' };
 
-    const product =
-      state.sales.products.find(p =>
-        (order.productId && p.id === order.productId) ||
-        (order.xianyuItemId && p.xianyuItemId === String(order.xianyuItemId)) ||
-        (order.itemTitle && p.title === order.itemTitle)
-      ) || (!order.itemTitle && !order.xianyuItemId ? state.sales.products[0] : null);
+    const product = state.sales.products.find(p => p.shopId === order.shopId &&
+      (order.xianyuItemId ? String(p.xianyuItemId || '') === String(order.xianyuItemId) : order.productId && p.id === order.productId));
     const shop = state.sales.shops.find(s => s.id === order.shopId);
     const platform = order.platform || (shop && shop.platform) || (product && product.platform) || 'xianyu';
 
@@ -593,7 +593,7 @@
     }
 
     // 3. Match consign rule (付款后发货)
-    const rule = state.kami.consignRules.find(r => r.enabled && r.productId && r.productId === order.productId) ||
+    const rule = state.kami.consignRules.find(r => r.enabled && product && r.productId === product.id) ||
       state.kami.consignRules.find(r => r.enabled && !r.productId && (r.platform || 'xianyu') === platform);
     if (rule && rule.paidEnabled === false) {
       return { ok: false, reason: '该商品已关闭付款后自动发货' };
@@ -609,11 +609,19 @@
     }
 
     const targetType = rule ? (rule.contentMode || rule.targetType || 'kind') : (product && product.groupId ? 'group' : 'kind');
-    const targetId = (rule && rule.targetId) || (product && (product.groupId || product.kindId)) || (state.kami.kinds[0] && state.kami.kinds[0].id) || '';
+    const targetId = (rule && rule.targetId) || (product && (product.groupId || product.kindId)) || '';
     const fixedText = rule ? rule.fixedText : '';
+    if (targetType === 'text' && !String(fixedText || '').trim()) return { ok: false, reason: '固定文本为空' };
     const baseQty = (rule && rule.quantityMode === 'fixed_one') ? 1 : buyQty;
     const mult = Math.max(1, Number((rule && rule.sendMultiple) || 1));
     const dispatchQty = baseQty * mult;
+
+    if ((order.buyerConfirmation || (rule?.requireBuyerConfirmation && rule.statementEnabled !== false)) && !order.buyerConfirmation?.confirmedAt) {
+      if (!order.buyerConfirmation) {
+        order.buyerConfirmation = { createdAt: nowIso() };
+      }
+      return { ok: false, waitingForBuyer: true, reason: '等待买家确认发货', order };
+    }
 
     const alloc = allocateByTarget(state, targetType, targetId, fixedText, dispatchQty, order.orderNo, order.buyerNick);
     if (!alloc.ok) return alloc;
@@ -648,11 +656,13 @@
     };
 
     let mainCardMessage = renderTemplate(tplContent, tplVars).replace(/\s*密码：(?=，|,|\s|$)/g, '');
+    if (targetType === 'text' && !mainCardMessage.includes(fixedText)) mainCardMessage += '\n' + fixedText;
     if (rule && rule.postscript && !/\{\$?发货附言\}|\{postscript\}/.test(tplContent)) {
       mainCardMessage += `｜${rule.postscript}`;
     }
     let message = mainCardMessage;
-    const stmtText = resolveStatementText(state, rule, platform, tplVars);
+    const stmtText = order.buyerConfirmation || resolveStatementText(state, rule, platform, { ...tplVars, confirm_url: '{confirm_url}' }).includes('{confirm_url}')
+      ? '' : resolveStatementText(state, rule, platform, tplVars);
     const stmtPos = (rule && rule.statementPosition) || (state.kami.statements && state.kami.statements[platform] && state.kami.statements[platform].position) || 'bottom';
     const deliveryMessages = [];
     if (rule && rule.againSend) {
@@ -860,35 +870,35 @@
     return { added, duplicates, totalInput: lines.length };
   }
 
-  function matchAutoReply(state, message, shopId, scene, productId) {
+  function matchAutoReply(state, message, shopId, scene, productId, countHit = true) {
     const text = String(message || '').trim();
     if (!text) return { matched: false };
     if (state.common.automation && state.common.automation.autoReplyEnabled === false) {
       return { matched: false, disabled: true };
     }
 
-    for (const rule of state.common.autoReplies) {
+    const rules = state.common.autoReplies;
+    for (const rule of [...rules.filter(r => r.matchType !== 'any'), ...rules.filter(r => r.matchType === 'any')]) {
       if (!rule.enabled) continue;
-      if (rule.shopId && rule.shopId !== 'ALL' && shopId && rule.shopId !== shopId) continue;
+      if (rule.shopId && rule.shopId !== 'ALL' && rule.shopId !== shopId) continue;
       if (scene && rule.scene && rule.scene !== 'ALL' && rule.scene !== scene) continue;
-      if (productId && rule.productId && rule.productId !== 'ALL' && rule.productId !== productId) continue;
+      if (rule.productId && rule.productId !== 'ALL' && rule.productId !== productId) continue;
 
       const tokens = String(rule.keyword || '')
         .split('|')
         .map(t => t.trim())
         .filter(Boolean);
 
-      const hit = tokens.some(token => {
+      const hit = rule.matchType === 'any' || tokens.some(token => {
         if (rule.matchType === 'exact') return text === token;
         if (rule.matchType === 'regex') {
           try { return new RegExp(token, 'i').test(text); } catch (_) { return text.includes(token); }
         }
-        return text.includes(token);
+        return text.toLowerCase().includes(token.toLowerCase());
       });
 
       if (hit) {
-        rule.hitCount = (rule.hitCount || 0) + 1;
-        rule.lastHitAt = nowIso();
+        if (countHit) { rule.hitCount = (rule.hitCount || 0) + 1; rule.lastHitAt = nowIso(); }
         return {
           matched: true,
           ruleId: rule.id,
@@ -979,6 +989,8 @@
       const accountNick = shopName(profile.accountNick);
       const memberId = shopName(profile.memberId);
       applyShopNickname(shop, nick, accountNick || shopName(shop.accountNick, memberId, shop.memberId));
+      const verifiedName = shopName(profile.platformDisplayName, profile.shopName, profile.displayName);
+      if (verifiedName && verifiedName !== accountNick) shop.platformDisplayName = verifiedName;
       if (accountNick) shop.accountNick = accountNick;
       if (memberId) shop.memberId = memberId;
       if (payload.remoteProfile.sellerId) {
@@ -1013,15 +1025,9 @@
       const itemId = String(item.xianyuItemId || item.itemId || '');
       if (!itemId && !item.title) continue;
       if (itemId) remoteItemIdSet.add(itemId);
-      if (itemId) {
-        for (const m of state.sales.products) {
-          if (String(m.xianyuItemId || '') === itemId) m.shopId = shop.id;
-        }
-      }
-      let existing =
-        (itemId ? state.sales.products.find(p => p.shopId === shop.id && String(p.xianyuItemId || '') === itemId) : null) ||
-        (itemId ? state.sales.products.find(p => String(p.xianyuItemId || '') === itemId) : null) ||
-        state.sales.products.find(p => p.shopId === shop.id && p.title === item.title);
+      const existing = state.sales.products.find(p => p.shopId === shop.id && (
+        itemId ? String(p.xianyuItemId || '') === itemId : p.title === item.title
+      ));
       if (existing) {
         existing.shopId = shop.id;
         if (item.title) existing.title = String(item.title);
@@ -1037,6 +1043,8 @@
         if (item.categoryId) existing.categoryId = String(item.categoryId);
         if (Array.isArray(item.tags) && item.tags.length) existing.tags = item.tags;
         if (item.kindId) existing.kindId = item.kindId;
+        if (item.online !== false) existing.listType = 'on-sale';
+        else if (existing.online) existing.listType = 'manual-down';
         existing.online = item.online !== false;
         existing.platform = platform;
         syncedProducts++;
@@ -1080,18 +1088,12 @@
       }
     }
     if (remoteItemIdSet.size > 0) {
-      const seenGlobalItemIds = new Set();
-      state.sales.products = state.sales.products.filter(p => {
-        const pid = String(p.xianyuItemId || '');
-        if (pid) {
-          if (seenGlobalItemIds.has(pid)) return false;
-          seenGlobalItemIds.add(pid);
-          if (p.shopId === shop.id && !remoteItemIdSet.has(pid)) {
-            return false;
-          }
-        }
-        return true;
-      });
+      for (const p of state.sales.products) {
+        if (p.shopId !== shop.id || !p.xianyuItemId || !p.online || remoteItemIdSet.has(String(p.xianyuItemId))) continue;
+        // Keep the listing's rule binding for paid orders that arrive after the listing leaves the active catalog.
+        p.online = false;
+        p.listType = 'auto-down';
+      }
     }
     const shopProdCount = state.sales.products.filter(p => p.shopId === shop.id && p.online).length;
     if (remoteItems.length > 0 || !shop.onSaleCount || shopProdCount > shop.onSaleCount) {
@@ -1101,16 +1103,14 @@
     const remoteOrders = Array.isArray(payload.remoteOrders) ? payload.remoteOrders : [];
     for (const ro of remoteOrders) {
       if (!ro.orderNo) continue;
+      if (ro.platform && ro.platform !== platform) continue;
+      if (shop.sellerId && ro.sellerUserId && String(shop.sellerId) !== String(ro.sellerUserId)) continue;
       const currentShopProds = state.sales.products.filter(p => p.shopId === shop.id);
-      const matchedProd =
-        currentShopProds.find(p => (ro.xianyuItemId && p.xianyuItemId === String(ro.xianyuItemId)) || (ro.itemTitle && p.title === ro.itemTitle)) ||
-        state.sales.products.find(p => (ro.xianyuItemId && p.xianyuItemId === String(ro.xianyuItemId)) || (ro.itemTitle && p.title === ro.itemTitle)) ||
-        ((!ro.xianyuItemId && !ro.itemTitle) ? (currentShopProds[0] || state.sales.products[0]) : null);
-      const sellerMatchedShop = ro.sellerUserId
-        ? state.sales.shops.find(s => String(s.sellerId || '') === String(ro.sellerUserId))
+      const matchedProd = ro.xianyuItemId
+        ? currentShopProds.find(p => String(p.xianyuItemId || '') === String(ro.xianyuItemId))
         : null;
-      const targetShop = sellerMatchedShop || (matchedProd && state.sales.shops.find(s => s.id === matchedProd.shopId)) || shop;
-      const exists = state.sales.orders.find(o => o.orderNo === String(ro.orderNo));
+      const targetShop = shop;
+      const exists = state.sales.orders.find(o => o.shopId === shop.id && o.orderNo === String(ro.orderNo));
       if (exists) {
         if (ro.sessionId) exists.sessionId = String(ro.sessionId);
         if (ro.cid) exists.cid = String(ro.cid);
@@ -1126,10 +1126,12 @@
         if (ro.statusName) exists.statusName = String(ro.statusName);
         if (ro.statusTips) exists.statusTips = String(ro.statusTips);
         if (ro.latestNotice) exists.latestNotice = String(ro.latestNotice);
-        if (ro.status === 'refunding' || ro.status === 'closed') {
+        if (['refunding', 'refunded', 'closed'].includes(ro.status) ||
+            (['pending_pay', 'wait_pay'].includes(exists.status) && ro.status === 'pending_ship') ||
+            (exists.status === 'pending_ship' && ['shipped', 'completed', 'rated'].includes(ro.status))) {
           exists.status = ro.status;
         }
-        if (exists.status === 'pending_ship' && targetShop.autoDeliver && !exists.deliveredMessage) {
+        if (ro.status === 'pending_ship' && exists.status === 'pending_ship' && targetShop.autoDeliver && !exists.deliveredMessage) {
           const dRes = executeOrderAutoDelivery(state, exists.id, platform === 'taobao' ? '淘宝付款自动发' : '闲鱼付款自动发');
           if (dRes.ok) {
             autoDeliveredOrders++;
@@ -1169,7 +1171,7 @@
         buyerNick: String(ro.buyerNick || ''),
         amount: Number(ro.amount || (matchedProd ? matchedProd.price : 0)),
         quantity: Number(ro.quantity || 1),
-        status: ro.status || 'pending_ship',
+        status: ro.status || 'pending_pay',
         statusName: String(ro.statusName || ''),
         statusTips: String(ro.statusTips || ''),
         latestNotice: String(ro.latestNotice || ''),
@@ -1616,7 +1618,7 @@
         return { ok: true, product: p };
       }
       case 'product.batchAction': {
-        const ids = Array.isArray(payload.ids) && payload.ids.length
+        const ids = Array.isArray(payload.ids)
           ? payload.ids
           : state.sales.products.map(p => p.id);
         const targets = state.sales.products.filter(p => ids.includes(p.id));
@@ -1754,7 +1756,18 @@
       case 'order.swapCard': {
         const order = state.sales.orders.find(o => o.id === payload.id || o.orderNo === payload.orderNo);
         if (!order) return { ok: false, error: '订单不存在' };
+        if (!['shipped', 'completed', 'rated'].includes(order.status) || (order.buyerConfirmation && !order.buyerConfirmation.confirmedAt)) return { ok: false, reason: '只能为已发货的订单换卡' };
         const oldSold = state.kami.stock.filter(s => s.orderNo === order.orderNo);
+        const previousStatus = order.status;
+        const previousDelivery = order.remoteDelivery;
+        order.status = 'pending_ship';
+        delete order.remoteDelivery;
+        const reRes = executeOrderAutoDelivery(state, order.id, '换卡重发');
+        if (!reRes.ok) {
+          order.status = previousStatus;
+          if (previousDelivery) order.remoteDelivery = previousDelivery;
+          return reRes;
+        }
         for (const s of oldSold) {
           const idx = state.kami.stock.findIndex(x => x.id === s.id);
           if (idx !== -1) {
@@ -1770,13 +1783,13 @@
             });
           }
         }
-        const reRes = executeOrderAutoDelivery(state, order.id, '换卡重发');
         return reRes;
       }
 
       case 'order.virtualShip': {
         const order = state.sales.orders.find(o => o.id === payload.id || o.orderNo === payload.orderNo);
         if (!order) return { ok: false, error: '订单不存在' };
+        if (order.buyerConfirmation && !order.buyerConfirmation.confirmedAt) return { ok: false, reason: '等待买家确认发货' };
         order.status = 'shipped';
         order.shippedAt = nowIso();
         order.expressCompany = String(payload.expressCompany || '免物流虚拟发货').trim();
@@ -2434,6 +2447,7 @@
 
       // --- 常用功能：自动回复 ---
       case 'common.autoreply.create': {
+        if (!String(payload.reply || '').trim() || (payload.matchType !== 'any' && !String(payload.keyword || '').split('|').some(v => v.trim()))) return { ok: false, error: '请填写关键词和回复内容，或选择任意消息' };
         const rule = {
           id: nextId(state, 'AR'),
           scene: payload.scene || 'consult',
@@ -2615,6 +2629,7 @@
           timeWindow: String(payload.timeWindow || '09:00 - 23:00').trim(),
           deleteOld: payload.deleteOld !== false,
           enabled: payload.enabled !== false,
+          platformEnabled: payload.platformEnabled === true,
           executedCount: Number(payload.executedCount || 0),
           updatedAt: nowIso()
         };
@@ -2644,6 +2659,7 @@
           downTime: String(payload.downTime || '01:00').trim(),
           restockOnSoldOut: payload.restockOnSoldOut !== false,
           enabled: payload.enabled !== false,
+          platformEnabled: payload.platformEnabled === true,
           updatedAt: nowIso()
         };
         const idx = state.sales.automaticRules.findIndex(r => r.id === rule.id);
@@ -2722,19 +2738,15 @@
         return { ok: true };
       }
       case 'order.batchShip': {
-        const pendingOrders = state.sales.orders.filter(o => o.status === 'pending_ship');
-        let shippedCount = 0;
+        const pendingOrders = state.sales.orders.filter(o => o.status === 'pending_ship' && (!payload.ids || payload.ids.includes(o.id)));
+        const deliveries = [];
+        let waitingCount = 0;
         for (const o of pendingOrders) {
           const r = executeOrderAutoDelivery(state, o.id, '批量发货');
-          if (r && r.ok) shippedCount++;
-          else {
-            o.status = 'shipped';
-            o.shippedAt = nowIso();
-            o.deliveryModeLabel = '批量免物流发货';
-            shippedCount++;
-          }
+          if (r?.ok) deliveries.push(r);
+          else if (r?.waitingForBuyer) waitingCount++;
         }
-        return { ok: true, shippedCount };
+        return { ok: true, shippedCount: deliveries.length, waitingCount, deliveries };
       }
 
       // --- 销售管理：售后自动配置 ---
@@ -2814,27 +2826,10 @@
         Object.assign(state.common.worryFree, payload || {});
         return { ok: true, worryFree: state.common.worryFree };
       }
-      case 'common.worryfree.enrollProduct': {
-        const p = state.sales.products.find(x => x.id === payload.id);
-        if (!p) return { ok: false, error: '商品不存在' };
-        p.worryFreeStatus = 'enrolled';
-        p.worryFreeAutoRenew = payload.autoRenew !== false;
-        if (payload.enrollStock != null) p.worryFreeStock = Number(payload.enrollStock);
-        return { ok: true, product: p };
-      }
-      case 'common.worryfree.exitProduct': {
-        const p = state.sales.products.find(x => x.id === payload.id);
-        if (!p) return { ok: false, error: '商品不存在' };
-        p.worryFreeStatus = 'exited';
-        return { ok: true, product: p };
-      }
-      case 'common.worryfree.batchAction': {
-        const status = payload.status || 'enrolled';
-        for (const p of state.sales.products) {
-          p.worryFreeStatus = status;
-        }
-        return { ok: true, count: state.sales.products.length };
-      }
+      case 'common.worryfree.enrollProduct':
+      case 'common.worryfree.exitProduct':
+      case 'common.worryfree.batchAction':
+        return { ok: false, error: '平台无忧卖报名未接入，请在闲鱼 App 核实' };
       case 'common.forms.record': {
         const rec = {
           id: nextId(state, 'FM'),
@@ -3062,6 +3057,7 @@
     matchAutoReply,
     getOverviewMetrics,
     getShopDisplayName,
+    resolveStatementText,
     dispatch,
     runSelfTest
   };

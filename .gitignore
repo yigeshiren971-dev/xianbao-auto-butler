@@ -5,3 +5,5 @@ platforms/android/apktool-src/build/
 platforms/android/apktool-src/dist/
 dist/state-Persistence.json
 .DS_Store
+
+confirmation-data/

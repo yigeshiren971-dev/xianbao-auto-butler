@@ -493,7 +493,7 @@ const Platform = require('../src/core/platform-connector');
     title: '专属防骗发货声明v240',
     platform: 'xianyu',
     position: 'bottom',
-    content: '【专属声明】订单 {$订单编号} 确认链接：{$发货确认链接}',
+    content: '【专属声明】订单 {$订单编号}，感谢购买。',
     isDefault: true
   });
   assert.strictEqual(newStmtRes.ok, true);
@@ -540,7 +540,7 @@ const Platform = require('../src/core/platform-connector');
 
   // Test remote order sync via IM session matching + fixed text consign rule + PHP artifact sanitization
   const prodNetdisk = Engine.dispatch(st, 'product.create', {
-    shopId: prodA.shopId,
+    shopId: createdXy.shop.id,
     platform: 'xianyu',
     xianyuItemId: '1083181326809',
     title: '网易云SVIP音乐黑胶SVIP会员',
@@ -559,14 +559,14 @@ const Platform = require('../src/core/platform-connector');
     postscript: '祝您生活愉快'
   });
   const syncOrderOut = Engine.dispatch(st, 'shop.sync', {
-    id: prodA.shopId,
+    id: createdXy.shop.id,
     remoteOrders: [
       {
         platform: 'xianyu',
         orderNo: '3317193228006000171',
         buyerNick: '悟空不空',
         buyerUserId: '2222578637885',
-        sellerUserId: '2222979089374',
+        sellerUserId: createdXy.shop.sellerId,
         sessionId: '69088594272',
         cid: '69088594272@goofish',
         amount: 9.9,
@@ -585,7 +585,8 @@ const Platform = require('../src/core/platform-connector');
   assert.strictEqual(typeof Platform.sendXianyuImMessages, 'function');
 
   const wfEnroll = Engine.dispatch(st, 'common.worryfree.enrollProduct', { id: prodA.id });
-  assert.strictEqual(wfEnroll.ok, true);
+  assert.strictEqual(wfEnroll.ok, false);
+  assert.strictEqual(prodA.worryFreeStatus, undefined);
   const dispSave = Engine.dispatch(st, 'settings.dispose.save', {
     soundConfig: { imSound: true, orderSound: true }
   });
@@ -593,7 +594,7 @@ const Platform = require('../src/core/platform-connector');
 
   // Test product deduplication by xianyuItemId & rich after-sales refund progressNodes sync
   const syncRefundAndDedupeOut = Engine.dispatch(st, 'shop.sync', {
-    id: prodA.shopId,
+    id: createdXy.shop.id,
     remoteItems: [
       { platform: 'xianyu', xianyuItemId: '1083181326809', title: '网易云SVIP音乐黑胶SVIP会员', price: 9.9, stock: 1, online: true },
       { platform: 'xianyu', xianyuItemId: '1093679491826', title: 'polymkt跨平台自动机器人', price: 79.9, stock: 1, online: true }
@@ -629,7 +630,7 @@ const Platform = require('../src/core/platform-connector');
 
   // Test historical order product title preservation & today's GMV filtering
   Engine.dispatch(st, 'shop.sync', {
-    id: prodA.shopId,
+    id: createdXy.shop.id,
     remoteOrders: [
       {
         platform: 'xianyu',
