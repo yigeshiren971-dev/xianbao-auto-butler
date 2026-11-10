@@ -350,3 +350,42 @@ img { max-width: 100%; }
   .consign-table .consign-actions { display: flex; align-items: center; gap: 8px; }
   .consign-secondary-actions { margin-top: 0; }
 }
+.product-configuration { min-width: 136px; }
+.product-configuration .link-btn { white-space: nowrap; }
+.reply-config-panel {
+  min-width: 0;
+  padding: 13px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--subtle);
+}
+.template-preview {
+  padding: 8px 10px;
+  margin: 7px 0 0;
+  max-height: 9rem;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  border-inline-start: 2px solid var(--accent);
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 12px;
+}
+.template-form-actions, .template-form-options, .template-variable-label, .template-variable-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.template-form-options > .field-select { flex: 1 1 10rem; }
+.template-form-actions { justify-content: flex-end; margin-top: 12px; }
+.template-variable-list { margin: 4px 0; }
+.template-table th:first-child { width: 24%; }
+.template-table th:nth-child(3) { width: 120px; }
+.template-table th:last-child { width: 245px; }
+.form-error { margin-block: 10px; color: var(--danger, #9d2020); font-weight: 650; }
+.modal-card [hidden] { display: none; }
+@media (max-width: 600px) {
+  #reply-hours:not([hidden]) { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  #reply-hours .field-input { padding-inline: 8px; }
+}

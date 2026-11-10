@@ -103,6 +103,102 @@ test('auto-reply processes new buyer text once and does not answer the seller', 
   assert.equal(rule.hitCount, 1);
 });
 
+test('product replies use selected templates on the right item and at the right time', async () => {
+  const { state, shop, product } = fixture();
+  const other = { ...product, id: 'p2', xianyuItemId: '322' };
+  state.sales.products.push(other);
+  const create = (name, content) => Engine.dispatch(state, 'kami.template.create', { type: 'reply', name, content }).template;
+  const bargain = create('议价', '该商品是固定价格');
+  const oldRule = Engine.dispatch(state, 'common.autoreply.create', { matchType: 'any', reply: '店主稍后答复' }).rule;
+  const config = {
+    id: product.id, bargainTemplateId: bargain.id, offlineTemplateId: 'rule:' + oldRule.id,
+    keywords: '还价，少点|优惠吗', onlineStart: '22:00', onlineEnd: '07:00'
+  };
+  assert.equal(Engine.dispatch(state, 'product.reply.save', { ...config, offlineTemplateId: 'TP-01' }).ok, false);
+  assert.equal(Engine.dispatch(state, 'product.reply.save', { ...config, onlineStart: '07:00' }).ok, false);
+  assert.equal(Engine.dispatch(state, 'product.reply.save', config).ok, true);
+  state.common.automation.autoReplyCooldownSec = 0;
+  const sent = [];
+  let now = 0;
+  const runner = createRunner({
+    Engine, readState: () => state, persist() {}, clock: () => now,
+    Platform: { sendBuyerMessage: async (_shop, msg, reply) => { sent.push([msg.id, reply]); return { ok: true }; } }
+  });
+  let n = 0;
+  let day = 10;
+  async function incoming({ text, item = '321', hour, imConnected = true, remoteId }) {
+    now = Date.UTC(2026, 10, day++, hour);
+    const incomingMessages = Connector.readXianyuIncomingMessages([{
+      singleChatUserConversation: {
+        singleChatConversation: { cid: 'ROOM@goofish', extension: { extUserId: '32', itemSellerId: '121' } },
+        lastMessage: { message: { senderId: '32', extension: { itemId: item }, messageId: remoteId || String(++n),
+          createAt: now, content: { contentType: 1, text: { text } } } }
+      }
+    }], '121');
+    return runner.replies(shop, { imConnected, incomingMessages }, now - 100);
+  }
+  await incoming({ text: '请问能少点吗', hour: 1, remoteId: 'bargain' }); // 09:00, away; bargain wins.
+  await incoming({ text: '请问能少点吗', hour: 1, remoteId: 'bargain' });
+  await incoming({ text: '在吗', hour: 14 }); // 22:00, just opened.
+  await incoming({ text: '在吗', hour: 19 }); // 03:00, overnight online.
+  await incoming({ text: '在吗', hour: 23 }); // 07:00, just closed.
+  await incoming({ text: '还价', item: '322', hour: 1 });
+  await incoming({ text: '在吗', item: '', hour: 1 });
+  await incoming({ text: '在吗', hour: 1, imConnected: false });
+  assert.deepEqual(sent, [['bargain', '该商品是固定价格'], ['3', '店主稍后答复']]);
+  assert.equal(oldRule.hitCount, 0, 'using the text must not activate the source shop rule');
+
+  Engine.dispatch(state, 'common.autoreply.update', { id: oldRule.id, reply: '请留言' });
+  Engine.dispatch(state, 'product.reply.save', { ...config, offlineMode: 'always' });
+  await incoming({ text: '在吗', hour: 15 });
+  assert.equal(sent.at(-1)[1], '请留言', 'updates to reusable text apply without saving the product again');
+  Engine.dispatch(state, 'common.autoreply.toggle', { id: oldRule.id });
+  await incoming({ text: '在吗', hour: 15 });
+  state.common.automation.autoReplyEnabled = false;
+  await incoming({ text: '还价', hour: 15 });
+  assert.equal(sent.length, 3, 'disabled template and master switch both prevent a send');
+
+  Engine.dispatch(state, 'product.reply.save', { ...config, offlineTemplateId: '', enableLive: true });
+  state.sales.orders.push({ shopId: shop.id, sessionId: 'ROOM', buyerUserId: '32', productId: product.id, status: 'refunding' });
+  await incoming({ text: '还价', item: '', hour: 1 });
+  assert.equal(sent.length, 3, 'the reply does not replace after-sales handling');
+});
+
+test('template categories are isolated and product choices survive synchronization', () => {
+  const { state, shop, product } = fixture();
+  const add = (type, content) => Engine.dispatch(state, 'kami.template.create', { type, name: 'Test ' + type, content, joinRandom: true }).template;
+  const response = add('reply', '不能进入发货随机池');
+  const desc = add('description', '工作台详情草稿');
+  const review = add('autorate', '该商品专用回评');
+  const freight = Engine.dispatch(state, 'order.freight.save', { name: '计费模板', fee: 2.5 }).template;
+  assert.equal(response.joinRandom, false);
+  assert.equal(Engine.dispatch(state, 'product.templates.save', { id: product.id, descriptionId: response.id }).ok, false);
+  assert.equal(Engine.dispatch(state, 'product.templates.save', { id: product.id, descriptionId: desc.id, freightId: freight.id, reviewId: review.id }).ok, true);
+  Engine.dispatch(state, 'shop.sync', { id: shop.id, remoteItems: [{ itemId: product.xianyuItemId, title: '更新后的平台标题', desc: '平台详情' }] });
+  assert.deepEqual(product.templates, { descriptionId: desc.id, freightId: freight.id, reviewId: review.id });
+  assert.equal(product.desc, '平台详情');
+  const order = { id: 'record-review', shopId: shop.id, productId: product.id, orderNo: 'review-order', status: 'completed' };
+  state.sales.orders.push(order);
+  Engine.dispatch(state, 'order.confirmRate', { id: order.id });
+  assert.equal(order.sellerRateReply, review.content);
+  const before = state.kami.statements.xianyu.content;
+  const statement = Engine.dispatch(state, 'kami.statement.create', { platform: 'all', title: '通用声明', content: '声明 {$订单编号}', syncGlobal: false }).statement;
+  assert.equal(state.kami.statements.xianyu.content, before);
+  assert.equal(Engine.resolveStatementText(state, { statementId: statement.id }, 'xianyu', { order_no: '123' }), '声明 123');
+  assert.equal(Engine.resolveStatementText(state, { statementId: statement.id }, 'taobao', { order_no: '123' }), '声明 123');
+
+  // Even bad legacy flags and assignments cannot pull non-delivery templates into the dispatch.
+  state.kami.templates = [response, desc];
+  response.joinRandom = true;
+  for (const [templateId, id] of [['RANDOM', 'random-order'], [response.id, 'wrong-category-order']]) {
+    Engine.dispatch(state, 'kami.consign.saveForProduct', { productId: product.id, templateId, contentMode: 'text', fixedText: '交付正文', statementEnabled: false });
+    state.sales.orders.push({ id, shopId: shop.id, productId: product.id, orderNo: id, status: 'pending_ship', platform: 'xianyu', quantity: 1 });
+    const out = Engine.dispatch(state, 'order.deliverManual', { id });
+    assert.equal(out.ok, true);
+    assert.equal(out.deliveryMessages[0].trim(), '交付正文');
+  }
+});
+
 test('selected operations and scheduled polish update only after platform acknowledgement', async () => {
   const { state, shop, product } = fixture();
   const untouched = { ...product, id: 'p2', xianyuItemId: '322', autoPolish: false };

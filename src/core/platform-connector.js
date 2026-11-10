@@ -1090,7 +1090,7 @@
       if (!id || typeof text !== 'string' || !text.trim() || !stamp) return [];
       return [{
         id: String(id), text, createdAt: stamp < 1e12 ? stamp * 1000 : stamp, buyerUserId: buyer,
-        sellerUserId: ownId, sessionId: xianyuUid(sc.cid), xianyuItemId: String(ext.itemId || '')
+        sellerUserId: ownId, sessionId: xianyuUid(sc.cid), xianyuItemId: String(message.extension?.itemId || ext.itemId || '')
       }];
     });
   }

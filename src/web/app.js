@@ -20,6 +20,10 @@
           if (['accounts', 'portability'].includes(parsed.meta.activeView)) {
             Object.assign(parsed.meta, { activeSection: 'common', activeView: 'settings', activeSubView: 'general' });
           }
+          if (parsed.meta.activeView === 'templates') {
+            parsed.meta.activeSection = 'library';
+            if (parsed.meta.activeSubView === 'all') parsed.meta.activeSubView = 'message';
+          }
           if (!parsed.meta.platformScope) parsed.meta.platformScope = 'ALL';
           if (!parsed.meta.activeSubView || (parsed.meta.activeView === 'overview' && parsed.meta.activeSubView === 'all')) parsed.meta.activeSubView = 'dashboard';
           if (parsed.common.automation) {
@@ -72,6 +76,7 @@
   let editingConsignId = '';
   let editingGroupId = '';
   let editingTemplateId = '';
+  let editingFreightId = '';
   let editingOrderId = '';
   let editingStmtId = '';
   let editingAutoReplyId = '';
@@ -90,7 +95,6 @@
   let kindCategoryFilter = 'ALL';
   let stockStatusFilter = 'ALL';
   let stockKindFilter = 'ALL';
-  let templateTypeFilter = 'ALL';
   let autoReplySceneFilter = 'ALL';
   let selectedSpecProductId = '';
   let lastTakenCardsText = '';
@@ -151,10 +155,14 @@
         { section: 'kami', view: 'stock', defaultSub: 'all', label: '卡密库存' },
         { section: 'kami', view: 'consign', defaultSub: 'xianyu-list', label: '自动发货' },
         { section: 'kami', view: 'groups', defaultSub: 'list', label: '组合卡种' },
-        { section: 'kami', view: 'templates', defaultSub: 'all', label: '模板' },
         { section: 'kami', view: 'records', defaultSub: 'all', label: '发货记录' },
         { section: 'kami', view: 'recycle', defaultSub: 'all', label: '回收站' }
       ]
+    },
+    {
+      id: 'library',
+      title: '素材与模板',
+      items: [{ section: 'library', view: 'templates', defaultSub: 'message', label: '模板创建' }]
     },
     {
       id: 'system',
@@ -341,15 +349,16 @@
         ]
       };
     }
-    if (section === 'kami' && view === 'templates') {
+    if (view === 'templates') {
       return {
-        title: '通用模板',
+        title: '模板创建',
         items: [
-          { id: 'all', label: '全部模板', badge: state.kami.templates.length },
-          { id: 'message', label: '发货消息模板' },
-          { id: 'description', label: '商品详情模板' },
-          { id: 'shipping', label: '免物流运费模板' },
-          { id: 'autorate', label: '自动评价模板' }
+          { id: 'message', label: '发货内容' },
+          { id: 'statement', label: '发货声明' },
+          { id: 'reply', label: '自动回复' },
+          { id: 'description', label: '商品详情' },
+          { id: 'shipping', label: '运费模板' },
+          { id: 'autorate', label: '自动回评' }
         ]
       };
     }
@@ -1004,10 +1013,12 @@
     if (consignDraft) return consignDraft;
     const existing = state.kami.consignRules.find(r => r.id === editingConsignId) ||
       (preselectedProductIdForConsign ? state.kami.consignRules.find(r => r.productId === preselectedProductIdForConsign) : null) || {};
-    const prodId = existing.productId || preselectedProductIdForConsign || (state.sales.products[0] && state.sales.products[0].id) || '';
-    const defaultTpl = state.kami.templates.find(t => t.isDefault) || state.kami.templates[0] || {};
+    const prodId = existing.productId ?? (preselectedProductIdForConsign ||
+      state.sales.products.find(p => (p.platform || 'xianyu') === (defaultPlatform || 'xianyu'))?.id || '');
+    const deliveryTemplates = state.kami.templates.filter(t => t.enabled !== false && Engine.isDeliveryTemplate(t));
+    const defaultTpl = deliveryTemplates.find(t => t.isDefault) || deliveryTemplates[0] || {};
     const defaultKindId = (state.kami.kinds[0] && state.kami.kinds[0].id) || '';
-    const plat = existing.platform || defaultPlatform || 'xianyu';
+    const plat = state.sales.products.find(p => p.id === prodId)?.platform || existing.platform || defaultPlatform || 'xianyu';
     consignDraft = {
       id: existing.id || editingConsignId || '',
       platform: plat,
@@ -1103,9 +1114,11 @@
   }
 
   function renderConsignLivePreview(d) {
+    const eligible = state.kami.templates.filter(t => t.enabled !== false && Engine.isDeliveryTemplate(t));
+    const fallback = eligible.find(t => t.isDefault) || eligible[0];
     const tpl = d.templateId === 'RANDOM'
-      ? (state.kami.templates.find(t => t.joinRandom) || state.kami.templates[0])
-      : (state.kami.templates.find(t => t.id === d.templateId) || state.kami.templates[0]);
+      ? (eligible.find(t => t.joinRandom) || fallback)
+      : (eligible.find(t => t.id === d.templateId) || fallback);
     const prod = state.sales.products.find(p => p.id === d.productId);
     const sampleOrder = {
       orderNo: 'XY202611098888',
@@ -1161,8 +1174,10 @@ ${esc(renderedStmt)}
 
   function renderConsignEditorCore(platKey, isModal) {
     const d = getConsignDraft(platKey);
-    const templates = state.kami.templates || [];
-    const stmtList = state.kami.statementList || [];
+    const templates = state.kami.templates.filter(t => t.enabled !== false && Engine.isDeliveryTemplate(t));
+    const stmtList = (state.kami.statementList || []).filter(st => st.enabled !== false && (st.platform === d.platform || st.platform === 'all'));
+    const unavailable = id => id && id !== 'RANDOM' && !templates.some(t => t.id === id)
+      ? `<option value="${esc(id)}" selected>原模板不可用，将使用默认内容</option>` : '';
     const platName = d.platform === 'taobao' ? '淘宝' : '闲鱼';
 
     return `
@@ -1219,8 +1234,6 @@ ${esc(renderedStmt)}
                 <div style="display:flex;gap:10px;align-items:center">
                   <select class="field-select" id="inline-tpl-type" style="flex:1">
                     <option value="message">发货消息模板</option>
-                    <option value="description">商品详情模板</option>
-                    <option value="autorate">自动回评模板</option>
                   </select>
                   <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;white-space:nowrap">
                     <input type="checkbox" id="inline-tpl-random" checked />
@@ -1377,6 +1390,7 @@ ${esc(renderedStmt)}
                 <button type="button" class="link-btn" id="btn-stage1-add-tpl">+ 添加模板</button>
               </label>
               <select class="field-select" id="m-cs-templateId">
+                ${unavailable(d.templateId)}
                 <option value="RANDOM" ${d.templateId === 'RANDOM' ? 'selected' : ''}>🎲 随机使用内容模板（从随机池抽取）</option>
                 ${templates.map(t => `<option value="${t.id}" ${d.templateId === t.id ? 'selected' : ''}>${t.isDefault ? '[默认] ' : ''}${t.joinRandom ? '[随机池] ' : ''}${esc(t.name)}</option>`).join('')}
               </select>
@@ -1420,6 +1434,7 @@ ${esc(renderedStmt)}
                 <button type="button" class="link-btn" id="btn-stage2-add-tpl">+ 添加模板</button>
               </label>
               <select class="field-select" id="m-cs-receiveGiftTemplateId">
+                ${unavailable(d.receiveGiftTemplateId)}
                 <option value="RANDOM" ${d.receiveGiftTemplateId === 'RANDOM' ? 'selected' : ''}>🎲 随机使用内容模板</option>
                 ${templates.map(t => `<option value="${t.id}" ${d.receiveGiftTemplateId === t.id ? 'selected' : ''}>${t.isDefault ? '[默认] ' : ''}${esc(t.name)}</option>`).join('')}
               </select>
@@ -1463,6 +1478,7 @@ ${esc(renderedStmt)}
                 <button type="button" class="link-btn" id="btn-stage3-add-tpl">+ 添加模板</button>
               </label>
               <select class="field-select" id="m-cs-rateGiftTemplateId">
+                ${unavailable(d.rateGiftTemplateId)}
                 <option value="RANDOM" ${d.rateGiftTemplateId === 'RANDOM' ? 'selected' : ''}>🎲 随机使用内容模板</option>
                 ${templates.map(t => `<option value="${t.id}" ${d.rateGiftTemplateId === t.id ? 'selected' : ''}>${t.isDefault ? '[默认] ' : ''}${esc(t.name)}</option>`).join('')}
               </select>
@@ -2107,7 +2123,7 @@ ${esc(renderedStmt)}
                   <th>所属店铺</th>
                   <th>价格</th>
                   <th>库存 / 销量</th>
-                  <th>关联发卡规则</th>
+                  <th>自动化配置</th>
                   <th>状态</th>
                   <th>最近擦亮</th>
                   <th>操作</th>
@@ -2140,13 +2156,17 @@ ${esc(renderedStmt)}
                         ` : kind ? `
                           <span class="badge blue">卡种：${esc(kind.name)}</span>
                         ` : '<span class="badge gray">未配自动发卡</span>'}
+                        ${p.platform !== 'taobao' && (p.smartReply?.bargainTemplateId || p.smartReply?.offlineTemplateId)
+                          ? '<div class="cell-meta">已配置智能回复</div>' : ''}
                       </td>
                       <td>
                         <span class="badge ${p.online ? 'green' : 'gray'}">${p.online ? '销售中' : '已下架'}</span>
                       </td>
                       <td style="font-size:12px;color:var(--muted)">${esc(p.lastPolishedAt || '—')}</td>
-                      <td>
+                      <td class="product-configuration">
                         <button class="link-btn" data-action="config-product-consign" data-id="${p.id}">发货设置</button>
+                        ${p.platform !== 'taobao' ? `<button class="link-btn" data-action="config-product-reply" data-id="${esc(p.id)}">智能回复</button>` : ''}
+                        <button class="link-btn" data-action="config-product-templates" data-id="${esc(p.id)}">其他模板</button>
                         <button class="link-btn" data-action="product.polishOne" data-id="${p.id}">擦亮</button>
                         <button class="link-btn" data-action="product.remoteOnline" data-id="${p.id}">${p.online ? '下架' : '上架'}</button>
                         <button class="link-btn" data-action="edit-product" data-id="${p.id}">编辑</button>
@@ -2237,43 +2257,11 @@ ${esc(renderedStmt)}
 
     // 功能操作：运费模板 (freight)
     if (sub === 'freight') {
-      const list = state.sales.freightTemplates || [];
-      return `
-        <div class="panel">
-          <div class="panel-header"><div class="panel-title">免物流虚拟发货与运费模板设置</div></div>
-          <div class="form-grid-2" style="margin-bottom:14px;background:var(--subtle);padding:14px;border-radius:8px">
-            <div class="form-row">
-              <label>模板名称</label>
-              <input class="field-input" id="ft-name" value="全国包邮·自动发卡免物流" />
-            </div>
-            <div class="form-row">
-              <label>运费金额 (元) 与说明</label>
-              <div style="display:flex;gap:8px">
-                <input class="field-input" id="ft-fee" type="number" value="0" style="width:100px" />
-                <input class="field-input" id="ft-remark" value="付款后系统自动发卡" style="flex:1" />
-                <button class="btn btn-primary" id="btn-save-freight">+ 保存运费模板</button>
-              </div>
-            </div>
-          </div>
-          <div class="table-wrap" tabindex="0" role="region" aria-label="数据表格">
-          <table class="data-table">
-            <thead><tr><th>编号</th><th>模板名称</th><th>计费方式</th><th>运费</th><th>说明</th><th>操作</th></tr></thead>
-            <tbody>
-              ${list.length === 0 ? `<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:20px">默认启用全国0元免物流虚拟发货，可在上方添加自定义运费模板</td></tr>` : list.map(t => `
-                <tr>
-                  <td class="mono">${esc(t.id)}</td>
-                  <td><strong>${esc(t.name)}</strong></td>
-                  <td><span class="badge green">包邮/免物流</span></td>
-                  <td class="price-red">¥${Number(t.fee || 0).toFixed(2)}</td>
-                  <td>${esc(t.remark)}</td>
-                  <td><button class="link-btn danger" data-action="order.freight.delete" data-id="${t.id}">删除</button></td>
-                </tr>
-              `).join('')}
-            </tbody>
-          </table>
-          </div>
-        </div>
-      `;
+      return `<div class="panel">
+        <div class="panel-title">运费模板已集中管理</div>
+        <p class="field-note">在模板创建中添加运费模板，再从商品设置选择使用。</p>
+        <button class="btn btn-primary" data-nav="library:templates:shipping">前往运费模板</button>
+      </div>`;
     }
 
     // 功能操作：地址库管理 (addresses)
@@ -3011,8 +2999,6 @@ ${esc(renderedStmt)}
     // 子视图 2：闲鱼发货声明 / 淘宝发货声明（含全局声明设置 + 多声明模板库增删改查）
     if (sub === 'xianyu-stmt' || sub === 'taobao-stmt') {
       const stmt = (state.kami.statements && state.kami.statements[platKey]) || { enabled: true, effectType: 'all', position: 'bottom', title: '', content: '' };
-      const stmtList = state.kami.statementList || [];
-      const editingStmt = stmtList.find(s => s.id === editingStmtId) || {};
       return `
 
         <div class="panel">
@@ -3044,6 +3030,13 @@ ${esc(renderedStmt)}
               </div>
             </div>
           </div>
+          <div class="form-row"><label for="stmt-library-choice">从模板库填入声明</label>
+            <select class="field-select" id="stmt-library-choice">
+              <option value="">选择模板</option>
+              ${state.kami.statementList.filter(st => st.enabled !== false && (st.platform === platKey || st.platform === 'all')).map(st =>
+                `<option value="${esc(st.id)}">${esc(st.title)}</option>`).join('')}
+            </select>
+          </div>
           <div class="form-row">
             <label style="display:flex;justify-content:space-between;align-items:center">
               <span>全局发货声明内容（支持插入动态变量）</span>
@@ -3059,92 +3052,8 @@ ${esc(renderedStmt)}
           </div>
         </div>
 
-        <!-- 发货声明模板库管理（支持添加多条发货声明） -->
-        <div class="panel">
-          <div class="panel-header">
-            <div class="panel-title">📚 发货声明模板库管理（添加后可在任意商品「发货设置」中下拉选择）</div>
-          </div>
-          <div style="background:var(--subtle);padding:14px;border-radius:8px;margin-bottom:14px;border:1px solid var(--line)">
-            <div class="form-grid-2">
-              <div class="form-row">
-                <label>${editingStmt.id ? '编辑声明标题' : '新增发货声明标题'}</label>
-                <input class="field-input" id="lib-stmt-title" value="${esc(editingStmt.title || '')}" placeholder="例如：游戏点卡防刷单免责声明 / 网盘课程发货声明" />
-              </div>
-              <div class="form-row">
-                <label>适用平台、发送位置与默认设置</label>
-                <div style="display:flex;gap:8px;align-items:center">
-                  <select class="field-select" id="lib-stmt-platform" style="width:120px">
-                    <option value="all" ${editingStmt.platform === 'all' ? 'selected' : ''}>全平台通用</option>
-                    <option value="xianyu" ${editingStmt.platform === 'xianyu' ? 'selected' : ''}>闲鱼专属</option>
-                    <option value="taobao" ${editingStmt.platform === 'taobao' ? 'selected' : ''}>淘宝专属</option>
-                  </select>
-                  <select class="field-select" id="lib-stmt-position" style="flex:1">
-                    <option value="bottom" ${editingStmt.position !== 'top' ? 'selected' : ''}>在发货消息之后发送</option>
-                    <option value="top" ${editingStmt.position === 'top' ? 'selected' : ''}>在发货消息之前发送</option>
-                  </select>
-                  <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;white-space:nowrap">
-                    <input type="checkbox" id="lib-stmt-default" ${editingStmt.isDefault ? 'checked' : ''} />
-                    <span>设为默认</span>
-                  </label>
-                </div>
-              </div>
-            </div>
-            <div class="form-row">
-              <label style="display:flex;justify-content:space-between;align-items:center">
-                <span>发货声明正文内容</span>
-                <span style="display:inline-flex;gap:6px">
-                  <button type="button" class="btn btn-sm" data-insert-target="lib-stmt-content" data-insert-var="{$订单编号}">+ {$订单编号}</button>
-                  <button type="button" class="btn btn-sm" data-insert-target="lib-stmt-content" data-insert-var="{$发货确认链接}">+ {$发货确认链接}</button>
-                </span>
-              </label>
-              <textarea class="field-area" id="lib-stmt-content" placeholder="输入发货声明文案...">${esc(editingStmt.content || DEFAULT_STMT_TEXT)}</textarea>
-            </div>
-            <div style="display:flex;justify-content:flex-end;gap:8px">
-              ${editingStmt.id ? '<button type="button" class="btn" id="btn-cancel-edit-stmt">取消编辑</button>' : ''}
-              <button type="button" class="btn btn-primary" id="btn-add-stmt-item">${editingStmt.id ? '保存声明修改' : '+ 添加发货声明'}</button>
-            </div>
-          </div>
-
-          <div class="table-wrap" tabindex="0" role="region" aria-label="数据表格">
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th>编号</th>
-                <th>声明标题</th>
-                <th>适用平台</th>
-                <th>发送位置</th>
-                <th>声明内容预览</th>
-                <th>默认状态</th>
-                <th>启用状态</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${stmtList.length === 0 ? `<tr><td colspan="8" style="text-align:center;color:var(--muted);padding:20px">暂无发货声明模板，可在上方添加</td></tr>` : stmtList.map(st => `
-                <tr>
-                  <td class="mono">${esc(st.id)}</td>
-                  <td><strong>${esc(st.title)}</strong></td>
-                  <td><span class="badge ${st.platform === 'taobao' ? 'orange' : st.platform === 'xianyu' ? 'yellow' : 'blue'}">${st.platform === 'taobao' ? '淘宝' : st.platform === 'xianyu' ? '闲鱼' : '通用'}</span></td>
-                  <td>${st.position === 'top' ? '发货消息前' : '发货消息后'}</td>
-                  <td style="max-width:320px;font-size:12px;color:#555">${esc(st.content)}</td>
-                  <td>
-                    ${st.isDefault ? '<span class="badge yellow">默认声明</span>' : `<button class="link-btn" data-action="kami.statement.setDefault" data-id="${st.id}">设为默认</button>`}
-                  </td>
-                  <td>
-                    <span class="badge ${st.enabled !== false ? 'green' : 'gray'}">${st.enabled !== false ? '已启用' : '已停用'}</span>
-                  </td>
-                  <td>
-                    <button class="link-btn" data-action="apply-stmt-to-global" data-id="${st.id}" data-platform="${platKey}">应用到全局</button>
-                    <button class="link-btn" data-action="edit-stmt-item" data-id="${st.id}">编辑</button>
-                    <button class="link-btn" data-action="kami.statement.toggle" data-id="${st.id}">${st.enabled !== false ? '停用' : '启用'}</button>
-                    <button class="link-btn danger" data-action="kami.statement.delete" data-id="${st.id}">删除</button>
-                  </td>
-                </tr>
-              `).join('')}
-            </tbody>
-          </table>
-          </div>
-        </div>
+        <div class="toolbar"><span>将可重复使用的声明保存在模板库，再为商品选择。</span>
+          <button class="btn" data-nav="library:templates:statement">管理发货声明模板</button></div>
       `;
     }
 
@@ -3370,99 +3279,183 @@ ${esc(renderedStmt)}
   }
 
   // ==================== 卡密仓库 5：通用模板 (templates) ====================
-  function renderTemplates() {
-    const sub = state.meta.activeSubView || 'all';
-    const effType = ['message', 'description', 'shipping', 'autorate'].includes(sub) ? sub : templateTypeFilter;
-    const list = state.kami.templates.filter(t => effType === 'ALL' || (t.type || 'message') === effType);
-    const typeName = t => ({ message: '发货消息模板', description: '商品详情模板', shipping: '免物流运费模板', autorate: '自动回评模板' }[t] || '发货消息模板');
-    const editingTpl = state.kami.templates.find(x => x.id === editingTemplateId) || {};
-
+  function renderStatementLibrary() {
+    const stmtList = state.kami.statementList || [];
+    const editingStmt = stmtList.find(s => s.id === editingStmtId) || {};
     return `
-      <div class="toolbar">
-        <div class="filter-group">
-          <button class="btn" id="btn-import-preset-templates">从模板库导入标准模板</button>
-          <button class="btn btn-primary" id="btn-new-template">+ 弹窗新建模板</button>
-        </div>
-      </div>
-
-      <!-- 页内快捷创建/编辑内容模板工作台 -->
-      <div class="panel">
-        <div class="panel-header">
-          <div class="panel-title">${editingTpl.id ? '编辑内容模板：' + esc(editingTpl.name) : '✨ 快速添加内容模板（支持一键插入全部动态变量，保存后可在发货设置中直接选择）'}</div>
-        </div>
-        <div class="form-grid-2">
-          <div class="form-row">
-            <label>模板名称</label>
-            <input class="field-input" id="page-tpl-name" value="${esc(editingTpl.name || '')}" placeholder="输入模板名称，如：VIP自动秒发消息模板" />
+        <div class="panel">
+          <div class="panel-header">
+            <div class="panel-title">发货声明模板</div>
           </div>
-          <div class="form-row">
-            <label>模板分类与随机池设置</label>
-            <div style="display:flex;gap:10px;align-items:center">
-              <select class="field-select" id="page-tpl-type" style="flex:1">
-                <option value="message" ${editingTpl.type === 'message' ? 'selected' : ''}>发货消息模板</option>
-                <option value="description" ${editingTpl.type === 'description' ? 'selected' : ''}>商品详情模板</option>
-                <option value="shipping" ${editingTpl.type === 'shipping' ? 'selected' : ''}>免物流运费模板</option>
-                <option value="autorate" ${editingTpl.type === 'autorate' ? 'selected' : ''}>自动回评模板</option>
-              </select>
-              <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;white-space:nowrap">
-                <input type="checkbox" id="page-tpl-random" ${editingTpl.joinRandom !== false ? 'checked' : ''} />
-                <span>加入随机模板列表</span>
+          <div style="background:var(--subtle);padding:14px;border-radius:8px;margin-bottom:14px;border:1px solid var(--line)">
+            <div class="form-grid-2">
+              <div class="form-row">
+                <label for="lib-stmt-title">${editingStmt.id ? '编辑声明标题' : '新增发货声明标题'}</label>
+                <input class="field-input" id="lib-stmt-title" value="${esc(editingStmt.title || '')}" placeholder="例如：游戏点卡防刷单免责声明 / 网盘课程发货声明" />
+              </div>
+              <div class="form-row">
+                <label>适用平台与发送位置</label>
+                <div class="template-form-options">
+                  <select class="field-select" id="lib-stmt-platform" aria-label="适用平台">
+                    <option value="all" ${!editingStmt.platform || editingStmt.platform === 'all' ? 'selected' : ''}>两平台通用</option>
+                    <option value="xianyu" ${editingStmt.platform === 'xianyu' ? 'selected' : ''}>闲鱼专属</option>
+                    <option value="taobao" ${editingStmt.platform === 'taobao' ? 'selected' : ''}>淘宝专属</option>
+                  </select>
+                  <select class="field-select" id="lib-stmt-position" aria-label="发送位置">
+                    <option value="bottom" ${editingStmt.position !== 'top' ? 'selected' : ''}>在发货消息之后发送</option>
+                    <option value="top" ${editingStmt.position === 'top' ? 'selected' : ''}>在发货消息之前发送</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+            <div class="form-row">
+              <label for="lib-stmt-content" class="template-variable-label">
+                <span>发货声明正文内容</span>
+                <span class="template-variable-list">
+                  <button type="button" class="btn btn-sm" data-insert-target="lib-stmt-content" data-insert-var="{$订单编号}">+ {$订单编号}</button>
+                  <button type="button" class="btn btn-sm" data-insert-target="lib-stmt-content" data-insert-var="{$发货确认链接}">+ {$发货确认链接}</button>
+                </span>
               </label>
+              <textarea class="field-area" id="lib-stmt-content" placeholder="输入发货声明文案...">${esc(editingStmt.content || DEFAULT_STMT_TEXT)}</textarea>
+            </div>
+            <div style="display:flex;justify-content:flex-end;gap:8px">
+              ${editingStmt.id ? '<button type="button" class="btn" id="btn-cancel-edit-stmt">取消编辑</button>' : ''}
+              <button type="button" class="btn btn-primary" id="btn-add-stmt-item">${editingStmt.id ? '保存声明修改' : '+ 添加发货声明'}</button>
             </div>
           </div>
-        </div>
-        <div class="form-row">
-          <label style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px">
-            <span>模板内容（点击变量按钮插入到光标处）</span>
-            <span style="display:inline-flex;gap:4px;flex-wrap:wrap">
-              <button type="button" class="btn btn-sm" data-insert-target="page-tpl-content" data-insert-var="{$订单编号}">+{$订单编号}</button>
-              <button type="button" class="btn btn-sm" data-insert-target="page-tpl-content" data-insert-var="{$商品标题}">+{$商品标题}</button>
-              <button type="button" class="btn btn-sm" data-insert-target="page-tpl-content" data-insert-var="{$实付金额}">+{$实付金额}</button>
-              <button type="button" class="btn btn-sm" data-insert-target="page-tpl-content" data-insert-var="{$购买数量}">+{$购买数量}</button>
-              <button type="button" class="btn btn-sm" data-insert-target="page-tpl-content" data-insert-var="{$卡密信息}">+{$卡密信息}</button>
-              <button type="button" class="btn btn-sm" data-insert-target="page-tpl-content" data-insert-var="{$发货附言}">+{$发货附言}</button>
-              <button type="button" class="btn btn-sm" data-insert-target="page-tpl-content" data-insert-var="{$分段符}">+{$分段符}</button>
-              <button type="button" class="btn btn-sm" data-insert-target="page-tpl-content" data-insert-var="{$换行符}">+{$换行符}</button>
-            </span>
-          </label>
-          <textarea class="field-area" id="page-tpl-content">${esc(editingTpl.content || '订单号：{$订单编号}\n商品：{$商品标题}\n您的卡密信息：{$卡密信息}\n{$发货附言}')}</textarea>
-        </div>
-        <div style="display:flex;justify-content:flex-end;gap:8px">
-          ${editingTpl.id ? '<button class="btn" id="btn-cancel-page-tpl">取消编辑</button>' : ''}
-          <button class="btn btn-primary" id="btn-save-page-tpl">${editingTpl.id ? '保存模板修改' : '+ 保存新内容模板'}</button>
-        </div>
-      </div>
 
-      <div class="panel">
-        <div class="panel-header">
-          <div class="panel-title">已保存内容模板列表（共 ${list.length} 个）</div>
-        </div>
-        <div class="table-wrap" tabindex="0" role="region" aria-label="数据表格">
-        <table class="data-table">
-          <thead><tr><th>模板编号</th><th>模板类型</th><th>模板名称</th><th>模板内容预览</th><th>随机模板池</th><th>默认</th><th>操作</th></tr></thead>
-          <tbody>
-            ${list.map(t => `
+          <div class="table-wrap" tabindex="0" role="region" aria-label="数据表格">
+          <table class="data-table">
+            <thead>
               <tr>
-                <td class="mono">${esc(t.id)}</td>
-                <td><span class="badge blue">${esc(typeName(t.type))}</span></td>
-                <td><strong>${esc(t.name)}</strong></td>
-                <td class="mono" style="font-size:12px;max-width:340px;white-space:pre-wrap">${esc(t.content)}</td>
-                <td>
-                  <button class="btn btn-sm ${t.joinRandom !== false ? 'btn-primary' : ''}" data-action="kami.template.toggleRandom" data-id="${t.id}">
-                    ${t.joinRandom !== false ? '随机池:开' : '随机池:关'}
-                  </button>
-                </td>
-                <td>${t.isDefault ? '<span class="badge yellow">默认模板</span>' : `<button class="link-btn" data-action="kami.template.setDefault" data-id="${t.id}">设为默认</button>`}</td>
-                <td>
-                  <button class="link-btn" data-action="edit-template" data-id="${t.id}">编辑</button>
-                  <button class="link-btn" data-action="kami.template.copy" data-id="${t.id}">复制</button>
-                  <button class="link-btn danger" data-action="kami.template.delete" data-id="${t.id}">删除</button>
-                </td>
+                <th>编号</th>
+                <th>声明标题</th>
+                <th>适用平台</th>
+                <th>发送位置</th>
+                <th>声明内容预览</th>
+                <th>默认状态</th>
+                <th>启用状态</th>
+                <th>操作</th>
               </tr>
-            `).join('')}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              ${stmtList.length === 0 ? `<tr><td colspan="8" style="text-align:center;color:var(--muted);padding:20px">暂无发货声明模板，可在上方添加</td></tr>` : stmtList.map(st => `
+                <tr>
+                  <td class="mono">${esc(st.id)}</td>
+                  <td><strong>${esc(st.title)}</strong></td>
+                  <td><span class="badge ${st.platform === 'taobao' ? 'orange' : st.platform === 'xianyu' ? 'yellow' : 'blue'}">${st.platform === 'taobao' ? '淘宝' : st.platform === 'xianyu' ? '闲鱼' : '通用'}</span></td>
+                  <td>${st.position === 'top' ? '发货消息前' : '发货消息后'}</td>
+                  <td style="max-width:320px;font-size:12px;color:#555">${esc(st.content)}</td>
+                  <td>
+                    ${st.platform === 'all' ? '按平台应用' : st.isDefault ? '<span class="badge yellow">默认声明</span>' : `<button class="link-btn" data-action="kami.statement.setDefault" data-id="${st.id}">设为默认</button>`}
+                  </td>
+                  <td>
+                    <span class="badge ${st.enabled !== false ? 'green' : 'gray'}">${st.enabled !== false ? '已启用' : '已停用'}</span>
+                  </td>
+                  <td>
+                    <button class="link-btn" data-action="edit-stmt-item" data-id="${st.id}">编辑</button>
+                    <button class="link-btn" data-action="kami.statement.toggle" data-id="${st.id}">${st.enabled !== false ? '停用' : '启用'}</button>
+                    <button class="link-btn danger" data-action="kami.statement.delete" data-id="${st.id}">删除</button>
+                  </td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+          </div>
         </div>
+    `;
+  }
+
+
+  const TEMPLATE_TYPES = {
+    message: ['发货内容模板', '可编排卡密、网盘口令等发货文案，在商品「发货设置」的付款、收货和好评阶段选择。'],
+    reply: ['自动回复模板', '保存文案即可复用。在商品「智能回复」中选择模板，再设置触发条件。'],
+    description: ['商品详情模板', '保存后，可在商品「其他模板」中生成详情草稿。'],
+    shipping: ['运费说明模板', '保存后，可在商品「其他模板」中引用。'],
+    autorate: ['自动回评模板', '保存后，可为商品指定本地回评文案。平台自动提交回评暂未接入。']
+  };
+  const currentTemplateType = () => {
+    const sub = state.meta.activeSubView;
+    return Object.prototype.hasOwnProperty.call(TEMPLATE_TYPES, sub) ? sub : 'message';
+  };
+
+  function renderFreightLibrary() {
+    const templates = state.sales.freightTemplates || [];
+    const edited = templates.find(t => t.id === editingFreightId);
+    return `<div class="panel">
+      <div class="panel-header"><div class="panel-title">${edited ? '编辑计费模板' : '新建运费计费模板'}</div></div>
+      <p class="field-note">记录工作台中的运费金额和说明。平台商品运费以平台设置为准。</p>
+      <form id="freight-form">
+        <div class="form-grid-2">
+          <div class="form-row"><label for="ft-name">模板名称</label><input class="field-input" id="ft-name" required maxlength="80" value="${esc(edited?.name || '')}"></div>
+          <div class="form-row"><label for="ft-fee">运费金额（元）</label><input class="field-input" id="ft-fee" type="number" required min="0" step="0.01" value="${esc(edited?.fee ?? 0)}"></div>
+        </div>
+        <div class="form-row"><label for="ft-remark">运费说明</label><input class="field-input" id="ft-remark" value="${esc(edited?.remark || '')}"></div>
+        <div class="template-form-actions">${edited ? '<button type="button" class="btn" id="btn-cancel-freight">取消编辑</button>' : ''}
+          <button type="submit" class="btn btn-primary" id="btn-save-freight">保存运费模板</button>
+        </div>
+      </form>
+    </div>
+    ${templates.length ? `<div class="panel"><div class="panel-header"><div class="panel-title">已保存计费模板</div></div>
+      <div class="table-wrap" tabindex="0" role="region" aria-label="运费计费模板">
+        <table class="data-table"><thead><tr><th>名称</th><th>运费</th><th>说明</th><th>操作</th></tr></thead>
+          <tbody>${templates.map(t => `<tr><td><strong>${esc(t.name)}</strong></td><td>¥${Number(t.fee).toFixed(2)}</td><td>${esc(t.remark)}</td>
+            <td><button class="link-btn" data-action="edit-freight" data-id="${esc(t.id)}">编辑</button>
+              <button class="link-btn danger" data-action="order.freight.delete" data-id="${esc(t.id)}">删除</button></td></tr>`).join('')}</tbody>
+        </table>
+      </div>
+    </div>` : ''}`;
+  }
+
+  function renderTemplates() {
+    const sub = state.meta.activeSubView;
+    if (sub === 'statement') return renderStatementLibrary();
+    const type = currentTemplateType();
+    const delivery = type === 'message';
+    const [title, help] = TEMPLATE_TYPES[type];
+    const list = state.kami.templates.filter(t => delivery ? Engine.isDeliveryTemplate(t) : t.type === type);
+    const editing = list.find(t => t.id === editingTemplateId);
+    const rules = state.common.autoReplies.filter(r => r.reply?.trim());
+    const insert = ['订单编号', '商品标题', '实付金额', '购买数量', '卡密信息', '发货附言', '分段符', '换行符'];
+    return `
+      ${type === 'shipping' ? renderFreightLibrary() : ''}
+      <div class="panel">
+        <div class="panel-header"><div class="panel-title">${editing ? '编辑' : '新建'}${title}</div>
+          ${delivery ? '<button class="btn btn-sm" id="btn-import-preset-templates">导入标准模板</button>' : ''}</div>
+        <p class="field-note">${help}</p>
+        <form id="template-editor">
+          <div class="form-row"><label for="page-tpl-name">模板名称</label>
+            <input class="field-input" id="page-tpl-name" required maxlength="80" placeholder="填写便于在商品中查找的名称" value="${esc(editing?.name || '')}"></div>
+          ${type === 'reply' && rules.length && !editing ? `<div class="form-row"><label for="page-tpl-reuse">从已有自动回复规则复制</label>
+            <select class="field-select" id="page-tpl-reuse"><option value="">直接填写文案</option>
+              ${rules.map(r => `<option value="${esc(r.id)}">${esc(r.keyword || '任意消息')}</option>`).join('')}</select></div>` : ''}
+          <div class="form-row"><label for="page-tpl-content">模板内容</label>
+            ${delivery ? `<div class="template-variable-list">${insert.map(v => `<button type="button" class="btn btn-sm" data-insert-target="page-tpl-content" data-insert-var="{$${v}}">＋${v}</button>`).join('')}</div>` : ''}
+            <textarea class="field-area" id="page-tpl-content" required>${esc(editing?.content || '')}</textarea></div>
+          ${delivery ? `<label class="inline-check"><input type="checkbox" id="page-tpl-random" ${editing?.joinRandom ? 'checked' : ''}> 加入发货随机模板池</label>` : ''}
+          <div class="template-form-actions">
+            ${editing ? '<button type="button" class="btn" id="btn-cancel-page-tpl">取消编辑</button>' : ''}
+            <button type="submit" class="btn btn-primary" id="btn-save-page-tpl">${editing ? '保存修改' : '保存模板'}</button>
+          </div>
+        </form>
+      </div>
+      <div class="panel"><div class="panel-header"><div class="panel-title">已保存 · ${list.length} 个</div></div>
+        ${list.length ? `<div class="table-wrap" tabindex="0" role="region" aria-label="已保存模板">
+          <table class="data-table template-table"><thead><tr><th>模板名称</th><th>内容预览</th><th>状态</th><th>操作</th></tr></thead><tbody>
+            ${list.map(t => `<tr>
+              <td><strong>${esc(t.name)}</strong>${delivery && t.isDefault ? '<div class="cell-meta">默认模板</div>' : ''}</td>
+              <td>${detailCell(t.content, '查看内容')}</td>
+              <td><span class="badge ${t.enabled === false ? 'gray' : 'green'}">${t.enabled === false ? '已停用' : '已启用'}</span>
+                ${delivery && t.joinRandom ? '<div class="cell-meta">已加入随机池</div>' : ''}</td>
+              <td><div class="table-actions">
+                <button class="link-btn" data-action="edit-template" data-id="${esc(t.id)}">编辑</button>
+                <button class="link-btn" data-action="kami.template.copy" data-id="${esc(t.id)}">复制</button>
+                <button class="link-btn" data-action="kami.template.toggle" data-id="${esc(t.id)}">${t.enabled === false ? '启用' : '停用'}</button>
+                ${delivery && !t.isDefault ? `<button class="link-btn" data-action="kami.template.setDefault" data-id="${esc(t.id)}">设为默认</button>` : ''}
+                <button class="link-btn danger" data-action="kami.template.delete" data-id="${esc(t.id)}">删除</button>
+              </div></td>
+            </tr>`).join('')}
+          </tbody></table></div>` : '<div class="empty-box"><div class="empty-title">还没有模板</div><div class="empty-desc">用上方表单保存第一个模板。</div></div>'}
       </div>
     `;
   }
@@ -3555,6 +3548,7 @@ ${esc(renderedStmt)}
         <div class="filter-group">
           <button class="btn btn-primary" id="btn-new-autoreply">+ 新增自动回复规则</button>
           <button class="btn" id="btn-import-preset-autoreply">一键导入标准客服词库</button>
+          <button class="btn" data-nav="library:templates:reply">管理回复模板</button>
           <button class="btn" data-nav="common:automation:tasks">自动回复开关</button>
         </div>
       </div>
@@ -3562,7 +3556,7 @@ ${esc(renderedStmt)}
       <div class="panel">
         <div class="panel-header">
           <div class="panel-title">测试回复规则</div>
-          <span class="badge ${state.sales.shops.some(s => s.imConnected) ? 'green' : 'gray'}">${!state.common.automation.replyLiveConfigured || state.common.automation.autoReplyEnabled === false ? '自动回复未启用' : state.sales.shops.some(s => s.imConnected) ? '闲鱼消息已连接' : '闲鱼消息未连接'}</span>
+          <span class="badge ${state.common.automation.replyLiveConfigured && state.common.automation.autoReplyEnabled !== false && state.sales.shops.some(s => s.imConnected) ? 'green' : 'gray'}">${!state.common.automation.replyLiveConfigured || state.common.automation.autoReplyEnabled === false ? '店铺回复规则未启用' : state.sales.shops.some(s => s.imConnected) ? '闲鱼消息已连接' : '闲鱼消息未连接'}</span>
         </div>
         <div style="display:flex;gap:10px;align-items:center">
           <select class="field-select" id="ar-test-scene" style="width:140px">
@@ -3810,7 +3804,8 @@ ${esc(renderedStmt)}
         </div>
         <div class="task-checks">
           <label class="inline-check"><input type="checkbox" id="auto-polish-enabled" ${a.autoPolishConfigured && a.autoPolishEnabled ? 'checked' : ''}/> 每日定时擦亮</label>
-          <label class="inline-check"><input type="checkbox" id="auto-reply-enabled" ${a.replyLiveConfigured && a.autoReplyEnabled !== false ? 'checked' : ''}/> 闲鱼自动回复</label>
+          <label class="inline-check"><input type="checkbox" id="auto-reply-enabled" ${a.autoReplyEnabled !== false ? 'checked' : ''}/> 闲鱼自动回复总开关</label>
+          <label class="inline-check"><input type="checkbox" id="shop-reply-rules-enabled" ${a.replyLiveConfigured ? 'checked' : ''}/> 使用店铺级回复规则</label>
           <label class="inline-check"><input type="checkbox" id="auto-restock-enabled" ${a.platformRestockEnabled ? 'checked' : ''}/> 售罄后按可用卡密补货</label>
         </div>
         <p class="field-note">任务在应用打开且店铺授权有效时运行。自动退款、自动回评和重发新商品暂未接入平台。</p>
@@ -3957,7 +3952,99 @@ ${esc(renderedStmt)}
     `;
   }
 
+  function templateOptions(options, current, none) {
+    return `<option value="">${esc(none)}</option>
+      ${current && !options.some(t => t.id === current) ? `<option value="${esc(current)}" selected>原模板已停用或删除</option>` : ''}
+      ${options.map(t => `<option value="${esc(t.id)}" ${t.id === current ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}`;
+  }
+
+  function renderProductReply() {
+    const p = state.sales.products.find(x => x.id === editingProductId);
+    if (!p || p.platform === 'taobao') return '';
+    const config = p.smartReply || {};
+    const options = state.kami.templates.filter(t => t.type === 'reply' && t.enabled !== false && t.content?.trim());
+    const rules = state.common.autoReplies.filter(r => r.enabled && r.reply?.trim()).map(r =>
+      ({ id: 'rule:' + r.id, name: '已有规则：' + (r.keyword || '任意消息').slice(0, 65) }));
+    const selectReply = (id, field, label, help) => `<div class="reply-config-panel">
+      <div class="form-row"><label for="${id}">${label}</label>
+        <p class="field-note">${help}</p>
+        <select class="field-select" id="${id}">${templateOptions([...options, ...rules], config[field], '不启用此回复')}</select>
+        <p class="template-preview" id="${id}-preview" hidden></p>
+      </div>`;
+    const blocked = state.common.automation.autoReplyEnabled === false;
+    return `<div class="modal-backdrop">
+      <div role="dialog" aria-modal="true" aria-labelledby="product-reply-title" class="modal-card">
+        <div class="modal-head"><h3 id="product-reply-title">商品智能回复</h3><button class="btn btn-sm" id="modal-close">关闭</button></div>
+        <p class="field-note">${esc(p.title)} · 仅对这个商品的闲鱼咨询生效。不砍价优先，每条消息最多回复一次。</p>
+        <form id="product-reply-form">
+          <div class="form-grid-2">
+            ${selectReply('reply-bargain-template', 'bargainTemplateId', '不砍价回复', '买家消息包含任一砍价关键词时发送。')}
+              <div class="form-row"><label for="reply-bargain-keywords">砍价关键词</label>
+                <textarea class="field-area" id="reply-bargain-keywords" maxlength="500" rows="2">${esc(config.keywords ?? Engine.DEFAULT_BARGAIN_WORDS)}</textarea>
+                <p class="field-note">用竖线、逗号或换行分隔。</p>
+              </div>
+            </div>
+            ${selectReply('reply-offline-template', 'offlineTemplateId', '不在线回复', '按你设置的在线时段判断，不读取闲鱼在线状态。')}
+              <div class="form-row"><label for="reply-offline-mode">离线判定</label><select class="field-select" id="reply-offline-mode">
+                <option value="schedule" ${config.offlineMode !== 'always' ? 'selected' : ''}>在线时段以外</option>
+                <option value="always" ${config.offlineMode === 'always' ? 'selected' : ''}>全天无人值守</option>
+              </select></div>
+              <div class="form-grid-2" id="reply-hours">
+                <div class="form-row"><label for="reply-online-start">在线开始</label><input type="time" class="field-input" id="reply-online-start" value="${esc(config.onlineStart || '09:00')}"></div>
+                <div class="form-row"><label for="reply-online-end">在线结束</label><input type="time" class="field-input" id="reply-online-end" value="${esc(config.onlineEnd || '18:00')}"></div>
+              </div>
+              <p class="field-note">按北京时间计算。开始晚于结束时，在线时段跨午夜。</p>
+            </div>
+          </div>
+          <p class="field-note">保持应用运行并连接闲鱼聊天后，回复才会发送。${!p.xianyuItemId ? '此商品尚无平台商品编号，需先同步关联商品。' : ''}</p>
+          ${blocked ? '<label class="inline-check"><input type="checkbox" id="reply-enable-live"> 同时开启闲鱼自动回复总开关</label>' : ''}
+          <p class="form-error" id="product-template-error" role="alert" hidden></p>
+          <div class="modal-foot">
+            <button type="button" class="link-btn" data-nav="library:templates:reply">管理回复模板</button>
+            <button type="submit" class="btn btn-primary">保存智能回复</button>
+          </div>
+        </form>
+      </div></div>`;
+  }
+
+  function renderProductTemplates() {
+    const p = state.sales.products.find(x => x.id === editingProductId);
+    if (!p) return '';
+    const values = p.templates || {};
+    const choices = [
+      ['descriptionId', '商品详情模板', '工作台中的商品详情草稿。'],
+      ['freightId', '运费模板', '工作台中的运费参考。平台运费以平台设置为准。'],
+      ['reviewId', '自动回评模板', '记录本地回评文案。平台自动提交回评暂未接入。']
+    ];
+    return `<div class="modal-backdrop">
+      <div role="dialog" aria-modal="true" aria-labelledby="product-templates-title" class="modal-card">
+        <div class="modal-head"><h3 id="product-templates-title">商品模板设置</h3><button class="btn btn-sm" id="modal-close">关闭</button></div>
+        <p class="field-note">${esc(p.title)} · 发货内容和声明在「发货设置」中选择。</p>
+        <form id="product-templates-form">
+          ${choices.map(([field, label, help]) => `<div class="form-row">
+            <label for="product-template-${field}">${label}</label><p class="field-note">${help}</p>
+            <select class="field-select" id="product-template-${field}">${templateOptions(getProductTemplateOptions(field), values[field], '不指定模板')}</select>
+            <p class="template-preview" id="product-template-${field}-preview" hidden></p>
+          </div>`).join('')}
+          <p class="form-error" id="product-template-error" role="alert" hidden></p>
+          <div class="modal-foot">
+            <button type="button" class="link-btn" data-nav="library:templates:description">管理模板</button>
+            <button type="submit" class="btn btn-primary">保存商品模板</button>
+          </div>
+        </form>
+      </div></div>`;
+  }
+
+  function getProductTemplateOptions(field) {
+    const type = { descriptionId: 'description', freightId: 'shipping', reviewId: 'autorate' }[field];
+    const options = state.kami.templates.filter(t => t.type === type && t.enabled !== false);
+    return field === 'freightId' ? [...(state.sales.freightTemplates || []).map(t =>
+      ({ ...t, content: `¥${Number(t.fee).toFixed(2)}${t.remark ? ' · ' + t.remark : ''}` })), ...options] : options;
+  }
+
   function renderModal() {
+    if (activeModal === 'productReply') return renderProductReply();
+    if (activeModal === 'productTemplates') return renderProductTemplates();
     if (!activeModal) return '';
 
     if (activeModal === 'shopName') {
@@ -4285,58 +4372,6 @@ ${esc(renderedStmt)}
       `;
     }
 
-    if (activeModal === 'templateModal') {
-      const t = state.kami.templates.find(x => x.id === editingTemplateId) || {};
-      return `
-        <div class="modal-backdrop">
-          <div role="dialog" aria-modal="true" class="modal-card">
-            <div class="modal-head">
-              <h3>${t.id ? '编辑模板' : '新建内容模板'}</h3>
-              <button class="btn btn-sm" id="modal-close">关闭</button>
-            </div>
-            <div class="form-grid-2">
-              <div class="form-row">
-                <label>模板类型</label>
-                <select class="field-select" id="m-tpl-type">
-                  <option value="message" ${t.type === 'message' ? 'selected' : ''}>发货消息模板</option>
-                  <option value="description" ${t.type === 'description' ? 'selected' : ''}>商品详情模板</option>
-                  <option value="shipping" ${t.type === 'shipping' ? 'selected' : ''}>免物流运费模板</option>
-                  <option value="autorate" ${t.type === 'autorate' ? 'selected' : ''}>自动回评模板</option>
-                </select>
-              </div>
-              <div class="form-row">
-                <label>模板名称与随机池</label>
-                <div style="display:flex;gap:8px;align-items:center">
-                  <input class="field-input" id="m-tpl-name" value="${esc(t.name || '')}" style="flex:1" />
-                  <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;white-space:nowrap">
-                    <input type="checkbox" id="m-tpl-random" ${t.joinRandom !== false ? 'checked' : ''} />
-                    <span>加入随机池</span>
-                  </label>
-                </div>
-              </div>
-            </div>
-            <div class="form-row">
-              <label style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:4px">
-                <span>模板内容（支持全部动态变量）</span>
-                <span style="display:inline-flex;gap:4px;flex-wrap:wrap">
-                  <button type="button" class="btn btn-sm" data-insert-target="m-tpl-content" data-insert-var="{$订单编号}">+订单编号</button>
-                  <button type="button" class="btn btn-sm" data-insert-target="m-tpl-content" data-insert-var="{$商品标题}">+商品标题</button>
-                  <button type="button" class="btn btn-sm" data-insert-target="m-tpl-content" data-insert-var="{$实付金额}">+实付金额</button>
-                  <button type="button" class="btn btn-sm" data-insert-target="m-tpl-content" data-insert-var="{$购买数量}">+购买数量</button>
-                  <button type="button" class="btn btn-sm" data-insert-target="m-tpl-content" data-insert-var="{$卡密信息}">+卡密信息</button>
-                  <button type="button" class="btn btn-sm" data-insert-target="m-tpl-content" data-insert-var="{$发货附言}">+发货附言</button>
-                </span>
-              </label>
-              <textarea class="field-area" id="m-tpl-content">${esc(t.content || '订单 {order_no}｜卡号：{card_no}｜卡密：{card_pwd}')}</textarea>
-            </div>
-            <div class="modal-foot">
-              <button class="btn" id="modal-close-2">取消</button>
-              <button class="btn btn-primary" id="modal-submit-template">保存模板</button>
-            </div>
-          </div>
-        </div>
-      `;
-    }
 
     if (activeModal === 'groupModal') {
       return `
@@ -4521,6 +4556,7 @@ ${esc(renderedStmt)}
   function renderActiveWorkspace() {
     const sec = state.meta.activeSection || 'sales';
     const vw = state.meta.activeView || 'overview';
+    if (vw === 'templates') return renderTemplates();
 
     if (sec === 'sales') {
       if (vw === 'shops') return renderShops();
@@ -4535,7 +4571,6 @@ ${esc(renderedStmt)}
       if (vw === 'stock') return renderStock();
       if (vw === 'consign') return renderConsign();
       if (vw === 'groups') return renderGroups();
-      if (vw === 'templates') return renderTemplates();
       if (vw === 'records') return renderRecords();
       if (vw === 'recycle') return renderRecycle();
       return renderKinds();
@@ -4622,6 +4657,8 @@ ${esc(renderedStmt)}
     qAll('[data-nav]').forEach(el => {
       el.onclick = () => {
         const [section, view, subView] = el.getAttribute('data-nav').split(':');
+        activeModal = null;
+        editingTemplateId = editingStmtId = editingFreightId = '';
         consignDraft = null;
         navigationOpen = false;
         statusNotice = '';
@@ -4633,6 +4670,7 @@ ${esc(renderedStmt)}
       el.onclick = () => {
         const subView = el.getAttribute('data-sub-nav');
         statusNotice = '';
+        if (state.meta.activeView === 'templates') editingTemplateId = editingStmtId = editingFreightId = '';
         if (state.meta.activeView === 'consign' && (subView === 'xianyu-edit' || subView === 'taobao-edit')) {
           editingConsignId = '';
           preselectedProductIdForConsign = '';
@@ -4797,12 +4835,18 @@ ${esc(renderedStmt)}
       const newAddress = (document.getElementById('ac-newAddr') || {}).value;
       execDispatch('order.addressChange.create', { orderNo, buyerNick, newAddress });
     });
-    bindClick('btn-save-freight', () => {
+    const freightForm = document.getElementById('freight-form');
+    if (freightForm) freightForm.onsubmit = event => {
+      event.preventDefault();
       const name = (document.getElementById('ft-name') || {}).value;
       const fee = (document.getElementById('ft-fee') || {}).value;
       const remark = (document.getElementById('ft-remark') || {}).value;
-      execDispatch('order.freight.save', { name, fee, remark });
-    });
+      const id = editingFreightId || undefined;
+      editingFreightId = '';
+      statusNotice = '已保存运费模板';
+      execDispatch('order.freight.save', { id, name, fee, remark, type: Number(fee) ? 'fixed' : 'free' });
+    };
+    bindClick('btn-cancel-freight', () => { editingFreightId = ''; render(); });
     bindClick('btn-save-address', () => {
       const contact = (document.getElementById('ad-contact') || {}).value;
       const phone = (document.getElementById('ad-phone') || {}).value;
@@ -4885,9 +4929,14 @@ ${esc(renderedStmt)}
       render();
     };
     bindClick('btn-inline-toggle-add-tpl', toggleInlineTplFn);
-    bindClick('btn-stage1-add-tpl', () => { syncConsignDraftFromDom(); showInlineAddTpl = true; render(); });
-    bindClick('btn-stage2-add-tpl', () => { syncConsignDraftFromDom(); showInlineAddTpl = true; render(); });
-    bindClick('btn-stage3-add-tpl', () => { syncConsignDraftFromDom(); showInlineAddTpl = true; render(); });
+    for (const [stage, key] of [['1', 'templateId'], ['2', 'receiveGiftTemplateId'], ['3', 'rateGiftTemplateId']]) {
+      bindClick('btn-stage' + stage + '-add-tpl', () => {
+        syncConsignDraftFromDom();
+        getConsignDraft().inlineTemplateField = key;
+        showInlineAddTpl = true;
+        render();
+      });
+    }
     bindClick('btn-close-inline-tpl', () => { syncConsignDraftFromDom(); showInlineAddTpl = false; render(); });
 
     bindClick('btn-inline-save-tpl', () => {
@@ -4899,7 +4948,8 @@ ${esc(renderedStmt)}
       const res = Engine.dispatch(state, 'kami.template.create', { name, type, content, joinRandom });
       if (res && res.ok && res.template) {
         const d = getConsignDraft();
-        d.templateId = res.template.id;
+        d[d.inlineTemplateField || 'templateId'] = res.template.id;
+        delete d.inlineTemplateField;
         showInlineAddTpl = false;
         statusNotice = '已新建内容模板 [' + res.template.name + '] 并在当前发货设置中自动选中';
         saveState();
@@ -4930,13 +4980,14 @@ ${esc(renderedStmt)}
         position,
         content,
         isDefault,
-        enabled: true
+        enabled: true,
+        syncGlobal: false
       });
       if (res && res.ok && res.statement) {
         d.statementEnabled = true;
         d.requireBuyerConfirmation = true;
         d.statementId = res.statement.id;
-        d.statement = res.statement.content;
+        d.statement = '';
         showInlineAddStmt = false;
         statusNotice = '已添加发货声明 [' + res.statement.title + '] 并在当前发货设置中选中';
         saveState();
@@ -4975,6 +5026,18 @@ ${esc(renderedStmt)}
     // 发货设置下拉框联动实时预览
     const csContent = document.getElementById('m-cs-contentMode');
     if (csContent) csContent.onchange = () => { syncConsignDraftFromDom(); render(); };
+    const csProduct = document.getElementById('m-cs-productId');
+    if (csProduct) csProduct.onchange = () => {
+      syncConsignDraftFromDom();
+      const draft = getConsignDraft();
+      const product = state.sales.products.find(p => p.id === draft.productId);
+      if (product && product.platform !== draft.platform) {
+        draft.platform = product.platform || 'xianyu';
+        const statement = state.kami.statementList.find(st => st.id === draft.statementId);
+        if (statement && statement.platform !== draft.platform && statement.platform !== 'all') draft.statementId = '';
+      }
+      render();
+    };
     const csTplSel = document.getElementById('m-cs-templateId');
     if (csTplSel) {
       csTplSel.onchange = () => {
@@ -5033,22 +5096,34 @@ ${esc(renderedStmt)}
         inp.value = DEFAULT_STMT_TEXT;
       }
     });
+    const globalStatement = document.getElementById('stmt-library-choice');
+    if (globalStatement) globalStatement.onchange = () => {
+      const item = state.kami.statementList.find(st => st.id === globalStatement.value);
+      if (!item) return;
+      document.getElementById('stmt-content').value = item.content;
+      document.getElementById('stmt-position').value = item.position;
+    };
 
     bindClick('btn-add-stmt-item', () => {
       const title = ((document.getElementById('lib-stmt-title') || {}).value || '').trim();
       const platform = (document.getElementById('lib-stmt-platform') || {}).value || 'all';
       const position = (document.getElementById('lib-stmt-position') || {}).value || 'bottom';
       const content = ((document.getElementById('lib-stmt-content') || {}).value || '').trim();
-      const isDefault = Boolean((document.getElementById('lib-stmt-default') || {}).checked);
+      if (!title || !content) {
+        const field = document.getElementById(!title ? 'lib-stmt-title' : 'lib-stmt-content');
+        field?.setCustomValidity(!title ? '请输入声明标题' : '请输入发货声明内容');
+        field?.reportValidity();
+        field?.setCustomValidity('');
+        return;
+      }
+      statusNotice = '已保存发货声明至模板库';
       if (editingStmtId) {
         const id = editingStmtId;
         editingStmtId = '';
-        execDispatch('kami.statement.update', { id, title, platform, position, content, isDefault });
+        execDispatch('kami.statement.update', { id, title, platform, position, content });
       } else {
-        execDispatch('kami.statement.create', { title: title || '标准虚拟商品发货声明', platform, position, content, isDefault });
+        execDispatch('kami.statement.create', { title, platform, position, content, syncGlobal: false });
       }
-      statusNotice = '已保存发货声明至模板库';
-      render();
     });
 
     bindClick('btn-cancel-edit-stmt', () => {
@@ -5058,27 +5133,35 @@ ${esc(renderedStmt)}
 
     // 组合 / 模板 / 自动回复 / 限购 / 黑名单 / 无忧卖 / 系统设置
     bindClick('btn-new-group', () => { activeModal = 'groupModal'; render(); });
-    bindClick('btn-new-template', () => { editingTemplateId = ''; activeModal = 'templateModal'; render(); });
     bindClick('btn-import-preset-templates', () => {
       execDispatch('kami.template.importPresets', {});
       statusNotice = '已从标准模板库导入预设模板';
       render();
     });
-    bindClick('btn-save-page-tpl', () => {
-      const name = ((document.getElementById('page-tpl-name') || {}).value || '').trim() || '自定义发货消息模板';
-      const type = (document.getElementById('page-tpl-type') || {}).value || 'message';
-      const content = ((document.getElementById('page-tpl-content') || {}).value || '').trim();
-      const joinRandom = Boolean((document.getElementById('page-tpl-random') || {}).checked);
-      if (editingTemplateId) {
-        const id = editingTemplateId;
-        editingTemplateId = '';
-        execDispatch('kami.template.update', { id, name, type, content, joinRandom });
-      } else {
-        execDispatch('kami.template.create', { name, type, content, joinRandom });
+    const tplReuse = document.getElementById('page-tpl-reuse');
+    if (tplReuse) tplReuse.onchange = () => {
+      const rule = state.common.autoReplies.find(r => r.id === tplReuse.value);
+      if (rule) document.getElementById('page-tpl-content').value = rule.reply;
+    };
+    const templateForm = document.getElementById('template-editor');
+    if (templateForm) templateForm.onsubmit = event => {
+      event.preventDefault();
+      const id = editingTemplateId;
+      const name = document.getElementById('page-tpl-name').value.trim();
+      const content = document.getElementById('page-tpl-content').value.trim();
+      if (!name || !content) {
+        const field = document.getElementById(!name ? 'page-tpl-name' : 'page-tpl-content');
+        field.setCustomValidity(!name ? '请填写模板名称' : '请填写模板内容');
+        field.reportValidity();
+        field.setCustomValidity('');
+        return;
       }
-      statusNotice = '已保存内容模板';
-      render();
-    });
+      const type = currentTemplateType();
+      const joinRandom = Boolean(document.getElementById('page-tpl-random')?.checked);
+      editingTemplateId = '';
+      statusNotice = '已保存模板';
+      execDispatch(id ? 'kami.template.update' : 'kami.template.create', { id, name, ...(id ? {} : { type }), content, joinRandom });
+    };
     bindClick('btn-cancel-page-tpl', () => { editingTemplateId = ''; render(); });
 
     bindClick('btn-new-autoreply', () => { activeModal = 'autoReplyModal'; render(); });
@@ -5099,7 +5182,7 @@ ${esc(renderedStmt)}
       a.autoPolishConfigured = true;
       a.autoReplyCooldownSec = Math.min(3600, Math.max(0, Number(document.getElementById('auto-reply-cooldown')?.value || 0)));
       a.autoReplyEnabled = Boolean(document.getElementById('auto-reply-enabled')?.checked);
-      a.replyLiveConfigured = true;
+      a.replyLiveConfigured = Boolean(document.getElementById('shop-reply-rules-enabled')?.checked);
       a.platformRestockEnabled = Boolean(document.getElementById('auto-restock-enabled')?.checked);
       saveState(); statusNotice = '运行计划已保存'; render();
     });
@@ -5249,17 +5332,56 @@ ${esc(renderedStmt)}
       execDispatch('order.create', { productId, buyerNick, quantity });
     });
 
-    bindClick('modal-submit-template', () => {
-      const payload = {
-        id: editingTemplateId || undefined,
-        type: (document.getElementById('m-tpl-type') || {}).value,
-        name: (document.getElementById('m-tpl-name') || {}).value,
-        content: (document.getElementById('m-tpl-content') || {}).value,
-        joinRandom: Boolean((document.getElementById('m-tpl-random') || {}).checked)
+    const get = id => document.getElementById(id);
+    const read = id => get(id)?.value;
+    const bindTemplatePreview = (id, resolve) => {
+      const field = get(id);
+      if (!field) return;
+      const preview = get(id + '-preview');
+      field.onchange = () => {
+        preview.textContent = resolve(field.value) || '';
+        preview.hidden = !preview.textContent;
       };
-      activeModal = null;
-      execDispatch(editingTemplateId ? 'kami.template.update' : 'kami.template.create', payload);
-    });
+      field.onchange();
+    };
+    for (const id of ['reply-bargain-template', 'reply-offline-template']) {
+      bindTemplatePreview(id, value => Engine.getReplyTemplate(state, value)?.content);
+    }
+    for (const field of ['descriptionId', 'freightId', 'reviewId']) {
+      bindTemplatePreview('product-template-' + field, value => getProductTemplateOptions(field).find(t => t.id === value)?.content);
+    }
+    const offlineMode = get('reply-offline-mode');
+    if (offlineMode) {
+      offlineMode.onchange = () => { get('reply-hours').hidden = offlineMode.value === 'always'; };
+      offlineMode.onchange();
+    }
+    const bindProductForm = (formId, action, getPayload, notice) => {
+      const form = get(formId);
+      if (!form) return;
+      form.oninput = () => { get('product-template-error').hidden = true; };
+      form.onsubmit = event => {
+        event.preventDefault();
+        const result = Engine.dispatch(state, action, { id: editingProductId, ...getPayload() });
+        if (!result.ok) {
+          const error = get('product-template-error');
+          error.textContent = result.error;
+          error.hidden = false;
+          return;
+        }
+        statusNotice = notice();
+        activeModal = null;
+        saveState();
+        render();
+      };
+    };
+    bindProductForm('product-reply-form', 'product.reply.save', () => ({
+      bargainTemplateId: read('reply-bargain-template'), keywords: read('reply-bargain-keywords'),
+      offlineTemplateId: read('reply-offline-template'), offlineMode: read('reply-offline-mode'),
+      onlineStart: read('reply-online-start'), onlineEnd: read('reply-online-end'), enableLive: Boolean(get('reply-enable-live')?.checked)
+    }), () => state.common.automation.autoReplyEnabled === false ? '已保存智能回复 · 闲鱼自动回复总开关已关闭' : '已保存商品智能回复');
+    bindProductForm('product-templates-form', 'product.templates.save', () => ({
+      descriptionId: read('product-template-descriptionId'), freightId: read('product-template-freightId'), reviewId: read('product-template-reviewId')
+    }), () => '已保存商品模板');
 
     bindClick('modal-submit-group', () => {
       const name = (document.getElementById('m-grp-name') || {}).value;
@@ -5371,6 +5493,11 @@ ${esc(renderedStmt)}
           activeModal = 'consignModal';
           return render();
         }
+        if (act === 'config-product-reply' || act === 'config-product-templates') {
+          editingProductId = id;
+          activeModal = act === 'config-product-reply' ? 'productReply' : 'productTemplates';
+          return render();
+        }
         if (act === 'edit-product') {
           editingProductId = id;
           activeModal = 'productModal';
@@ -5405,26 +5532,17 @@ ${esc(renderedStmt)}
         }
         if (act === 'edit-template') {
           editingTemplateId = id;
-          activeModal = 'templateModal';
-          return render();
+          render();
+          return document.getElementById('page-tpl-name')?.focus();
+        }
+        if (act === 'edit-freight') {
+          editingFreightId = id;
+          render();
+          return document.getElementById('ft-name')?.focus();
         }
         if (act === 'edit-stmt-item') {
           editingStmtId = id;
           return render();
-        }
-        if (act === 'apply-stmt-to-global') {
-          const st = (state.kami.statementList || []).find(s => s.id === id);
-          const plat = el.getAttribute('data-platform') || 'xianyu';
-          if (st) {
-            return execDispatch('kami.statement.save', {
-              platform: plat,
-              enabled: true,
-              position: st.position || 'bottom',
-              title: st.title,
-              content: st.content
-            });
-          }
-          return;
         }
         if (act === 'open-order-remark') {
           editingOrderId = id;

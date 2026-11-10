@@ -198,7 +198,7 @@ const Platform = require('../src/core/platform-connector');
     ['kami', 'consign', 'taobao-stmt'],
     ['kami', 'groups', 'list'],
     ['kami', 'groups', 'create'],
-    ['kami', 'templates', 'all'],
+    ...['message', 'statement', 'reply', 'description', 'shipping', 'autorate'].map(sub => ['library', 'templates', sub]),
     ['kami', 'records', 'all'],
     ['kami', 'recycle', 'all'],
     ['common', 'buylimit', 'list'],
@@ -225,10 +225,11 @@ const Platform = require('../src/core/platform-connector');
   assert.ok(appRoot.innerHTML.includes('id="m-cs-statementId"'), 'Consign editor must have statement template selector');
   assert.ok(appRoot.innerHTML.includes('id="btn-inline-toggle-add-stmt"'), 'Consign editor must have inline add statement button');
 
-  // Verify statement management subview has statement library creation controls
+  // Global settings and reusable template creation are separate entry points.
   sandbox.window.__XIANBAO_AGENT__.navigate('kami', 'consign', 'xianyu-stmt');
   assert.ok(appRoot.innerHTML.includes('id="btn-save-global-stmt"'), 'Statement subview must have global statement save button');
-  assert.ok(appRoot.innerHTML.includes('id="btn-add-stmt-item"'), 'Statement subview must have add statement item button');
+  sandbox.window.__XIANBAO_AGENT__.navigate('library', 'templates', 'statement');
+  assert.ok(appRoot.innerHTML.includes('id="btn-add-stmt-item"'), 'Template creation has the statement library');
 
   for (const forbidden of ['分销功能', '开放平台', '资金中心', '严选招募', '回收店铺', '第三方应用']) {
     assert.strictEqual(appJs.includes(forbidden), false, `Forbidden module "${forbidden}" must not appear in UI`);

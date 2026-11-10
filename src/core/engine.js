@@ -7,7 +7,7 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  const APP_VERSION = '2.5.2';
+  const APP_VERSION = '2.5.3';
   const APP_NAME = '闲宝自动管家';
 
   function fnv1aHex(input) {
@@ -559,10 +559,12 @@
     return '';
   }
 
+  const isDeliveryTemplate = t => !t.type || t.type === 'message' || t.type === 'direct';
+
   function resolveTemplateById(state, templateId, defaultId = 'TP-01') {
-    const templates = state.kami.templates || [];
+    const templates = (state.kami.templates || []).filter(t => t.enabled !== false && isDeliveryTemplate(t));
     if (templateId === 'RANDOM') {
-      const randomPool = templates.filter(t => t.enabled !== false && (t.joinRandom || t.type === 'message'));
+      const randomPool = templates.filter(t => t.joinRandom === true);
       if (randomPool.length > 0) {
         const idx = (state.meta.seq || 0) % randomPool.length;
         return randomPool[idx];
@@ -926,6 +928,41 @@
       }
     }
     return { matched: false };
+  }
+
+  const DEFAULT_BARGAIN_WORDS = '能便宜|可以便宜|便宜点|便宜吗|最低价|最低多少|少一点|少点|小刀|能刀|可以刀|可刀|刀吗|还价|能优惠|优惠吗|改价';
+  const isClockTime = value => /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
+
+  function getReplyTemplate(state, reference) {
+    if (typeof reference !== 'string' || !reference) return null;
+    if (reference.startsWith('rule:')) {
+      const rule = state.common.autoReplies.find(r => r.id === reference.slice(5));
+      return rule?.enabled && rule.reply?.trim() ? { content: rule.reply, name: rule.keyword || '任意消息' } : null;
+    }
+    return state.kami.templates.find(t => t.id === reference && t.type === 'reply' && t.enabled !== false && t.content?.trim()) || null;
+  }
+
+  function matchProductReply(state, product, message, time) {
+    const text = String(message || '').trim();
+    const settings = product?.smartReply;
+    if (!text || !settings || product.platform === 'taobao' || state.common.automation?.autoReplyEnabled === false) return { matched: false };
+    const bargain = getReplyTemplate(state, settings.bargainTemplateId);
+    const words = (settings.keywords ?? DEFAULT_BARGAIN_WORDS).split('|').filter(Boolean);
+    if (bargain && words.some(word => text.toLowerCase().includes(word.toLowerCase()))) {
+      return { matched: true, reply: bargain.content, scenario: '不砍价回复' };
+    }
+    const offline = getReplyTemplate(state, settings.offlineTemplateId);
+    if (!offline) return { matched: false };
+    const { onlineStart = '09:00', onlineEnd = '18:00' } = settings;
+    let away = settings.offlineMode === 'always';
+    if (!away && Number.isFinite(time) && isClockTime(onlineStart) && isClockTime(onlineEnd) && onlineStart !== onlineEnd) {
+      const chinaClock = new Date(time + 8 * 3600000).toISOString().slice(11, 16);
+      const online = onlineStart < onlineEnd
+        ? chinaClock >= onlineStart && chinaClock < onlineEnd
+        : chinaClock >= onlineStart || chinaClock < onlineEnd;
+      away = !online;
+    }
+    return away ? { matched: true, reply: offline.content, scenario: '不在线回复' } : { matched: false };
   }
 
   function getOverviewMetrics(state) {
@@ -1639,6 +1676,42 @@
         }
         return { ok: true, product: p };
       }
+      case 'product.reply.save': {
+        const product = state.sales.products.find(p => p.id === payload.id);
+        if (!product || product.platform === 'taobao') return { ok: false, error: '智能回复仅支持闲鱼商品' };
+        const bargainTemplateId = String(payload.bargainTemplateId || '');
+        const offlineTemplateId = String(payload.offlineTemplateId || '');
+        if ([bargainTemplateId, offlineTemplateId].some(id => id && !getReplyTemplate(state, id))) {
+          return { ok: false, error: '所选回复模板已停用或不存在，请重新选择' };
+        }
+        const keywords = [...new Set(String(payload.keywords ?? DEFAULT_BARGAIN_WORDS).split(/[|、，,\n]+/).map(v => v.trim()).filter(Boolean))].join('|');
+        if (bargainTemplateId && !keywords) return { ok: false, error: '请至少填写一个砍价关键词' };
+        const offlineMode = payload.offlineMode === 'always' ? 'always' : 'schedule';
+        const onlineStart = String(payload.onlineStart ?? '09:00');
+        const onlineEnd = String(payload.onlineEnd ?? '18:00');
+        if (offlineTemplateId && offlineMode === 'schedule' && (!isClockTime(onlineStart) || !isClockTime(onlineEnd) || onlineStart === onlineEnd)) {
+          return { ok: false, error: '请选择不同的在线开始和结束时间' };
+        }
+        product.smartReply = { bargainTemplateId, offlineTemplateId, keywords, offlineMode, onlineStart, onlineEnd };
+        if ((bargainTemplateId || offlineTemplateId) && payload.enableLive === true) {
+          state.common.automation.autoReplyEnabled = true;
+        }
+        return { ok: true, product };
+      }
+      case 'product.templates.save': {
+        const product = state.sales.products.find(p => p.id === payload.id);
+        if (!product) return { ok: false, error: '商品不存在' };
+        const descriptionId = String(payload.descriptionId || '');
+        const freightId = String(payload.freightId || '');
+        const reviewId = String(payload.reviewId || '');
+        const available = (id, type) => state.kami.templates.some(t => t.id === id && t.type === type && t.enabled !== false);
+        if ((descriptionId && !available(descriptionId, 'description')) || (reviewId && !available(reviewId, 'autorate')) ||
+            (freightId && !available(freightId, 'shipping') && !state.sales.freightTemplates.some(t => t.id === freightId))) {
+          return { ok: false, error: '有模板已停用或不存在，请重新选择' };
+        }
+        product.templates = { descriptionId, freightId, reviewId };
+        return { ok: true, product };
+      }
       case 'product.batchAction': {
         const ids = Array.isArray(payload.ids)
           ? payload.ids
@@ -1768,7 +1841,8 @@
         order.ratedAt = nowIso();
         order.buyerRate = String(payload.rateText || '买家五星好评').trim();
         if (state.common.automation && state.common.automation.autoRateOnComplete !== false) {
-          const rateTpl = state.kami.templates.find(t => t.type === 'autorate' && t.enabled !== false);
+          const reviewId = state.sales.products.find(p => p.shopId === order.shopId && p.id === order.productId)?.templates?.reviewId;
+          const rateTpl = state.kami.templates.find(t => t.type === 'autorate' && t.enabled !== false && (reviewId ? t.id === reviewId : true));
           order.sellerRateReply = rateTpl ? rateTpl.content : '感谢老板五星好评支持，祝您生活愉快！';
         }
         const giftRes = executeOrderStageGift(state, order, 'rate');
@@ -2193,11 +2267,11 @@
         return { ok: true, statement: state.kami.statements[plat] };
       }
       case 'kami.statement.create': {
-        const plat = payload.platform === 'taobao' ? 'taobao' : 'xianyu';
+        const plat = ['all', 'taobao'].includes(payload.platform) ? payload.platform : 'xianyu';
         const title = String(payload.title || '新增发货声明').trim() || '新增发货声明';
         const content = String(payload.content || '').trim();
         if (!content) return { ok: false, error: '请输入发货声明内容' };
-        const isDefault = Boolean(payload.isDefault);
+        const isDefault = plat !== 'all' && Boolean(payload.isDefault);
         if (isDefault) {
           state.kami.statementList.forEach(s => {
             if (s.platform === plat) s.isDefault = false;
@@ -2215,7 +2289,7 @@
           updatedAt: nowIso()
         };
         state.kami.statementList.unshift(item);
-        if (isDefault || payload.syncGlobal !== false) {
+        if (plat !== 'all' && (isDefault || payload.syncGlobal !== false)) {
           dispatch(state, 'kami.statement.save', {
             platform: plat,
             title,
@@ -2230,7 +2304,10 @@
       case 'kami.statement.update': {
         const item = state.kami.statementList.find(s => s.id === payload.id);
         if (!item) return { ok: false, error: '发货声明不存在' };
-        if (payload.platform) item.platform = payload.platform === 'taobao' ? 'taobao' : 'xianyu';
+        if (payload.platform && payload.platform !== item.platform) {
+          item.platform = ['all', 'taobao'].includes(payload.platform) ? payload.platform : 'xianyu';
+          item.isDefault = false;
+        }
         if (payload.title != null && String(payload.title).trim()) item.title = String(payload.title).trim();
         if (payload.content != null) item.content = String(payload.content).trim();
         if (payload.effectType != null) item.effectType = payload.effectType;
@@ -2252,6 +2329,7 @@
       case 'kami.statement.setDefault': {
         const item = state.kami.statementList.find(s => s.id === payload.id);
         if (!item) return { ok: false, error: '发货声明不存在' };
+        if (item.platform === 'all') return { ok: false, error: '请到对应平台的全局发货声明中选择这条通用模板' };
         state.kami.statementList.forEach(s => {
           if (s.platform === item.platform) s.isDefault = (s.id === item.id);
         });
@@ -2320,6 +2398,9 @@
       // --- 卡密仓库：卡密模板与通用模板 ---
       case 'kami.template.create': {
         const tplType = payload.type || 'message';
+        if (tplType === 'reply' && (!String(payload.name || '').trim() || !String(payload.content || '').trim())) {
+          return { ok: false, error: '请填写回复模板名称和回复内容' };
+        }
         if (payload.isDefault) {
           state.kami.templates.forEach(t => {
             if ((t.type || 'message') === tplType) t.isDefault = false;
@@ -2331,7 +2412,7 @@
           scene: payload.scene || 'paid',
           name: String(payload.name || '新消息模板').trim(),
           content: String(payload.content || '订单 {order_no}｜卡号：{card_no}｜卡密：{card_pwd}').trim(),
-          joinRandom: payload.joinRandom != null ? Boolean(payload.joinRandom) : true,
+          joinRandom: ['message', 'direct'].includes(tplType) && (payload.joinRandom != null ? Boolean(payload.joinRandom) : true),
           isDefault: Boolean(payload.isDefault),
           enabled: true,
           updatedAt: nowIso()
@@ -2342,6 +2423,7 @@
       case 'kami.template.update': {
         const t = state.kami.templates.find(x => x.id === payload.id);
         if (!t) return { ok: false, error: '模板不存在' };
+        if ((payload.type || t.type) === 'reply' && payload.content != null && !String(payload.content).trim()) return { ok: false, error: '请填写回复内容' };
         if (payload.name != null) t.name = String(payload.name).trim() || t.name;
         if (payload.type != null) t.type = payload.type;
         if (payload.scene != null) t.scene = payload.scene;
@@ -3077,6 +3159,10 @@
     renderTemplate,
     parseBatchCards,
     matchAutoReply,
+    matchProductReply,
+    getReplyTemplate,
+    isDeliveryTemplate,
+    DEFAULT_BARGAIN_WORDS,
     getOverviewMetrics,
     getShopIdentity,
     getShopDisplayName,

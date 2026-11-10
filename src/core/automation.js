@@ -154,7 +154,8 @@
       if (!remote.imConnected || shop.platform === 'taobao' || !shop.cookies) return;
       const state = readState();
       const a = state.common.automation;
-      if (a.autoReplyEnabled === false || !a.replyLiveConfigured) return;
+      if (a.autoReplyEnabled === false || (!a.replyLiveConfigured && !state.sales.products.some(p => p.shopId === shop.id &&
+        (p.smartReply?.bargainTemplateId || p.smartReply?.offlineTemplateId)))) return;
       const seen = a.replySeen ||= {};
       const cooldown = a.replyCooldown ||= {};
       const now = clock();
@@ -166,10 +167,18 @@
         const room = shop.id + ':' + msg.sessionId;
         if (seen[id]) continue;
         seen[id] = now;
-        const ord = state.sales.orders.find(o => o.shopId === shop.id && o.sessionId === msg.sessionId);
-        const product = state.sales.products.find(p => p.shopId === shop.id && p.xianyuItemId === msg.xianyuItemId);
+        const itemId = String(msg.xianyuItemId || '');
+        const conversationOrders = state.sales.orders.filter(o => o.shopId === shop.id && o.sessionId === msg.sessionId &&
+          o.buyerUserId === msg.buyerUserId && (!itemId || String(o.xianyuItemId) === itemId));
+        const orderProductIds = new Set(conversationOrders.map(o => o.productId).filter(Boolean));
+        const ord = itemId || orderProductIds.size <= 1 ? conversationOrders[0] : null;
+        const product = state.sales.products.find(p => p.shopId === shop.id && (itemId
+          ? String(p.xianyuItemId || '') === itemId
+          : orderProductIds.size === 1 && orderProductIds.has(p.id)));
         const scene = ({ pending_pay: 'unpaid', wait_pay: 'unpaid', completed: 'received', rated: 'received', refunding: 'aftersale', refunded: 'aftersale' })[ord?.status] || 'consult';
-        const match = Engine.matchAutoReply(state, msg.text, shop.id, scene, product?.id, false);
+        const smart = scene === 'consult' ? Engine.matchProductReply(state, product, msg.text, msg.createdAt) : { matched: false };
+        const match = smart.matched ? smart : a.replyLiveConfigured
+          ? Engine.matchAutoReply(state, msg.text, shop.id, scene, product?.id, false) : { matched: false };
         const delay = Math.max(0, Number(a.autoReplyCooldownSec ?? 30)) * 1000;
         if (!match.matched || (cooldown[room] != null && now - cooldown[room] < delay)) continue;
         cooldown[room] = now;
@@ -179,8 +188,8 @@
           if (!out?.ok) throw new Error(authError(out?.reason || out?.ret?.[0]));
           const rule = state.common.autoReplies.find(r => r.id === match.ruleId);
           if (rule) { rule.hitCount = (rule.hitCount || 0) + 1; rule.lastHitAt = stamp(); }
-          record('自动回复', true, '平台已接收回复');
-        } catch (err) { record('自动回复', false, authError(err.message)); }
+          record(match.scenario || '自动回复', true, '平台已接收回复');
+        } catch (err) { record(match.scenario || '自动回复', false, authError(err.message)); }
       }
       save();
     }
