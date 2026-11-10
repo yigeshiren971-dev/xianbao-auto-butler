@@ -1632,7 +1632,7 @@
       if (selfHead.ok) {
         cookies = selfHead.cookies || cookies;
         const selfBase = (selfHead.data && selfHead.data.module && selfHead.data.module.base) || {};
-        selfHeadUid = String(selfBase.kcUserId || selfBase.userId || '');
+        selfHeadUid = xianyuUid(selfBase.kcUserId || selfBase.userId);
         selfHeadNick = String(selfBase.displayName || '');
         fixedSelfCookies = cookies;
         if (selfHeadUid && (!shopIntendedUid || shopIntendedUid === selfHeadUid)) {
@@ -1649,6 +1649,10 @@
           cookies
         });
         cookies = headRes.cookies || cookies;
+        const base = headRes.data?.module?.base;
+        if (xianyuUid(base?.kcUserId || base?.userId) !== initialUid) {
+          headRes = { ok: false, data: {}, ret: [] };
+        }
       }
     }
 
@@ -1672,47 +1676,45 @@
     const headShop = headModule.shop || {};
     const headTabs = headModule.tabs || {};
     const headSocial = headModule.social || {};
-    const navBase = (profileRes.ok && profileRes.data && profileRes.data.module && profileRes.data.module.base) || {};
-
-    const profileData = profileRes.ok ? profileRes.data || {} : {};
+    const profileData = profileRes.ok && profileRes !== headRes ? profileRes.data || {} : {};
+    const navBase = profileData.module?.base || profileData.baseInfo || {};
     const pickText = (...values) => values
       .filter(value => typeof value === 'string').map(value => value.trim()).find(Boolean) || '';
-    const responseUid = String(navBase.kcUserId || navBase.userId || profileData.userId || profileData.userNumId || '');
-    const profileOwnerMatches = !initialUid || (responseUid ? responseUid === initialUid : cookieProfile.userId === initialUid);
+    const responseUid = xianyuUid(navBase.kcUserId || navBase.userId || profileData.kcUserId || profileData.userId || profileData.userNumId);
+    const profileOwnerMatches = Boolean(profileRes.ok && profileRes !== headRes &&
+      (!initialUid || (responseUid ? responseUid === initialUid : (selfHeadUid || cookieProfile.userId) === initialUid)));
     const resolvedAccountNick = pickText(
+      selfHeadUid && (!initialUid || selfHeadUid === initialUid) ? headBase.userNick : '',
       profileOwnerMatches ? navBase.userNick : '', profileOwnerMatches ? profileData.userNick : '', shop?.accountNick,
-      cookieProfile.userId && initialUid && cookieProfile.userId !== initialUid ? '' : cookieProfile.nick
+      initialUid && cookieProfile.userId !== initialUid ? '' : cookieProfile.nick
     );
-    const remoteNick = pickText(
-      headShop.shopName, headShop.shopTitle,
-      headBase.displayName, headBase.nick,
-      navBase.shopName, navBase.displayName, navBase.nick,
-      profileData.shopName, profileData.shopTitle, profileData.displayName, profileData.nick
-    );
-    const primaryAccountMatches = profileOwnerMatches;
-    const verifiedDisplayName = pickText(
-      headShop.shopName, headShop.shopTitle, headBase.displayName, headBase.fishNick,
-      primaryAccountMatches ? (navBase.fishNick || navBase.displayName || profileData.displayName) : ''
-    );
-    let platformDisplayName = verifiedDisplayName !== resolvedAccountNick ? verifiedDisplayName : '';
-    let resolvedNick = pickText(platformDisplayName, shop?.platformDisplayName, shop?.nick, primaryAccountMatches ? remoteNick : '');
     const resolvedUserId =
       String(
         shopIntendedUid ||
         selfHeadUid ||
-        headBase.userId ||
         headBase.kcUserId ||
-        navBase.userId ||
-        navBase.kcUserId ||
-        (profileRes.data && (profileRes.data.userId || profileRes.data.userNumId || profileRes.data.kcUserId)) ||
+        headBase.userId ||
+        (profileOwnerMatches && responseUid) ||
         cookieProfile.userId ||
         (shop && shop.sellerId) ||
-        (shop && shop.memberId) ||
         ''
       );
+    const accountValues = [resolvedAccountNick, resolvedUserId, shop?.memberId].filter(Boolean).map(v => String(v).toLowerCase());
+    const publicName = (...names) => pickText(...names.filter(name => typeof name === 'string' &&
+      !accountValues.includes(name.trim().toLowerCase()) &&
+      (platform !== 'xianyu' || !/^xy\d+$/i.test(name.trim()))));
+    const platformShopName = publicName(
+      headShop.shopName, headShop.shopTitle,
+      profileOwnerMatches && navBase.shopName, profileOwnerMatches && profileData.shopName, profileOwnerMatches && profileData.shopTitle
+    );
+    let platformNickname = publicName(
+      headBase.displayName, headBase.fishNick,
+      profileOwnerMatches && navBase.fishNick, profileOwnerMatches && navBase.displayName,
+      profileOwnerMatches && profileData.fishNick, profileOwnerMatches && profileData.displayName
+    );
     const resolvedAvatar = String(
       (headBase.avatar && headBase.avatar.avatar) ||
-      navBase.avatar ||
+      (profileOwnerMatches && navBase.avatar) ||
       (shop && shop.avatar) ||
       ''
     ).replace(/^http:\/\//i, 'https://');
@@ -1791,18 +1793,18 @@
       } catch (_) {}
     }
 
-    if (platform === 'xianyu' && !platformDisplayName && !shop?.platformDisplayName &&
-        imOrdersRes.profileSessionId && xianyuUid(imOrdersRes.regUid) === initialUid) {
+    const profileUid = resolvedUserId || xianyuUid(imOrdersRes.regUid);
+    if (platform === 'xianyu' && !platformNickname && !shop?.platformNickname &&
+        profileUid && imOrdersRes.profileSessionId && xianyuUid(imOrdersRes.regUid) === profileUid) {
       const owner = await callMtopApi({
         platform, api: 'mtop.taobao.idlemessage.pc.user.query', version: '4.0', method: 'POST',
-        data: { userId: Number(initialUid), type: 0, sessionId: imOrdersRes.profileSessionId, isOwner: true }, cookies
+        data: { userId: Number(profileUid), type: 0, sessionId: imOrdersRes.profileSessionId, isOwner: true }, cookies
       });
+      cookies = owner.cookies || cookies;
       const info = owner.ok ? owner.data?.userInfo : null;
-      const returnedUid = String(info?.userId || info?.uid || '');
-      const fishNick = pickText(info?.fishNick);
-      if (fishNick && fishNick !== resolvedAccountNick && (!returnedUid || returnedUid === initialUid)) {
-        platformDisplayName = fishNick;
-        resolvedNick = fishNick;
+      const returnedUid = xianyuUid(info?.userId || info?.uid);
+      if (!returnedUid || returnedUid === profileUid) {
+        platformNickname = publicName(info?.fishNick, info?.displayName);
       }
     }
 
@@ -1817,11 +1819,12 @@
 
     const remoteProfile = {
       platform,
-      nick: resolvedNick,
-      platformDisplayName,
+      nick: platformShopName || platformNickname,
+      platformShopName,
+      platformNickname,
       accountNick: resolvedAccountNick,
-      memberId: resolvedAccountNick || resolvedUserId || resolvedNick,
-      sellerId: resolvedUserId,
+      memberId: resolvedAccountNick || profileUid,
+      sellerId: profileUid,
       avatar: resolvedAvatar,
       ipLocation: resolvedLocation,
       shopLevel: resolvedLevel,

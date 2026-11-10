@@ -284,3 +284,69 @@ img { max-width: 100%; }
   .delivery-stages { grid-template-columns: minmax(0, 1fr); }
   .delivery-stages > .stage-card:first-child { grid-row: auto; }
 }
+
+/* Delivery rules: keep controls in predictable columns; reveal long content on demand. */
+.consign-list-frame { container-type: inline-size; }
+.consign-table { table-layout: fixed; border: 1px solid var(--line); border-radius: 12px; }
+.consign-table col:nth-child(1) { width: 24%; }
+.consign-table col:nth-child(2) { width: 15%; }
+.consign-table col:nth-child(3) { width: 18%; }
+.consign-table col:nth-child(4) { width: 19%; }
+.consign-table col:nth-child(5) { width: 11%; }
+.consign-table col:nth-child(6) { width: 13%; }
+.consign-table th, .consign-table td { padding: 12px; }
+.consign-table th { white-space: nowrap; }
+.consign-table th:first-child { border-start-start-radius: 11px; }
+.consign-table th:last-child { border-start-end-radius: 11px; }
+.consign-table td { vertical-align: top; }
+.consign-table .consign-row:hover td { background: var(--paper); }
+.consign-rule-name { display: block; font-size: 13.5px; margin-top: 6px; }
+.consign-mobile-label { display: none; }
+.consign-stage-list { display: grid; gap: 5px; }
+.consign-stage-button {
+  display: flex; justify-content: space-between; align-items: center; gap: 6px;
+  min-height: 28px; padding: 3px 7px; background: var(--paper); border: 1px solid var(--line);
+  color: var(--muted); border-radius: 7px; white-space: nowrap; font-size: 12px; text-align: left;
+}
+.consign-stage-button:hover { border-color: #89b49e; }
+.consign-stage-button[aria-pressed=true] { border-color: #c8e2d0; background: #f2f9f4; color: var(--accent-dark); }
+.consign-stage-state { display: inline-grid; place-items: center; min-width: 20px; height: 19px; border-radius: 5px; background: var(--line-soft); font-size: 11px; font-weight: 700; }
+.consign-stage-button[aria-pressed=true] .consign-stage-state { color: var(--accent-dark); background: var(--mint-strong); }
+.consign-config-summary, .consign-counts dl, .consign-content-details dl { margin: 0; }
+.consign-config-summary > div { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 7px; }
+.consign-config-summary > div + div, .consign-counts dl > div + div { margin-top: 4px; }
+.consign-table dt { color: var(--muted); white-space: nowrap; }
+.consign-table dd { margin: 0; }
+.consign-content-details { margin-top: 7px; font-size: 12px; }
+.consign-content-details dl {
+  max-height: 15rem; overflow: auto; margin-top: 6px; padding: 7px;
+  border-radius: 7px; background: var(--subtle);
+}
+.consign-content-details dl > div + div { margin-top: 8px; }
+.consign-content-details dd { white-space: pre-wrap; }
+.consign-counts dl > div { display: flex; align-items: baseline; gap: 6px; }
+.consign-counts dd { min-width: 0; font-weight: 700; }
+.consign-actions .btn, .consign-secondary-actions .link-btn { white-space: nowrap; }
+.consign-secondary-actions { display: flex; gap: 2px; margin-top: 4px; }
+.consign-secondary-actions .link-btn { padding-inline: 5px; }
+
+@container (max-width: 790px) {
+  .consign-table, .consign-table tbody { display: block; border: 0; }
+  .consign-table colgroup { display: none; }
+  .consign-table thead { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .consign-table .consign-row {
+    display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 14px;
+    padding: 0 12px; border: 1px solid var(--line); border-radius: 12px;
+  }
+  .consign-table .consign-row + .consign-row { margin-top: 10px; }
+  .consign-table td { display: block; min-width: 0; border: 0; padding: 10px 0; }
+  .consign-table :is(.consign-identity, .consign-stages, .consign-config, .consign-actions) { grid-column: 1 / -1; }
+  .consign-table .consign-mode { grid-row: 2; grid-column: 1; }
+  .consign-table .consign-counts { grid-row: 2; grid-column: 2; }
+  .consign-table :is(.consign-identity, .consign-stages, .consign-config) { border-bottom: 1px solid var(--line-soft); }
+  .consign-mobile-label { display: block; color: var(--muted); font-size: 11px; font-weight: 700; margin-bottom: 5px; }
+  .consign-stage-list { display: flex; flex-wrap: wrap; gap: 5px; }
+  .consign-stage-button { flex: 1 0 auto; justify-content: center; }
+  .consign-table .consign-actions { display: flex; align-items: center; gap: 8px; }
+  .consign-secondary-actions { margin-top: 0; }
+}

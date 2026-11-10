@@ -631,6 +631,9 @@
       await pushAutoDeliveredOrders(authOut.shop, authOut.sync.autoDeliveredList);
       statusNotice = `已授权并同步 [${Engine.getShopDisplayName(authOut.shop)}] · 商品 ${authOut.sync.syncedProducts || 0} · 订单 ${authOut.sync.syncedOrders || 0}`;
       render();
+    } else if (authOut && !authOut.ok) {
+      statusNotice = authOut.error || '授权未完成';
+      render();
     }
     return authOut;
   }
@@ -646,17 +649,14 @@
   }
 
   function healShopAuthenticatedCookies(rem) {
-    if (!rem || (!rem.authenticatedUserId && !rem.authenticatedNick) || !rem.authenticatedCookies) return;
+    if (!rem?.authenticatedUserId || !rem.authenticatedCookies) return;
     const authUid = String(rem.authenticatedUserId || '');
-    const authNick = String(rem.authenticatedNick || '');
     const cMap = Platform && typeof Platform.parseCookieString === 'function'
       ? Platform.parseCookieString(rem.authenticatedCookies)
       : {};
     if (cMap.unb && authUid && String(cMap.unb) !== authUid) return;
-    const matchedShop = state.sales.shops.find(sh =>
-      (authUid && (String(sh.sellerId || '') === authUid || String(sh.memberId || '') === authUid)) ||
-      (authNick && String(sh.nick || '') === authNick)
-    );
+    const matchedShop = state.sales.shops.find(sh => sh.platform === 'xianyu' &&
+      String(sh.sellerId || sh.memberId || '') === authUid);
     if (matchedShop && (!cMap.unb || !matchedShop.sellerId || String(cMap.unb) === String(matchedShop.sellerId))) {
       matchedShop.cookies = rem.authenticatedCookies;
       matchedShop.online = true;
@@ -817,7 +817,7 @@
           const snapshot = () => JSON.stringify([
             state.sales.products.map(p => [p.id, p.title, p.online, p.stock]), state.sales.refunds.map(r => [r.id, r.status, r.latestNotice]),
             state.sales.orders.map(o => [o.id, o.status, o.itemTitle, o.buyerConfirmation?.sentAt, o.buyerConfirmation?.confirmedAt, o.remoteDelivery?.status]),
-            Engine.getShopDisplayName(shop), shop.imConnected, state.common.automation.activity?.[0]?.at
+            Engine.getShopIdentity(shop), shop.imConnected, state.common.automation.activity?.[0]?.at
           ]);
           const previous = snapshot();
           const ownerMatches = !shop.sellerId || !remote.authenticatedUserId || String(shop.sellerId) === String(remote.authenticatedUserId);
@@ -834,7 +834,9 @@
             await automation?.replies(shop, remote, replyStartedAt);
             await automation?.restock(shop);
           }
-          changed = changed || previous !== snapshot();
+          const shopChanged = previous !== snapshot();
+          if (shopChanged && !ownerMatches) saveState();
+          changed = changed || shopChanged;
         } catch (_) {}
       }
       if (changed) {
@@ -1781,17 +1783,15 @@ ${esc(renderedStmt)}
   }
 
   function renderShopIdentity(shop) {
-    const name = Engine.getShopDisplayName(shop);
-    const account = [shop.accountNick, shop.memberId, shop.sellerId]
-      .map(v => String(v || '').trim()).find(v => v && v !== name);
-    const accountFallback = !shop.displayNameOverride && !shop.platformDisplayName && !shop.shopName && !shop.displayName &&
-      (!shop.nick || [shop.accountNick, shop.memberId, shop.sellerId].includes(shop.nick));
+    const { name, nickname, account } = Engine.getShopIdentity(shop);
+    const accountLabel = shop.platform === 'taobao' ? '淘宝会员名' : '闲鱼号';
     return `
       <div class="shop-identity">
         <div class="shop-monogram" aria-hidden="true">${esc(Array.from(name)[0] || '店')}</div>
         <div class="shop-identity-text">
-          <strong>${esc(name)}</strong>
-          <span>${shop.platform === 'taobao' ? '淘宝' : '闲鱼'}${accountFallback ? ' · 公开名称待同步' : ''}${account ? ` · ${esc(account)}` : ''}</span>
+          <strong>${esc(name || '店铺名称待同步')}</strong>
+          <span>昵称：${esc(nickname || '待同步')}</span>
+          <span>${accountLabel}：${esc(account || '待同步')}</span>
         </div>
       </div>`;
   }
@@ -3168,77 +3168,101 @@ ${esc(renderedStmt)}
 
       <div class="panel">
         <div class="panel-header">
-          <div class="panel-title">${isTaobao ? '淘宝自动发货设置' : '闲鱼自动发货设置'}（完整支持：付款后发货 + 收货后赠送 + 好评后赠送 + 内容模板选择 + 发货声明）</div>
+          <div class="panel-title">${isTaobao ? '淘宝' : '闲鱼'}发货规则</div>
+          <span class="badge gray">${rules.length} 条规则</span>
         </div>
         ${rules.length === 0 ? `
           <div class="empty-box">
             <div class="empty-title">暂无自动发货设置</div>
-            <div class="empty-desc">点击右上角「+ 新增三段式发货设置」或「进入完整页内编辑器」为商品配置付款后发货、收货赠送、好评赠送、内容模板与发货声明。</div>
+            <div class="empty-desc">新增规则后，可分别设置付款发货、收货赠礼和好评赠礼。</div>
           </div>
         ` : `
-          <div class="table-wrap" tabindex="0" role="region" aria-label="数据表格">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th>平台 / 规则名称</th>
-                  <th>关联商品</th>
-                  <th>内容方式 / 发货方式</th>
-                  <th>阶段1：付款后发货</th>
-                  <th>阶段2：收货后赠送</th>
-                  <th>阶段3：好评后赠送</th>
-                  <th>内容模板 / 发货声明</th>
-                  <th>累计触发</th>
-                  <th>操作</th>
+          <div class="consign-list-frame">
+            <table class="data-table consign-table" role="table" aria-label="${isTaobao ? '淘宝' : '闲鱼'}发货规则">
+              <colgroup><col><col><col><col><col><col></colgroup>
+              <thead role="rowgroup">
+                <tr role="row">
+                  <th scope="col" role="columnheader">规则与商品</th>
+                  <th scope="col" role="columnheader">发货方式</th>
+                  <th scope="col" role="columnheader">阶段开关</th>
+                  <th scope="col" role="columnheader">模板与声明</th>
+                  <th scope="col" role="columnheader">触发统计</th>
+                  <th scope="col" role="columnheader">操作</th>
                 </tr>
               </thead>
-              <tbody>
+              <tbody role="rowgroup">
                 ${rules.map(r => {
-                  const prod = state.sales.products.find(p => p.id === r.productId);
-                  const kind = state.kami.kinds.find(k => k.id === r.targetId);
-                  const grp = state.kami.groups.find(g => g.id === r.targetId);
-                  const rcvKind = state.kami.kinds.find(k => k.id === r.receiveGiftTargetId);
-                  const rateKind = state.kami.kinds.find(k => k.id === r.rateGiftTargetId);
-                  const tpl = r.templateId === 'RANDOM' ? { name: '随机模板池' } : state.kami.templates.find(t => t.id === r.templateId);
-                  const stObj = r.statementId ? (state.kami.statementList || []).find(s => s.id === r.statementId) : null;
+                  const product = state.sales.products.find(p => p.id === r.productId);
+                  const mode = r.contentMode || r.targetType;
+                  const targetName = (mode === 'group' ? state.kami.groups : state.kami.kinds).find(k => k.id === r.targetId)?.name;
+                  const tpl = r.templateId === 'RANDOM' ? '随机模板池' : state.kami.templates.find(t => t.id === r.templateId)?.name || '默认发货模板';
+                  const stObj = (state.kami.statementList || []).find(st => st.id === r.statementId && st.enabled !== false);
+                  const globalStmt = state.kami.statements?.[r.platform === 'taobao' ? 'taobao' : 'xianyu'];
+                  const globalContent = globalStmt?.enabled && (globalStmt.effectType !== 'selected' || r.statementEnabled) ? globalStmt.content : '';
+                  const statementContent = r.statementEnabled === false ? '' : r.statement || stObj?.content || globalContent;
+                  const statement = !statementContent ? '未启用' : r.statement ? '自定义声明' : stObj?.title || '全局声明';
+                  const stages = [
+                    ['paid', '付款发货', r.paidEnabled !== false],
+                    ['receive', '收货赠礼', Boolean(r.receiveGiftEnabled)],
+                    ['rate', '好评赠礼', Boolean(r.rateGiftEnabled)]
+                  ];
+                  const giftContent = (type, id, text) => text ||
+                    (type === 'group' ? state.kami.groups : state.kami.kinds).find(k => k.id === id)?.name || '未指定';
+                  const details = [
+                    ['发货内容', mode === 'text' ? r.fixedText : ['kind', 'group'].includes(mode) ? targetName : ''],
+                    ['收货赠礼', r.receiveGiftEnabled && giftContent(r.receiveGiftType, r.receiveGiftTargetId, r.receiveGiftText)],
+                    ['好评赠礼', r.rateGiftEnabled && giftContent(r.rateGiftType, r.rateGiftTargetId, r.rateGiftText)],
+                    ['声明正文', statementContent],
+                    ['附言', r.postscript]
+                  ].filter(([, value]) => Boolean(value));
+                  const id = esc(r.id);
                   return `
-                    <tr>
-                      <td>
+                    <tr role="row" class="consign-row">
+                      <td role="cell" class="consign-identity">
                         <span class="badge ${r.platform === 'taobao' ? 'orange' : 'yellow'}">${r.platform === 'taobao' ? '淘宝' : '闲鱼'}</span>
-                        <div style="font-weight:600;margin-top:3px">${esc(r.name)}</div>
+                        <strong class="consign-rule-name">${esc(r.name)}</strong>
+                        <div class="cell-meta">${esc(product?.title || (r.productId ? '关联商品不在列表中' : '全店通用规则'))}</div>
                       </td>
-                      <td><strong>${esc(prod ? prod.title : '全店通用规则')}</strong></td>
-                      <td>
-                        <span class="badge blue">${esc(contentModeLabel(r.contentMode || r.targetType))}</span>
-                        <div style="font-size:11.5px;color:var(--muted);margin-top:3px">${esc(deliveryModeLabel(r.deliveryMode))}</div>
+                      <td role="cell" class="consign-mode">
+                        <span class="consign-mobile-label">发货方式</span>
+                        <span class="badge blue">${esc(contentModeLabel(mode))}</span>
+                        <div class="cell-meta">${esc(deliveryModeLabel(r.deliveryMode))}</div>
                       </td>
-                      <td>
-                        <button class="btn btn-sm ${r.paidEnabled !== false ? 'btn-primary' : ''}" data-action="consign-stage-toggle" data-id="${r.id}" data-stage="paid">
-                          ${r.paidEnabled !== false ? '付款发:开' : '付款发:关'}
-                        </button>
-                        <div style="font-size:11.5px;color:var(--muted);margin-top:3px">${esc(grp ? grp.name : kind ? kind.name : r.fixedText || '默认卡种')}</div>
+                      <td role="cell" class="consign-stages">
+                        <span class="consign-mobile-label">阶段开关</span>
+                        <div class="consign-stage-list">
+                          ${stages.map(([key, label, enabled]) => `
+                            <button type="button" class="consign-stage-button" data-action="consign-stage-toggle" data-id="${id}" data-stage="${key}" aria-label="${label}" aria-pressed="${enabled}">
+                              <span>${label}</span><span class="consign-stage-state">${enabled ? '开' : '关'}</span>
+                            </button>
+                          `).join('')}
+                        </div>
                       </td>
-                      <td>
-                        <button class="btn btn-sm ${r.receiveGiftEnabled ? 'btn-primary' : ''}" data-action="consign-stage-toggle" data-id="${r.id}" data-stage="receive">
-                          ${r.receiveGiftEnabled ? '收货赠:开' : '收货赠:关'}
-                        </button>
-                        <div style="font-size:11.5px;color:#305493;margin-top:3px">${r.receiveGiftEnabled ? esc(rcvKind ? rcvKind.name : r.receiveGiftText || '赠品卡种') : '未开启'}</div>
+                      <td role="cell" class="consign-config">
+                        <span class="consign-mobile-label">模板与声明</span>
+                        <dl class="consign-config-summary">
+                          <div><dt>模板</dt><dd>${esc(tpl)}</dd></div>
+                          <div><dt>声明</dt><dd>${esc(statement)}</dd></div>
+                        </dl>
+                        ${r.requireBuyerConfirmation && statementContent ? '<div class="cell-meta">买家确认后发货</div>' : ''}
+                        ${details.length ? `<details class="cell-details consign-content-details" data-consign-details="${id}">
+                          <summary>查看配置明细</summary>
+                          <dl>${details.map(([label, value]) => `<div><dt>${label}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl>
+                        </details>` : ''}
                       </td>
-                      <td>
-                        <button class="btn btn-sm ${r.rateGiftEnabled ? 'btn-primary' : ''}" data-action="consign-stage-toggle" data-id="${r.id}" data-stage="rate">
-                          ${r.rateGiftEnabled ? '好评赠:开' : '好评赠:关'}
-                        </button>
-                        <div style="font-size:11.5px;color:#e67e22;margin-top:3px">${r.rateGiftEnabled ? esc(rateKind ? rateKind.name : r.rateGiftText || '好评赠卡') : '未开启'}</div>
+                      <td role="cell" class="consign-counts">
+                        <span class="consign-mobile-label">触发统计</span>
+                        <dl>
+                          <div><dt>发货</dt><dd>${esc(r.hitCount || 0)}</dd></div>
+                          <div><dt>赠礼</dt><dd>${Number(r.receiveGiftCount || 0) + Number(r.rateGiftCount || 0)}</dd></div>
+                        </dl>
                       </td>
-                      <td style="font-size:12px;max-width:190px">
-                        <div>模板: <strong>${esc(tpl ? tpl.name : '默认发货模板')}</strong></div>
-                        <div>声明: <span style="color:#305493">${r.statementEnabled !== false ? esc(stObj ? stObj.title : (r.statement ? '自定义声明' : '全局声明')) : '已关闭'}</span></div>
-                        <div style="color:var(--muted)">附言: ${esc(r.postscript || '无')}</div>
-                      </td>
-                      <td class="mono">发 ${r.hitCount || 0} / 赠 ${(r.receiveGiftCount || 0) + (r.rateGiftCount || 0)}</td>
-                      <td>
-                        <button class="link-btn" data-action="edit-consign" data-id="${r.id}">编辑三段配置</button>
-                        <button class="link-btn" data-action="kami.consign.copy" data-id="${r.id}">复制</button>
-                        <button class="link-btn danger" data-action="kami.consign.delete" data-id="${r.id}">删除</button>
+                      <td role="cell" class="consign-actions">
+                        <button type="button" class="btn btn-sm" data-action="edit-consign" data-id="${id}">编辑配置</button>
+                        <div class="consign-secondary-actions">
+                          <button type="button" class="link-btn" data-action="kami.consign.copy" data-id="${id}">复制</button>
+                          <button type="button" class="link-btn danger" data-action="kami.consign.delete" data-id="${id}">删除</button>
+                        </div>
                       </td>
                     </tr>
                   `;
@@ -4542,6 +4566,9 @@ ${esc(renderedStmt)}
     const samePage = previous?.dataset.workspaceView === view && previous?.dataset.workspaceSub === sub;
     const mainScroll = samePage ? document.getElementById('workspace-main')?.scrollTop || 0 : 0;
     const navScroll = document.getElementById('workspace-navigation')?.scrollTop || 0;
+    const openRuleDetails = samePage && view === 'consign'
+      ? new Set(Array.from(previous.querySelectorAll('[data-consign-details][open]'), el => el.dataset.consignDetails))
+      : null;
 
     root.innerHTML = `
       <div class="app-shell ${navigationOpen ? 'navigation-open' : ''}">
@@ -4568,6 +4595,9 @@ ${esc(renderedStmt)}
     `;
 
     const main = document.getElementById('workspace-main');
+    if (openRuleDetails?.size) {
+      for (const el of root.querySelectorAll('[data-consign-details]')) el.open = openRuleDetails.has(el.dataset.consignDetails);
+    }
     if (main) main.scrollTop = mainScroll;
     const nav = document.getElementById('workspace-navigation');
     if (nav) nav.scrollTop = navScroll;

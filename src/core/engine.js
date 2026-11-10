@@ -7,7 +7,7 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  const APP_VERSION = '2.5.1';
+  const APP_VERSION = '2.5.2';
   const APP_NAME = '闲宝自动管家';
 
   function fnv1aHex(input) {
@@ -36,19 +36,36 @@
     return values.filter(value => typeof value === 'string').map(value => value.trim()).find(Boolean) || '';
   }
 
-  function getShopDisplayName(shop) {
-    if (!shop) return '未绑定店铺';
-    const account = shopName(shop.accountNick, shop.memberId, shop.sellerId);
-    const nick = shopName(shop.nick);
-    return shopName(shop.displayNameOverride, shop.platformDisplayName, shop.shopName, shop.displayName, nick === account ? '' : nick, account, nick)
-      || (shop.platform === 'taobao' ? '淘宝店铺（名称待同步）' : '闲鱼店铺（名称待同步）');
+  function publicShopName(shop, ...names) {
+    const accountValues = [shop.accountNick, shop.memberId, shop.sellerId].map(v => String(v || '').trim().toLowerCase());
+    return shopName(...names.filter(value => typeof value === 'string' &&
+      !accountValues.includes(value.trim().toLowerCase()) &&
+      (shop.platform === 'taobao' || !/^xy\d+$/i.test(value.trim()))));
   }
 
-  function applyShopNickname(shop, name, account) {
-    if (!name) return;
-    const current = shopName(shop.nick);
-    if (current && name !== current && name === account && current !== shop.accountNick && current !== shop.memberId && current !== shop.sellerId) return;
-    shop.nick = name;
+  function getShopIdentity(shop = {}) {
+    const memberId = shopName(shop.memberId);
+    const account = shopName(shop.accountNick, /^\d+$/.test(memberId) ? '' : memberId, /^xy\d+$/i.test(shopName(shop.nick)) ? shop.nick : '');
+    const nickname = publicShopName(shop, shop.platformNickname, shop.displayName);
+    const title = publicShopName(shop, shop.platformShopName, shop.shopName);
+    const legacyName = publicShopName(shop, shop.platformDisplayName, shop.nick);
+    return { name: shopName(shop.displayNameOverride, title, nickname, legacyName), nickname, account };
+  }
+
+  function getShopDisplayName(shop) {
+    if (!shop) return '未绑定店铺';
+    return getShopIdentity(shop).name ||
+      (shop.platform === 'taobao' ? '淘宝店铺（名称待同步）' : '闲鱼店铺（名称待同步）');
+  }
+
+  function applyShopProfile(shop, profile) {
+    const title = publicShopName(shop, profile.platformShopName, profile.shopName);
+    const nickname = publicShopName(shop, profile.platformNickname, profile.displayName);
+    const legacyName = publicShopName(shop, profile.platformDisplayName, profile.nick);
+    if (title) shop.platformShopName = title;
+    if (nickname) shop.platformNickname = nickname;
+    if (legacyName && !title && !nickname) shop.platformDisplayName = legacyName;
+    if (title || nickname || legacyName) shop.nick = shopName(shop.platformShopName, shop.platformNickname, legacyName);
   }
 
   function createInitialState() {
@@ -971,6 +988,11 @@
 
   function syncSingleShopState(state, shop, payload = {}) {
     if (!shop) return { ok: false, error: '店铺不存在' };
+    const profile = payload.remoteProfile || {};
+    const sellerId = String(profile.sellerId || '').trim();
+    if (sellerId && shop.sellerId && sellerId !== String(shop.sellerId)) {
+      return { ok: false, error: '返回的卖家账号与已授权店铺不一致' };
+    }
     const platform = shop.platform === 'taobao' ? 'taobao' : 'xianyu';
     shop.platform = platform;
     shop.online = true;
@@ -984,18 +1006,12 @@
       if (payload.remoteProfile.mtopToken) {
         shop.mtopToken = String(payload.remoteProfile.mtopToken).slice(0, 16);
       }
-      const profile = payload.remoteProfile;
-      const nick = shopName(profile.shopName, profile.displayName, profile.nick);
       const accountNick = shopName(profile.accountNick);
       const memberId = shopName(profile.memberId);
-      applyShopNickname(shop, nick, accountNick || shopName(shop.accountNick, memberId, shop.memberId));
-      const verifiedName = shopName(profile.platformDisplayName, profile.shopName, profile.displayName);
-      if (verifiedName && verifiedName !== accountNick) shop.platformDisplayName = verifiedName;
       if (accountNick) shop.accountNick = accountNick;
       if (memberId) shop.memberId = memberId;
-      if (payload.remoteProfile.sellerId) {
-        shop.sellerId = String(payload.remoteProfile.sellerId);
-      }
+      if (sellerId) shop.sellerId = sellerId;
+      applyShopProfile(shop, profile);
       if (payload.remoteProfile.avatar) {
         shop.avatar = String(payload.remoteProfile.avatar);
       }
@@ -1371,7 +1387,7 @@
       case 'shop.create': {
         const platform = payload.platform === 'taobao' ? 'taobao' : 'xianyu';
         const profile = payload.remoteProfile || {};
-        const nick = shopName(payload.nick, profile.shopName, profile.displayName, profile.nick);
+        const nick = shopName(payload.nick, profile.platformShopName, profile.shopName, profile.platformNickname, profile.displayName, profile.nick);
         const memberId = shopName(payload.memberId, profile.memberId, profile.accountNick);
         if (!nick && !memberId) {
           return { ok: false, error: '请输入店铺名称或卖家账号' };
@@ -1380,7 +1396,7 @@
           id: nextId(state, 'SH'),
           platform,
           nick: nick || memberId,
-          memberId: memberId || nick,
+          memberId,
           sellerId: String(payload.sellerId || '').trim(),
           authMode: payload.authMode || 'qr',
           authStatus: payload.authStatus || 'authorized',
@@ -1412,16 +1428,22 @@
         const platform = payload.platform === 'taobao' ? 'taobao' : 'xianyu';
         const rp = payload.remoteProfile || {};
         const sellerId = String(payload.sellerId || rp.sellerId || '').trim();
-        const nick = shopName(rp.shopName, rp.displayName, rp.nick, payload.nick);
-        const memberId = shopName(rp.memberId, payload.memberId, rp.accountNick) || sellerId || nick;
+        if (rp.sellerId && sellerId !== String(rp.sellerId).trim()) {
+          return { ok: false, error: '返回的卖家账号与授权账号不一致' };
+        }
+        const nick = shopName(rp.platformShopName, rp.shopName, rp.platformNickname, rp.displayName, rp.nick, payload.nick);
+        const memberId = shopName(rp.memberId, payload.memberId, rp.accountNick) || sellerId;
+        const accountNick = shopName(rp.accountNick);
+        const accountKeys = [memberId, accountNick].filter(Boolean);
         let shop = payload.shopId
           ? state.sales.shops.find(x => x.id === payload.shopId)
-          : state.sales.shops.find(x =>
-              x.platform === platform &&
-              ((sellerId && (x.sellerId === sellerId || x.memberId === sellerId)) ||
-               (memberId && (x.memberId === memberId || x.accountNick === memberId)) ||
-               (nick && x.nick === nick))
-            );
+          : (sellerId && state.sales.shops.find(x => x.platform === platform && String(x.sellerId || '') === sellerId)) ||
+            state.sales.shops.find(x => x.platform === platform && (!sellerId || !x.sellerId) &&
+              accountKeys.some(key => key === x.accountNick || key === x.memberId));
+        if (payload.shopId && (!shop || shop.platform !== platform ||
+            (sellerId && shop.sellerId && sellerId !== String(shop.sellerId)))) {
+          return { ok: false, error: '请使用原店铺账号更新授权。其他账号可另行添加。' };
+        }
         const hasCookieAuth = Boolean(payload.cookies && String(payload.cookies).trim());
         if (!shop && !nick && !memberId && !hasCookieAuth) {
           return { ok: false, error: '未获取到有效的店铺账号信息' };
@@ -1431,7 +1453,7 @@
             id: nextId(state, 'SH'),
             platform,
             nick,
-            accountNick: shopName(rp.accountNick),
+            accountNick,
             memberId,
             sellerId: sellerId,
             avatar: String(rp.avatar || ''),
@@ -1456,7 +1478,7 @@
           state.sales.shops.push(shop);
         } else {
           shop.platform = platform;
-          applyShopNickname(shop, nick, shopName(rp.accountNick, shop.accountNick, memberId));
+          if (!shop.nick && nick) shop.nick = nick;
           if (memberId) shop.memberId = memberId;
           if (sellerId) shop.sellerId = sellerId;
           if (payload.authMode) shop.authMode = payload.authMode;
@@ -3056,6 +3078,7 @@
     parseBatchCards,
     matchAutoReply,
     getOverviewMetrics,
+    getShopIdentity,
     getShopDisplayName,
     resolveStatementText,
     dispatch,

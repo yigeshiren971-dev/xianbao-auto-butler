@@ -248,21 +248,69 @@ const Platform = require('../src/core/platform-connector');
   assert.strictEqual(st.kami.statements.taobao.content, expectedDefaultStmt, 'Default taobao shipping statement must match user requirement');
   assert.strictEqual(st.kami.statementList[0].content, expectedDefaultStmt, 'Default statementList[0] must match user requirement');
 
-  // Old authorizations may only contain account metadata. Later sync can supply a display name.
+  // Account-only authorizations must not show login handles as public shop names.
   const nameState = Engine.createInitialState();
   const authorized = Engine.dispatch(nameState, 'shop.authorizeQr', {
-    platform: 'xianyu', nick: '  ', remoteProfile: { nick: '  ', accountNick: 'test-seller' }
+    platform: 'xianyu', nick: 'xy000000123', remoteProfile: { accountNick: 'xy000000123', sellerId: '123456789' }
   }).shop;
-  assert.strictEqual(Engine.getShopDisplayName(authorized), 'test-seller');
-  Engine.dispatch(nameState, 'shop.sync', { id: authorized.id, remoteProfile: { shopName: ' 平台店铺 ' } });
-  Engine.dispatch(nameState, 'shop.sync', { id: authorized.id, remoteProfile: { nick: ' ' } });
-  Engine.dispatch(nameState, 'shop.sync', { id: authorized.id, remoteProfile: { nick: 'test-seller', accountNick: 'test-seller' } });
-  assert.strictEqual(Engine.getShopDisplayName(authorized), '平台店铺');
+  assert.deepStrictEqual(Engine.getShopIdentity(authorized), { name: '', nickname: '', account: 'xy000000123' });
+  assert.strictEqual(Engine.getShopDisplayName(authorized), '闲鱼店铺（名称待同步）');
+  Engine.dispatch(nameState, 'shop.sync', { id: authorized.id, remoteProfile: { platformShopName: ' 平台店铺 ', platformNickname: '平台昵称' } });
+  Engine.dispatch(nameState, 'shop.sync', { id: authorized.id, remoteProfile: { platformShopName: '', platformNickname: 'xy000000123' } });
+  assert.deepStrictEqual(Engine.getShopIdentity(authorized), { name: '平台店铺', nickname: '平台昵称', account: 'xy000000123' });
   Engine.dispatch(nameState, 'shop.update', { id: authorized.id, displayNameOverride: ' 我的店铺 ' });
-  Engine.dispatch(nameState, 'shop.sync', { id: authorized.id, remoteProfile: { displayName: '新平台名称' } });
-  assert.strictEqual(Engine.getShopDisplayName(authorized), '我的店铺');
+  Engine.dispatch(nameState, 'shop.sync', { id: authorized.id, remoteProfile: { platformNickname: '新平台昵称' } });
+  assert.deepStrictEqual(Engine.getShopIdentity(authorized), { name: '我的店铺', nickname: '新平台昵称', account: 'xy000000123' });
   Engine.dispatch(nameState, 'shop.update', { id: authorized.id, displayNameOverride: '' });
-  assert.strictEqual(Engine.getShopDisplayName(authorized), '新平台名称');
+  assert.strictEqual(Engine.getShopDisplayName(authorized), '平台店铺');
+  assert.strictEqual(Engine.dispatch(nameState, 'shop.sync', {
+    id: authorized.id, remoteProfile: { sellerId: '222222222', platformShopName: '别的店铺' }
+  }).ok, false);
+  assert.strictEqual(Engine.dispatch(nameState, 'shop.authorizeQr', {
+    platform: 'xianyu', shopId: authorized.id, remoteProfile: { sellerId: '222222222', platformNickname: '新平台昵称' }
+  }).ok, false);
+  const other = Engine.dispatch(nameState, 'shop.authorizeQr', {
+    platform: 'xianyu', remoteProfile: { sellerId: '222222222', platformNickname: '新平台昵称' }
+  }).shop;
+  assert.notStrictEqual(other.id, authorized.id, 'Accounts may share the same public nickname');
+  assert.strictEqual(Engine.getShopDisplayName(other), '新平台昵称');
+
+  // Exercise the profile connector with representative gateway responses, without contacting a real account.
+  const connectorSource = fs.readFileSync(path.join(__dirname, '..', 'src', 'core', 'platform-connector.js'), 'utf8');
+  let responseMode = 'own';
+  let lookedUpSeller = '';
+  const connector = { module: { exports: {} }, URLSearchParams, fetch: async (url, opts) => {
+    const api = new URL(url).pathname.split('/')[2];
+    let body = { ret: ['FAIL_SYS_USER_VALIDATE'] };
+    if (api === 'mtop.idle.web.user.page.head') {
+      const params = JSON.parse(new URLSearchParams(opts.body).get('data'));
+      if (!params.self) lookedUpSeller = params.userId;
+      const uid = responseMode === 'own' || (responseMode === 'public' && !params.self) ? '123456789' : '222222222';
+      if (responseMode !== 'blocked') {
+        body = { ret: ['SUCCESS'], data: { module: {
+          base: { kcUserId: uid, displayName: uid === '123456789' ? '已授权昵称' : '其他用户昵称' },
+          shop: { shopName: uid === '123456789' ? '已授权店名' : '其他用户店铺' }
+        } } };
+      }
+    } else if (api === 'mtop.user.getusersimple') {
+      body = { ret: ['SUCCESS'], data: { userId: '123456789', userNick: 'taobao-login', displayName: '淘宝公开昵称', shopName: '淘宝店名' } };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify(body) };
+  } };
+  vm.runInNewContext(connectorSource, connector);
+  const connectShop = connector.module.exports.fetchShopRemoteData;
+  const accountFixture = { platform: 'xianyu', sellerId: '123456789', cookies: 'unb=123456789; tracknick=xy000000123; _m_h5_tk=test_123' };
+  for (const mode of ['own', 'public', 'wrong', 'blocked']) {
+    responseMode = mode;
+    const { remoteProfile } = await connectShop(accountFixture);
+    const expected = mode === 'own' || mode === 'public';
+    assert.strictEqual(remoteProfile.platformShopName, expected ? '已授权店名' : '');
+    assert.strictEqual(remoteProfile.platformNickname, expected ? '已授权昵称' : '');
+    assert.strictEqual(remoteProfile.accountNick, 'xy000000123');
+  }
+  assert.strictEqual(lookedUpSeller, accountFixture.sellerId);
+  const { remoteProfile: tbProfile } = await connectShop({ ...accountFixture, platform: 'taobao' });
+  assert.deepStrictEqual([tbProfile.platformShopName, tbProfile.platformNickname, tbProfile.accountNick], ['淘宝店名', '淘宝公开昵称', 'taobao-login']);
 
   // 6.5 Verify product operations on synced products (bindKind, update, polishOne) & shop.update
   const bindRes = Engine.dispatch(st, 'product.bindKind', { id: prodA.id, kindId: k1.id });
