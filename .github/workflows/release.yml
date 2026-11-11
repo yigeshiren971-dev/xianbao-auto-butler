@@ -29,13 +29,21 @@ jobs:
           npm run build:web
           node scripts/generate-manifest.js
 
-      - name: Upload Release Artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: xianbao-auto-butler-releases
-          path: |
-            dist/releases/**
-            latest-update.json
+      - name: Verify committed release packages
+        run: |
+          node <<'JS'
+          const fs = require('node:fs'), crypto = require('node:crypto');
+          const release = require('./latest-update.json');
+          const checks = [];
+          for (const [platform, file] of Object.entries(release.packages)) {
+            if (!file.path) continue;
+            const data = fs.readFileSync(file.path);
+            if (data.length !== file.sizeBytes || crypto.createHash('sha256').update(data).digest('hex') !== file.sha256) throw new Error(platform + ' package checksum mismatch');
+            checks.push(platform + ': SHA-256 verified');
+          }
+          console.log(checks.join('\n'));
+          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, 'Release ' + release.version + '\n\n' + checks.map(c => '- ' + c).join('\n') + '\n');
+          JS
 
   windows-install:
     runs-on: windows-latest
@@ -52,9 +60,14 @@ jobs:
       - name: Check installer, bundled runtime, startup, upgrade and uninstall
         shell: pwsh
         run: ./scripts/test-windows-install.ps1
-      - name: Upload Windows install verification
+      - name: Write Windows install verification summary
         if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: windows-install-verification
-          path: ${{ runner.temp }}/闲宝 Windows 安装测试/*-report.json
+        shell: pwsh
+        run: |
+          $file = Join-Path $env:RUNNER_TEMP '闲宝 Windows 安装测试/windows-install-report.json'
+          if (Test-Path $file) {
+            $report = Get-Content $file -Raw | ConvertFrom-Json
+            "Windows install verification $($report.version): $($report.result)" | Add-Content $env:GITHUB_STEP_SUMMARY
+            foreach ($check in $report.checks) { "- $check" | Add-Content $env:GITHUB_STEP_SUMMARY }
+            Get-Content $file
+          }
