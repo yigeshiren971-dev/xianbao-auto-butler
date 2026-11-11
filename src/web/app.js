@@ -17,6 +17,7 @@
           parsed.meta = parsed.meta || {};
           parsed.meta.version = Engine.APP_VERSION;
           parsed.meta.theme = 'light';
+          for (const shop of parsed.sales.shops || []) Engine.migrateShopIdentity(shop);
           if (['accounts', 'portability'].includes(parsed.meta.activeView)) {
             Object.assign(parsed.meta, { activeSection: 'common', activeView: 'settings', activeSubView: 'general' });
           }
@@ -1867,6 +1868,7 @@ ${esc(renderedStmt)}
           <strong>${esc(name || '店铺名称待同步')}</strong>
           <span>昵称：${esc(nickname || '待同步')}</span>
           <span>${accountLabel}：${esc(account || '待同步')}</span>
+          ${shop.identitySyncError ? `<span role="status">${esc(shop.identitySyncError)}</span>` : ''}
         </div>
       </div>`;
   }
@@ -1892,7 +1894,7 @@ ${esc(renderedStmt)}
         <article class="panel shop-card">
           <div class="shop-card-top">
             ${renderShopIdentity(s)}
-            <span class="badge ${s.online ? 'green' : 'gray'}">${s.online ? '已授权在线' : '已离线'}</span>
+            <span class="badge ${['mismatch', 'unverified'].includes(s.authStatus) ? 'orange' : s.online ? 'green' : 'gray'}">${s.authStatus === 'mismatch' ? '需更新授权' : s.authStatus === 'unverified' ? '待核验授权' : s.online ? '已授权在线' : '已离线'}</span>
           </div>
           <dl class="shop-facts">
             ${detail ? `

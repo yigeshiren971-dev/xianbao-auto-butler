@@ -68,6 +68,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
     var authDidNavigateToLogin: Bool = false
 
     var qrWebView: WKWebView?
+    weak var activeLoginWebView: WKWebView?
+    var activeLoginPlatform = "xianyu"
     var qrSessionPlatform: String = "xianyu"
     var qrStartReqId: String?
     var qrStartTimer: Timer?
@@ -314,6 +316,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         if message.name == "xianbaoQrEvent",
            let dict = message.body as? [String: Any] {
+            guard message.webView === activeLoginWebView else { return }
             let prevCode = latestQrState["codeContent"] as? String ?? ""
             let newCode = dict["codeContent"] as? String ?? ""
             if !newCode.isEmpty && newCode != prevCode {
@@ -437,9 +440,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
         qrConfirmedTime = nil
         latestQrState = ["qrCodeStatus": "LOADING"]
 
-        if qrWebView == nil {
+        qrWebView?.stopLoading()
+        do {
             let cfg = WKWebViewConfiguration()
-            cfg.websiteDataStore = .default()
+            cfg.websiteDataStore = .nonPersistent()
             let ucc = WKUserContentController()
             ucc.add(self, name: "xianbaoQrEvent")
             let script = WKUserScript(source: havanaQrHookScript(), injectionTime: .atDocumentStart, forMainFrameOnly: false)
@@ -448,6 +452,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
             let wv = WKWebView(frame: NSRect(x: 0, y: 0, width: 480, height: 560), configuration: cfg)
             wv.customUserAgent = desktopUserAgent
             qrWebView = wv
+            activeLoginWebView = wv
+            activeLoginPlatform = platform
         }
 
         let targetUrlStr = urlStr.isEmpty ? (platform == "taobao" ? defaultTaobaoLoginUrl : defaultXianyuLoginUrl) : urlStr
@@ -521,12 +527,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
             let rawUid = (raw["userId"] as? String) ?? (raw["havanaId"].map { String(describing: $0) } ?? "")
             let finalNick = !nick.isEmpty ? nick : rawNick
             let finalUid = !uid.isEmpty ? uid : rawUid
-            if status == "CONFIRMED" && finalUid.isEmpty && finalNick.isEmpty {
-                let sinceConfirm = self.qrConfirmedTime.map { Date().timeIntervalSince($0) } ?? 0.0
-                if sinceConfirm < 3.2 {
-                    status = "SCANED"
-                }
+            let hasSession = cookieStr.split(separator: ";").contains {
+                let pair = $0.trimmingCharacters(in: .whitespaces)
+                return (pair.hasPrefix("cookie2=") && pair.count > 8) || (pair.hasPrefix("sgcookie=") && pair.count > 9)
             }
+            if status == "CONFIRMED" && (!hasSession || finalUid.isEmpty) { status = "SCANED" }
             let payload: [String: Any] = [
                 "ok": true,
                 "platform": platform,
@@ -545,15 +550,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
 
     private func harvestStoreCookies(platform: String, completion: @escaping (String, String, String) -> Void) {
         let domainSuffix = platform == "taobao" ? "taobao.com" : "goofish.com"
-        WKWebsiteDataStore.default().httpCookieStore.getAllCookies { cookies in
-            let sharedCookies = HTTPCookieStorage.shared.cookies ?? []
-            let allCookies = sharedCookies + cookies
-            let relevant = allCookies.filter { $0.domain.contains(domainSuffix) }
-            var map: [String: String] = [:]
-            let diskMap = self.parseBinaryCookies(domainSuffix: domainSuffix)
-            for (k, v) in diskMap {
-                map[k] = v
+        let store = activeLoginPlatform == platform ? (activeLoginWebView?.configuration.websiteDataStore ?? .default()) : .default()
+        store.httpCookieStore.getAllCookies { cookies in
+            let relevant = cookies.filter {
+                let domain = $0.domain.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+                return (domain == domainSuffix || domain.hasSuffix("." + domainSuffix)) && ($0.expiresDate == nil || $0.expiresDate! > Date())
             }
+            var map: [String: String] = [:]
             for c in relevant {
                 map[c.name] = c.value
             }
@@ -564,71 +567,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
         }
     }
 
-    private func parseBinaryCookies(domainSuffix: String) -> [String: String] {
-        var result: [String: String] = [:]
-        let path = (NSHomeDirectory() as NSString).appendingPathComponent("Library/HTTPStorages/pro.xianbao.butler.binarycookies")
-        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)), data.count > 16 else {
-            return result
-        }
-        let bytes = [UInt8](data)
-        guard bytes[0] == 0x63 && bytes[1] == 0x6f && bytes[2] == 0x6f && bytes[3] == 0x6b else {
-            return result
-        }
-        func readBE32(_ off: Int) -> Int {
-            guard off + 4 <= bytes.count else { return 0 }
-            return (Int(bytes[off]) << 24) | (Int(bytes[off + 1]) << 16) | (Int(bytes[off + 2]) << 8) | Int(bytes[off + 3])
-        }
-        func readLE32(_ off: Int) -> Int {
-            guard off + 4 <= bytes.count else { return 0 }
-            return Int(bytes[off]) | (Int(bytes[off + 1]) << 8) | (Int(bytes[off + 2]) << 16) | (Int(bytes[off + 3]) << 24)
-        }
-        func readCStr(_ base: Int, _ rel: Int) -> String {
-            let start = base + rel
-            guard rel > 0 && start < bytes.count else { return "" }
-            var end = start
-            while end < bytes.count && bytes[end] != 0 {
-                end += 1
-            }
-            return String(bytes: bytes[start..<end], encoding: .utf8) ?? ""
-        }
-        let numPages = readBE32(4)
-        guard numPages > 0 && numPages < 512 else { return result }
-        var pageSizes: [Int] = []
-        for i in 0..<numPages {
-            pageSizes.append(readBE32(8 + i * 4))
-        }
-        var pageOffset = 8 + numPages * 4
-        for ps in pageSizes {
-            guard ps > 8 && pageOffset + ps <= bytes.count else { break }
-            let numCookies = readLE32(pageOffset + 4)
-            if numCookies > 0 && numCookies < 2000 {
-                for i in 0..<numCookies {
-                    let cOffRel = readLE32(pageOffset + 8 + i * 4)
-                    let recBase = pageOffset + cOffRel
-                    if recBase + 32 <= pageOffset + ps {
-                        let urlOff = readLE32(recBase + 16)
-                        let nameOff = readLE32(recBase + 20)
-                        let valOff = readLE32(recBase + 28)
-                        let domain = readCStr(recBase, urlOff)
-                        let name = readCStr(recBase, nameOff)
-                        let val = readCStr(recBase, valOff)
-                        if domain.contains(domainSuffix) && !name.isEmpty {
-                            result[name] = val
-                        }
-                    }
-                }
-            }
-            pageOffset += ps
-        }
-        return result
-    }
-
     private func openAuthSheet(reqId: String, platform: String, urlStr: String) {
         authTimer?.invalidate()
         authWindow?.close()
         pendingAuthReqId = reqId
         pendingAuthPlatform = platform
         authDidNavigateToLogin = false
+        latestQrState = ["qrCodeStatus": "LOADING"]
 
         let rect = NSRect(x: 0, y: 0, width: 480, height: 580)
         let win = NSWindow(
@@ -642,13 +587,15 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
         win.center()
 
         let cfg = WKWebViewConfiguration()
-        cfg.websiteDataStore = .default()
+        cfg.websiteDataStore = .nonPersistent()
         let ucc = WKUserContentController()
         ucc.add(self, name: "xianbaoQrEvent")
         ucc.addUserScript(WKUserScript(source: havanaQrHookScript(), injectionTime: .atDocumentStart, forMainFrameOnly: false))
         cfg.userContentController = ucc
         let wv = WKWebView(frame: rect, configuration: cfg)
         wv.customUserAgent = desktopUserAgent
+        activeLoginWebView = wv
+        activeLoginPlatform = platform
         wv.autoresizingMask = [.width, .height]
         win.contentView = wv
         win.makeKeyAndOrderFront(nil)
@@ -676,14 +623,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
         guard qrStatus == "CONFIRMED" || redirectedAfterLogin else { return }
 
         let domainSuffix = pendingAuthPlatform == "taobao" ? "taobao.com" : "goofish.com"
-        WKWebsiteDataStore.default().httpCookieStore.getAllCookies { [weak self] cookies in
+        guard let store = authWebView?.configuration.websiteDataStore else { return }
+        store.httpCookieStore.getAllCookies { [weak self] cookies in
             guard let self = self else { return }
             let relevant = cookies.filter { $0.domain.contains(domainSuffix) }
             var map: [String: String] = [:]
-            let diskMap = self.parseBinaryCookies(domainSuffix: domainSuffix)
-            for (k, v) in diskMap {
-                map[k] = v
-            }
             for c in relevant {
                 map[c.name] = c.value
             }

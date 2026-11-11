@@ -7,7 +7,7 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  const APP_VERSION = '2.5.7';
+  const APP_VERSION = '2.5.8';
   const APP_NAME = '闲宝自动管家';
   function normalizeStock(value) {
     if (typeof value !== 'number' && (typeof value !== 'string' || !/^\d+$/.test(value.trim()))) return null;
@@ -63,7 +63,25 @@
       (shop.platform === 'taobao' ? '淘宝店铺（名称待同步）' : '闲鱼店铺（名称待同步）');
   }
 
+  function clearUnverifiedShopName(shop) {
+    for (const key of ['platformShopName', 'shopName', 'platformNickname', 'displayName', 'platformDisplayName']) delete shop[key];
+    shop.nick = shopName(shop.accountNick, shop.memberId && !/^\d+$/.test(shop.memberId) ? shop.memberId : '');
+  }
+
+  function migrateShopIdentity(shop) {
+    if (shop.platform !== 'xianyu' || !/^\d+$/.test(String(shop.sellerId || '')) || shop.identityVersion === 1) return;
+    clearUnverifiedShopName(shop);
+    shop.identityVersion = 1;
+    shop.identitySyncError = '店铺昵称待核验';
+  }
+
   function applyShopProfile(shop, profile) {
+    if (profile.identityVerified === false) {
+      if (!shop.identityUid || shop.identityUid !== String(shop.sellerId || '')) clearUnverifiedShopName(shop);
+      shop.identitySyncError = profile.authorizationMismatch ? '授权账号不匹配，请重新扫码'
+        : profile.authorizationVerified === false ? '昵称核验未完成，请更新授权后同步' : '平台暂未返回可核验的店铺昵称';
+      return;
+    }
     const title = publicShopName(shop, profile.platformShopName, profile.shopName);
     const nickname = publicShopName(shop, profile.platformNickname, profile.displayName);
     const legacyName = publicShopName(shop, profile.platformDisplayName, profile.nick);
@@ -71,6 +89,11 @@
     if (nickname) shop.platformNickname = nickname;
     if (legacyName && !title && !nickname) shop.platformDisplayName = legacyName;
     if (title || nickname || legacyName) shop.nick = shopName(shop.platformShopName, shop.platformNickname, legacyName);
+    if (profile.identityVerified === true) {
+      shop.identityUid = String(profile.identityUid);
+      shop.identityVersion = 1;
+    }
+    shop.identitySyncError = profile.authorizationMismatch ? '授权账号不匹配，请重新扫码' : '';
   }
 
   function createInitialState() {
@@ -1048,14 +1071,18 @@
     if (sellerId && shop.sellerId && sellerId !== String(shop.sellerId)) {
       return { ok: false, error: '返回的卖家账号与已授权店铺不一致' };
     }
+    if (profile.identityVerified === true && (!profile.identityUid || String(profile.identityUid) !== (sellerId || String(shop.sellerId || '')))) {
+      return { ok: false, error: '店铺昵称所属账号与已授权店铺不一致' };
+    }
     const platform = shop.platform === 'taobao' ? 'taobao' : 'xianyu';
     shop.platform = platform;
-    shop.online = true;
-    shop.authStatus = 'authorized';
+    shop.authStatus = profile.authorizationMismatch ? 'mismatch' : profile.authorizationVerified === false ? 'unverified'
+      : profile.authorizationVerified === true ? 'authorized' : (shop.authStatus || 'authorized');
+    shop.online = shop.authStatus === 'authorized';
     shop.lastSyncAt = nowIso();
     shop.syncCount = (shop.syncCount || 0) + 1;
 
-    if (payload.cookies) shop.cookies = String(payload.cookies);
+    if (payload.cookies && !profile.authorizationMismatch) shop.cookies = String(payload.cookies);
     if (payload.mtopToken) shop.mtopToken = String(payload.mtopToken).slice(0, 16);
     if (payload.remoteProfile) {
       if (payload.remoteProfile.mtopToken) {
@@ -1514,9 +1541,13 @@
       case 'shop.authorizeQr': {
         const platform = payload.platform === 'taobao' ? 'taobao' : 'xianyu';
         const rp = payload.remoteProfile || {};
+        if (rp.authorizationMismatch) return { ok: false, error: '登录会话与扫码账号不一致，请重新扫码授权' };
         const sellerId = String(payload.sellerId || rp.sellerId || '').trim();
         if (rp.sellerId && sellerId !== String(rp.sellerId).trim()) {
           return { ok: false, error: '返回的卖家账号与授权账号不一致' };
+        }
+        if (rp.identityVerified === true && (!rp.identityUid || String(rp.identityUid) !== sellerId)) {
+          return { ok: false, error: '店铺昵称所属账号与授权账号不一致' };
         }
         const nick = shopName(rp.platformShopName, rp.shopName, rp.platformNickname, rp.displayName, rp.nick, payload.nick);
         const memberId = shopName(rp.memberId, payload.memberId, rp.accountNick) || sellerId;
@@ -3269,6 +3300,7 @@
     getOverviewMetrics,
     getShopIdentity,
     getShopDisplayName,
+    migrateShopIdentity,
     resolveStatementText,
     dispatch,
     runSelfTest

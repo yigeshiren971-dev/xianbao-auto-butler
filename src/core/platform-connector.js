@@ -1365,7 +1365,8 @@
     });
 
     if (sellerId && rawConvs._regUid && xianyuUid(sellerId) !== xianyuUid(rawConvs._regUid)) {
-      return { ok: false, orders: [], refunds: [], incomingMessages: [], connected: false, cookies: updatedCookies };
+      return { ok: false, orders: [], refunds: [], incomingMessages: [], connected: false,
+        regUid: xianyuUid(rawConvs._regUid), cookies: updatedCookies };
     }
     const incomingMessages = readXianyuIncomingMessages(rawConvs, rawConvs._regUid);
     const orders = [];
@@ -1686,6 +1687,12 @@
           const msg = JSON.parse(raw);
           const mid = msg.headers && msg.headers.mid;
           if (mid === regMid && msg.code === 200) {
+            if (!uid || xianyuUid(msg.headers?.['reg-uid']) !== xianyuUid(uid)) {
+              clearTimeout(timer);
+              try { ws.close(); } catch (_) {}
+              finish({ ok: false, reason: '聊天登录账号与店铺不一致，请重新扫码授权' });
+              return;
+            }
             msgList.forEach((text, idx) => {
               const sMid = `${Math.floor(Math.random() * 9000000 + 1000000)} 0`;
               sendMids.add(sMid);
@@ -1837,9 +1844,9 @@
     const pickText = (...values) => values
       .filter(value => typeof value === 'string').map(value => value.trim()).find(Boolean) || '';
     const responseUid = xianyuUid(navBase.kcUserId || navBase.userId || profileData.kcUserId || profileData.userId || profileData.userNumId);
-    const profileOwnerMatches = Boolean(profileRes.ok && profileRes !== headRes &&
-      (!initialUid || (responseUid ? responseUid === initialUid : (selfHeadUid || cookieProfile.userId) === initialUid)));
-    const resolvedAccountNick = pickText(
+    let profileOwnerMatches = Boolean(profileRes.ok && profileRes !== headRes &&
+      (responseUid ? !initialUid || responseUid === initialUid : initialUid && selfHeadUid === initialUid));
+    let resolvedAccountNick = pickText(
       selfHeadUid && (!initialUid || selfHeadUid === initialUid) ? headBase.userNick : '',
       profileOwnerMatches ? navBase.userNick : '', profileOwnerMatches ? profileData.userNick : '', shop?.accountNick,
       initialUid && cookieProfile.userId !== initialUid ? '' : cookieProfile.nick
@@ -1859,7 +1866,7 @@
     const publicName = (...names) => pickText(...names.filter(name => typeof name === 'string' &&
       !accountValues.includes(name.trim().toLowerCase()) &&
       (platform !== 'xianyu' || !/^xy\d+$/i.test(name.trim()))));
-    const platformShopName = publicName(
+    let platformShopName = publicName(
       headShop.shopName, headShop.shopTitle,
       profileOwnerMatches && navBase.shopName, profileOwnerMatches && profileData.shopName, profileOwnerMatches && profileData.shopTitle
     );
@@ -1946,7 +1953,18 @@
     }
 
     const profileUid = resolvedUserId || xianyuUid(imOrdersRes.regUid);
-    if (platform === 'xianyu' && !platformNickname && !shop?.platformNickname &&
+    const authenticatedUid = xianyuUid(imOrdersRes.regUid) || selfHeadUid;
+    const authorizationMismatch = Boolean(initialUid && authenticatedUid && initialUid !== authenticatedUid);
+    // A login cookie's unb field is not proof of the session owner. A nameless-ID
+    // navigation response is usable only after the authenticated owner is verified.
+    if (!profileOwnerMatches && !responseUid && profileRes.ok && profileRes !== headRes &&
+        profileUid && authenticatedUid === profileUid) {
+      profileOwnerMatches = true;
+      platformShopName = publicName(navBase.shopName, profileData.shopName, profileData.shopTitle);
+      platformNickname = publicName(navBase.fishNick, navBase.displayName, profileData.fishNick, profileData.displayName);
+      resolvedAccountNick = pickText(navBase.userNick, profileData.userNick, resolvedAccountNick);
+    }
+    if (platform === 'xianyu' && !platformNickname &&
         profileUid && imOrdersRes.profileSessionId && xianyuUid(imOrdersRes.regUid) === profileUid) {
       const owner = await callMtopApi({
         platform, api: 'mtop.taobao.idlemessage.pc.user.query', version: '4.0', method: 'POST',
@@ -1955,12 +1973,12 @@
       cookies = owner.cookies || cookies;
       const info = owner.ok ? owner.data?.userInfo : null;
       const returnedUid = xianyuUid(info?.userId || info?.uid);
-      if (!returnedUid || returnedUid === profileUid) {
+      if (returnedUid === profileUid) {
         platformNickname = publicName(info?.fishNick, info?.displayName);
       }
     }
 
-    const refundRes = await callMtopApi({
+    const refundRes = authorizationMismatch ? { data: {}, cookies } : await callMtopApi({
       platform,
       api: platform === 'taobao' ? 'mtop.taobao.refund.list.get' : 'mtop.idle.trade.refund.list',
       version: '1.0',
@@ -1974,6 +1992,10 @@
       nick: platformShopName || platformNickname,
       platformShopName,
       platformNickname,
+      identityVerified: Boolean(platformShopName || platformNickname),
+      identityUid: platformShopName || platformNickname ? profileUid : '',
+      authorizationMismatch,
+      authorizationVerified: platform === 'taobao' ? profileOwnerMatches : Boolean(profileUid && authenticatedUid === profileUid),
       accountNick: resolvedAccountNick,
       memberId: resolvedAccountNick || profileUid,
       sellerId: profileUid,
@@ -2226,8 +2248,8 @@
     return {
       ok: true,
       platform,
-      cookies,
-      authenticatedUserId: selfHeadUid || '',
+      cookies: authorizationMismatch ? String(shop?.cookies || '') : cookies,
+      authenticatedUserId: authenticatedUid || '',
       authenticatedNick: selfHeadNick || '',
       authenticatedCookies: fixedSelfCookies || cookies,
       remoteProfile,
@@ -2245,6 +2267,7 @@
   // 8. Real Shop Operations (Consign / Send IM / Polish / Edit Item / Refund)
   // ============================================================================
   async function sendBuyerMessage(shop, order, messages) {
+    if (shop?.authStatus === 'mismatch') return { ok: false, reason: '授权账号不匹配，请重新扫码' };
     const texts = (Array.isArray(messages) ? messages : [messages]).filter(v => typeof v === 'string' && v.trim());
     if (!shop?.cookies || !texts.length) return { ok: false, reason: '缺少授权或消息内容' };
     if (shop.platform !== 'taobao') return sendXianyuImMessages(shop.cookies, order, texts);
@@ -2257,6 +2280,7 @@
 
   async function deliverRemoteOrder(shop, order, message) {
     if (!shop || !order) return { ok: false, reason: '缺少店铺或订单上下文' };
+    if (shop.authStatus === 'mismatch') return { ok: false, reason: '授权账号不匹配，请重新扫码' };
     const platform = shop.platform === 'taobao' ? 'taobao' : 'xianyu';
     const results = [];
     const deliveryMode = String(order.deliveryMode || 'virtual_and_im');
@@ -2336,6 +2360,7 @@
   }
 
   async function polishRemoteProduct(shop, product) {
+    if (shop?.authStatus === 'mismatch') return { ok: false, reason: '授权账号不匹配，请重新扫码' };
     if (!shop || shop.platform === 'taobao' || !product?.xianyuItemId || !product.online) {
       return { ok: false, reason: '只支持已同步的闲鱼在售商品' };
     }
@@ -2350,6 +2375,7 @@
 
   async function updateRemoteProduct(shop, product, patch = product) {
     if (!shop || !product) return { ok: false };
+    if (shop.authStatus === 'mismatch') return { ok: false, reason: '授权账号不匹配，请重新扫码' };
     const platform = shop.platform === 'taobao' ? 'taobao' : 'xianyu';
     if (shop.cookies && product.xianyuItemId) {
       const res = await callMtopApi({
@@ -2373,6 +2399,7 @@
 
   async function agreeRemoteRefund(shop, refund) {
     if (!shop || !refund) return { ok: false };
+    if (shop.authStatus === 'mismatch') return { ok: false, reason: '授权账号不匹配，请重新扫码' };
     const platform = shop.platform === 'taobao' ? 'taobao' : 'xianyu';
     if (shop.cookies && refund.refundNo) {
       const res = await callMtopApi({
