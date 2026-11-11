@@ -348,6 +348,50 @@ test('template categories are isolated and product choices survive synchronizati
   }
 });
 
+test('product any-message mode replies with its template across scenes without keywords', async () => {
+  const { state, shop, product } = fixture();
+  const template = Engine.dispatch(state, 'kami.template.create', {
+    type: 'reply', name: '商品统一答复', content: '请查看商品介绍，有问题请留言。'
+  }).template;
+  const config = { id: product.id, bargainTemplateId: template.id, keywords: '便宜点', offlineTemplateId: '' };
+  assert.equal(Engine.dispatch(state, 'product.reply.save', config).ok, true);
+  assert.equal(product.smartReply.matchType, 'contains', 'legacy products retain keyword matching');
+  assert.equal(Engine.matchProductReply(state, product, '你好', Date.now()).matched, false);
+  assert.equal(Engine.dispatch(state, 'product.reply.save', { ...config, matchType: 'any', keywords: '' }).ok, true);
+  assert.equal(product.smartReply.keywords, '');
+  assert.equal(Engine.dispatch(state, 'product.reply.save', { ...config, matchType: 'invalid' }).ok, false);
+  state.common.automation.autoReplyCooldownSec = 0;
+  state.sales.orders.push({ shopId: shop.id, sessionId: 'ROOM', buyerUserId: '32', productId: product.id,
+    xianyuItemId: product.xianyuItemId, status: 'pending_pay' });
+  const received = [];
+  let time = Date.UTC(2026, 10, 11, 1, 0);
+  const runner = createRunner({ Engine, readState: () => state, persist() {}, clock: () => time,
+    Platform: { sendBuyerMessage: async (_shop, msg, text) => { received.push([msg.id, text]); return { ok: true }; } } });
+  const messages = ['你好', '怎么使用？', 'please help', '😀', '我需要售后'];
+  for (const [index, text] of messages.entries()) {
+    state.sales.orders[0].status = index === 4 ? 'refunding' : 'pending_pay';
+    const msg = { id: 'any-' + index, sessionId: 'ROOM', buyerUserId: '32', sellerUserId: shop.sellerId,
+      xianyuItemId: product.xianyuItemId, createdAt: time++, text };
+    await runner.replies(shop, { imConnected: true, incomingMessages: [msg] }, time - 100);
+    await runner.replies(shop, { imConnected: true, incomingMessages: [msg] }, time - 100);
+  }
+  assert.deepEqual(received, messages.map((_, index) => ['any-' + index, template.content]));
+  const sent = received.length;
+  const base = { sessionId: 'ROOM', buyerUserId: '32', sellerUserId: shop.sellerId,
+    xianyuItemId: product.xianyuItemId, createdAt: time, text: '任意问法' };
+  await runner.replies(shop, { imConnected: true, incomingMessages: [
+    { ...base, id: 'unknown-item', xianyuItemId: '999' }, { ...base, id: 'empty', text: '   ' }
+  ] }, time - 100);
+  assert.equal(received.length, sent);
+  state.common.automation.autoReplyEnabled = false;
+  await runner.replies(shop, { imConnected: true, incomingMessages: [{ ...base, id: 'disabled' }] }, time - 100);
+  assert.equal(received.length, sent);
+  state.common.automation.autoReplyEnabled = true;
+  Engine.dispatch(state, 'kami.template.toggle', { id: template.id });
+  await runner.replies(shop, { imConnected: true, incomingMessages: [{ ...base, id: 'template-off' }] }, time - 100);
+  assert.equal(received.length, sent);
+});
+
 test('selected operations and scheduled polish update only after platform acknowledgement', async () => {
   const { state, shop, product } = fixture();
   const untouched = { ...product, id: 'p2', xianyuItemId: '322', autoPolish: false };

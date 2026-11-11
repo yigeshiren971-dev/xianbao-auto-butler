@@ -4051,12 +4051,19 @@ ${esc(renderedStmt)}
     return `<div class="modal-backdrop">
       <div role="dialog" aria-modal="true" aria-labelledby="product-reply-title" class="modal-card">
         <div class="modal-head"><h3 id="product-reply-title">商品智能回复</h3><button class="btn btn-sm" id="modal-close">关闭</button></div>
-        <p class="field-note">${esc(p.title)} · 仅对这个商品的闲鱼咨询生效。不砍价优先，每条消息最多回复一次。</p>
+        <p class="field-note">${esc(p.title)} · 仅对这个商品的闲鱼买家文字消息生效。消息回复优先，每条消息最多回复一次，并遵循已有会话回复间隔。</p>
         <form id="product-reply-form">
           <div class="form-grid-2">
-            ${selectReply('reply-bargain-template', 'bargainTemplateId', '不砍价回复', '买家消息包含任一砍价关键词时发送。')}
+            ${selectReply('reply-bargain-template', 'bargainTemplateId', '商品消息回复', '选择文案模板，再设置按关键词触发或任意消息触发。')}
+              <div class="form-row"><label for="reply-bargain-mode">回复触发方式</label>
+                <select class="field-select" id="reply-bargain-mode">
+                  <option value="contains" ${config.matchType !== 'any' ? 'selected' : ''}>砍价关键词匹配</option>
+                  <option value="any" ${config.matchType === 'any' ? 'selected' : ''}>任意消息（按模板回复）</option>
+                </select>
+                <p class="field-note" id="reply-bargain-mode-note">${config.matchType === 'any' ? '不检查消息中的词语，买家发送任何文字内容，都使用上方模板回复。' : '买家消息包含下方任一关键词时，使用上方模板回复。'}</p>
+              </div>
               <div class="form-row"><label for="reply-bargain-keywords">砍价关键词</label>
-                <textarea class="field-area" id="reply-bargain-keywords" maxlength="500" rows="2">${esc(config.keywords ?? Engine.DEFAULT_BARGAIN_WORDS)}</textarea>
+                <textarea class="field-area" id="reply-bargain-keywords" maxlength="500" rows="2" ${config.matchType === 'any' ? 'disabled' : ''}>${esc(config.keywords ?? Engine.DEFAULT_BARGAIN_WORDS)}</textarea>
                 <p class="field-note">用竖线、逗号或换行分隔。</p>
               </div>
             </div>
@@ -5575,6 +5582,14 @@ ${esc(renderedStmt)}
     for (const id of ['reply-bargain-template', 'reply-offline-template']) {
       bindTemplatePreview(id, value => Engine.getReplyTemplate(state, value)?.content);
     }
+    const bargainMode = get('reply-bargain-mode');
+    if (bargainMode) bargainMode.onchange = () => {
+      const any = bargainMode.value === 'any';
+      get('reply-bargain-keywords').disabled = any;
+      get('reply-bargain-mode-note').textContent = any
+        ? '不检查消息中的词语，买家发送任何文字内容，都使用上方模板回复。'
+        : '买家消息包含下方任一关键词时，使用上方模板回复。';
+    };
     for (const field of ['descriptionId', 'freightId', 'reviewId']) {
       bindTemplatePreview('product-template-' + field, value => getProductTemplateOptions(field).find(t => t.id === value)?.content);
     }
@@ -5603,7 +5618,7 @@ ${esc(renderedStmt)}
       };
     };
     bindProductForm('product-reply-form', 'product.reply.save', () => ({
-      bargainTemplateId: read('reply-bargain-template'), keywords: read('reply-bargain-keywords'),
+      bargainTemplateId: read('reply-bargain-template'), keywords: read('reply-bargain-keywords'), matchType: read('reply-bargain-mode'),
       offlineTemplateId: read('reply-offline-template'), offlineMode: read('reply-offline-mode'),
       onlineStart: read('reply-online-start'), onlineEnd: read('reply-online-end'), enableLive: Boolean(get('reply-enable-live')?.checked)
     }), () => state.common.automation.autoReplyEnabled === false ? '已保存智能回复 · 闲鱼自动回复总开关已关闭' : '已保存商品智能回复');

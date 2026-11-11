@@ -7,7 +7,7 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  const APP_VERSION = '2.5.6';
+  const APP_VERSION = '2.5.7';
   const APP_NAME = '闲宝自动管家';
   function normalizeStock(value) {
     if (typeof value !== 'number' && (typeof value !== 'string' || !/^\d+$/.test(value.trim()))) return null;
@@ -961,8 +961,8 @@
     if (!text || !settings || product.platform === 'taobao' || state.common.automation?.autoReplyEnabled === false) return { matched: false };
     const bargain = getReplyTemplate(state, settings.bargainTemplateId);
     const words = (settings.keywords ?? DEFAULT_BARGAIN_WORDS).split('|').filter(Boolean);
-    if (bargain && words.some(word => text.toLowerCase().includes(word.toLowerCase()))) {
-      return { matched: true, reply: bargain.content, scenario: '不砍价回复' };
+    if (bargain && (settings.matchType === 'any' || words.some(word => text.toLowerCase().includes(word.toLowerCase())))) {
+      return { matched: true, reply: bargain.content, scenario: settings.matchType === 'any' ? '任意消息回复' : '不砍价回复' };
     }
     const offline = getReplyTemplate(state, settings.offlineTemplateId);
     if (!offline) return { matched: false };
@@ -1732,18 +1732,20 @@
         if (!product || product.platform === 'taobao') return { ok: false, error: '智能回复仅支持闲鱼商品' };
         const bargainTemplateId = String(payload.bargainTemplateId || '');
         const offlineTemplateId = String(payload.offlineTemplateId || '');
+        const matchType = payload.matchType ?? product.smartReply?.matchType ?? 'contains';
+        if (!['contains', 'any'].includes(matchType)) return { ok: false, error: '请选择有效的回复触发方式' };
         if ([bargainTemplateId, offlineTemplateId].some(id => id && !getReplyTemplate(state, id))) {
           return { ok: false, error: '所选回复模板已停用或不存在，请重新选择' };
         }
         const keywords = [...new Set(String(payload.keywords ?? DEFAULT_BARGAIN_WORDS).split(/[|、，,\n]+/).map(v => v.trim()).filter(Boolean))].join('|');
-        if (bargainTemplateId && !keywords) return { ok: false, error: '请至少填写一个砍价关键词' };
+        if (bargainTemplateId && matchType !== 'any' && !keywords) return { ok: false, error: '请至少填写一个砍价关键词' };
         const offlineMode = payload.offlineMode === 'always' ? 'always' : 'schedule';
         const onlineStart = String(payload.onlineStart ?? '09:00');
         const onlineEnd = String(payload.onlineEnd ?? '18:00');
         if (offlineTemplateId && offlineMode === 'schedule' && (!isClockTime(onlineStart) || !isClockTime(onlineEnd) || onlineStart === onlineEnd)) {
           return { ok: false, error: '请选择不同的在线开始和结束时间' };
         }
-        product.smartReply = { bargainTemplateId, offlineTemplateId, keywords, offlineMode, onlineStart, onlineEnd };
+        product.smartReply = { bargainTemplateId, offlineTemplateId, keywords, matchType, offlineMode, onlineStart, onlineEnd };
         if ((bargainTemplateId || offlineTemplateId) && payload.enableLive === true) {
           state.common.automation.autoReplyEnabled = true;
         }

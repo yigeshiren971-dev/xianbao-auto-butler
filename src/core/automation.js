@@ -187,7 +187,8 @@
           ? String(p.xianyuItemId || '') === itemId
           : orderProductIds.size === 1 && orderProductIds.has(p.id)));
         const scene = ({ pending_pay: 'unpaid', wait_pay: 'unpaid', completed: 'received', rated: 'received', refunding: 'aftersale', refunded: 'aftersale' })[ord?.status] || 'consult';
-        const smart = scene === 'consult' ? Engine.matchProductReply(state, product, msg.text, msg.createdAt) : { matched: false };
+        const smart = scene === 'consult' || product?.smartReply?.matchType === 'any'
+          ? Engine.matchProductReply(state, product, msg.text, msg.createdAt) : { matched: false };
         const match = smart.matched ? smart : a.replyLiveConfigured
           ? Engine.matchAutoReply(state, msg.text, shop.id, scene, product?.id, false) : { matched: false };
         const delay = Math.max(0, Number(a.autoReplyCooldownSec ?? 30)) * 1000;
