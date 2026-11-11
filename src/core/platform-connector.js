@@ -1250,6 +1250,8 @@
   }
 
   const imClients = new Map();
+  const imListeners = new Set();
+  function onImUpdate(listener) { imListeners.add(listener); return () => imListeners.delete(listener); }
   function getImClient(cookies, sellerId) {
     const map = parseCookieString(cookies), uid = xianyuUid(sellerId || map.unb);
     if (!Im || !uid || !cookies || typeof WebSocket === 'undefined') return null;
@@ -1259,7 +1261,8 @@
     if (!entry) {
       entry = { fingerprint, cookies, orderSeen: new Map(), orderCursor: 0, orderPollAt: 0 };
       const appKey = '444e9908a51d1cb236a27862abc769c9', deviceId = `${map.cna || 'xianbao001'}-${uid}`;
-      entry.client = Im.createClient({ WebSocket, sellerId: uid, appKey, deviceId, getToken: async () => {
+      entry.client = Im.createClient({ WebSocket, sellerId: uid, appKey, deviceId,
+        onUpdate: event => { for (const listener of imListeners) { try { listener(event); } catch (_) {} } }, getToken: async () => {
         const token = await callMtopApi({ platform: 'xianyu', api: 'mtop.taobao.idlemessage.pc.login.token',
           version: '1.0', method: 'POST', data: { appKey, deviceId }, cookies: entry.cookies });
         entry.cookies = token.cookies || entry.cookies;
@@ -1280,7 +1283,7 @@
     const snap = entry.client.snapshot();
     const rawConvs = (options.conversations || snap.conversations).slice(); rawConvs._regUid = snap.ownerId;
     return { rawConvs, connected: snap.connected, updatedCookies: entry.cookies, incomingMessages: snap.incomingMessages,
-      reason: snap.reason, authExpired: snap.authExpired, eventVersion: snap.eventVersion,
+      reason: snap.reason, authExpired: snap.authExpired, eventVersion: snap.eventVersion, diagnostics: snap.diagnostics,
       historyLimited: snap.historyLimited, retryAt: snap.historyRetryAt };
   }
 
@@ -1298,7 +1301,7 @@
       ok: connection.connected, connected: connection.connected,
       regUid: String(rawConvs._regUid || ''), incomingMessages, cookies: updatedCookies,
       reason: connection.reason, authExpired: connection.authExpired,
-      historyLimited: connection.historyLimited, retryAt: connection.retryAt, eventVersion: connection.eventVersion
+      historyLimited: connection.historyLimited, retryAt: connection.retryAt, eventVersion: connection.eventVersion, diagnostics: connection.diagnostics
     };
     const orders = [];
     const refunds = [];
@@ -1597,7 +1600,7 @@
     return { imConnected: Boolean(result.connected && matches), authenticatedUserId: owner,
       cookies: matches ? result.cookies : shop.cookies, incomingMessages: matches ? result.incomingMessages || [] : [],
       authorizationVerified: matches ? true : undefined, authExpired: Boolean(result.authExpired),
-      eventVersion: result.eventVersion || 0, historyLimited: Boolean(result.historyLimited), retryAt: result.retryAt || 0,
+      eventVersion: result.eventVersion || 0, diagnostics: result.diagnostics, historyLimited: Boolean(result.historyLimited), retryAt: result.retryAt || 0,
       reason: owner && !matches ? '聊天账号与店铺不一致，请更新授权' : result.reason || (matches ? '' : '聊天未连接，正在重试') };
   }
 
@@ -2327,6 +2330,7 @@
     callMtopApi,
     fetchXianyuImOrdersAndSessions,
     fetchShopMessages,
+    onImUpdate,
     fetchShopOrders,
     closeImConnections,
     pruneImConnections,

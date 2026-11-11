@@ -186,7 +186,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
             webView.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
         }
         backgroundWorkActivity = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "运行已启用的店铺自动任务")
-        let timer = Timer(timeInterval: 5, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
             self?.webView?.evaluateJavaScript("if (window.__XIANBAO_AGENT__) window.__XIANBAO_AGENT__.backgroundTick(); true;", completionHandler: nil)
         }
         RunLoop.main.add(timer, forMode: .common)

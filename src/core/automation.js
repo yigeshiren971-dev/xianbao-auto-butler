@@ -193,6 +193,7 @@
     async function replies(shop, remote, since) {
       const state = readState();
       const a = state.common.automation;
+      if (remote.diagnostics) replyStatus(shop, { diagnostics: remote.diagnostics });
       if (!remote.imConnected || shop.platform === 'taobao' || !shop.cookies) {
         replyStatus(shop, { connected: false, status: remote.rateLimited ? 'rate_limited' : 'disconnected',
           retryAt: remote.retryAt || 0, detail: remote.reason || '闲鱼聊天未连接，等待重连' });
@@ -213,7 +214,7 @@
       for (const id of Object.keys(cooldown)) if (cooldown[id] < now - 86400000) delete cooldown[id];
       for (const id of Object.keys(attempts)) if (attempts[id].at < now - 86400000) delete attempts[id];
       replyStatus(shop, { connected: true, status: 'waiting', detail: '聊天已连接，等待买家新文字消息', received: (remote.incomingMessages || []).length });
-      const delay = Math.max(0, Number(a.autoReplyCooldownSec ?? 30)) * 1000;
+      const delay = Math.max(0, Number(a.autoReplyCooldownSec ?? 3)) * 1000;
       for (const msg of [...(remote.incomingMessages || [])].sort((x, y) => x.createdAt - y.createdAt)) {
         if (!msg.id || !msg.sessionId || !msg.buyerUserId || !String(msg.text || '').trim() ||
             String(shop.sellerId) !== String(msg.sellerUserId) || !Number.isFinite(msg.createdAt) ||
@@ -255,11 +256,11 @@
         const blockedKey = shop.id + ':' + Engine.fnv1aHex(match.reply);
         if (blockedTemplates[blockedKey]) { pendingReplies.delete(id); continue; }
         if (cooldown[entry.room] != null && clock() - cooldown[entry.room] < delay) {
-          replyStatus(shop, { status: 'scheduled', detail: '已匹配模板，等待会话回复间隔后发送', productId: product?.id });
+          replyStatus(shop, { status: 'scheduled', detail: '已匹配模板，等待会话回复间隔后发送', retryAt: cooldown[entry.room] + delay, productId: product?.id });
           continue;
         }
         if (attempts[id]?.nextAt > clock()) {
-          replyStatus(shop, { status: 'retrying', detail: '上次未发送成功，正在等待重试', lastError: attempts[id].reason });
+          replyStatus(shop, { status: 'retrying', detail: '上次未发送成功，正在等待重试', retryAt: attempts[id].nextAt, lastError: attempts[id].reason });
           continue;
         }
         const key = 'reply:' + entry.room;
@@ -285,7 +286,12 @@
           pendingReplies.delete(id); delete attempts[id];
           const rule = state.common.autoReplies.find(r => r.id === match.ruleId);
           if (rule) { rule.hitCount = (rule.hitCount || 0) + 1; rule.lastHitAt = stamp(); }
-          replyStatus(shop, { status: 'sent', detail: '平台已确认接收回复', lastSentAt: stamp(), lastError: '', productId: product?.id });
+          replyStatus(shop, { status: 'sent', detail: '平台已确认接收回复', lastSentAt: stamp(), lastError: '', retryAt: 0, productId: product?.id,
+            lastReplyLatencyMs: Math.max(0, clock() - entry.msg.createdAt),
+            lastReceiveDelayMs: Number.isFinite(entry.msg.receivedAt) ? Math.max(0, entry.msg.receivedAt - entry.msg.createdAt) : undefined,
+            lastProcessingDelayMs: Number.isFinite(entry.msg.receivedAt) ? Math.max(0, clock() - entry.msg.receivedAt) : undefined,
+            lastMessageTransport: entry.msg.transport || '',
+            lastPlatformMessageIds: (out.results || []).map(r => r.body?.messageId).filter(Boolean).map(String) });
           record(match.scenario || '自动回复', true, '平台已接收回复');
         } catch (err) {
           const reason = authError(err.message);

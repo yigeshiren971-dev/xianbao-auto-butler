@@ -65,10 +65,33 @@
   function createClient(options) {
     let socket, connecting, connected = false, owner = '', cookies = '', reason = '', authExpired = false;
     let reconnectAt = 0, failures = 0, historyAt = 0, historyRetryAt = 0, historyLimits = 0, historyBusy;
-    let lastHeartbeat = 0, eventVersion = 0, regTimer, pulseTimer, disposed = false;
+    let lastHeartbeat = 0, eventVersion = 0, regTimer, pulseTimer, disposed = false, notifyPending = false;
+    let syncRecovery, syncRetryAt = 0, syncRecoveries = 0, syncError = '', pushReceived = 0, lastPushAt = 0, decodeErrors = 0;
     const pending = new Map(), conversations = new Map(), incoming = new Map(), changed = new Map(), contextBusy = new Map();
     const now = options.now || Date.now;
     const remember = (map, key, value, cap = 500) => { map.delete(key); map.set(key, value); while (map.size > cap) map.delete(map.keys().next().value); };
+    function notify() {
+      if (notifyPending || disposed) return;
+      notifyPending = true;
+      Promise.resolve().then(() => {
+        notifyPending = false;
+        if (!disposed) { try { options.onUpdate?.({ sellerId: options.sellerId, eventVersion }); } catch (_) {} }
+      });
+    }
+    async function recoverSync() {
+      if (syncRecovery || now() < syncRetryAt) return syncRecovery;
+      syncRetryAt = now() + 30000;
+      syncRecovery = (async () => {
+        try {
+          const state = await rpc('/r/SyncStatus/getState', [{ topic: 'sync' }]);
+          if (Number(state.code) !== 200 || !state.body) throw new Error('同步状态暂不可用');
+          const ack = await rpc('/r/SyncStatus/ackDiff', [state.body]);
+          if (Number(ack.code) !== 200) throw new Error('同步状态确认失败');
+          syncRecoveries++; syncError = '';
+        } catch (error) { syncError = error.message; }
+      })();
+      try { return await syncRecovery; } finally { syncRecovery = null; }
+    }
     function send(frame) { socket.send(JSON.stringify(frame)); }
     function rememberConversation(raw, dirty = false) {
       const c = normalizeConversation(raw); const sc = c?.singleChatUserConversation?.singleChatConversation;
@@ -79,7 +102,10 @@
       const updated = !previous || signature(previous) !== signature(c);
       remember(conversations, key, c);
       if (dirty && (dirty === 'push' || updated)) { eventVersion++; remember(changed, key, { version: eventVersion, source: dirty, conversation: c }); }
-      const message = buyerText(c, owner); if (message) remember(incoming, message.id, message, 500);
+      const message = buyerText(c, owner);
+      const fresh = message && !incoming.has(message.id);
+      if (fresh) remember(incoming, message.id, { ...message, receivedAt: now(), transport: dirty === 'push' ? 'push' : 'history' }, 500);
+      if (fresh || (dirty === 'push' && updated)) notify();
       return c;
     }
     function rpc(lwp, body, timeout = 7500) {
@@ -122,13 +148,16 @@
         try { send({ code: 200, headers: { mid: frame.headers?.mid, ...(frame.headers?.sid ? { sid: frame.headers.sid } : {}) }, body: {} }); } catch (_) {}
         if (frame.lwp === '/push/kickout') { reason = '聊天连接被其他客户端替换，正在重连'; socket?.close(); return; }
         if (!['/s/sync', '/s/sync_failover', '/s/para'].includes(frame.lwp)) return;
+        lastPushAt = now();
+        if ([1, 2].includes(Number(frame.body?.syncExtraType?.type))) recoverSync().catch(() => {});
         const rows = frame.body?.syncPushPackage?.data || [];
         for (const row of rows.slice(0, 500)) {
           if (Number(row.objectType) !== 40000) continue;
+          pushReceived++;
           try {
             const data = typeof row.data === 'object' && !(row.data instanceof Uint8Array) ? row.data : MessagePack.decode(bytes(row.data), { useBigInt64: true });
             receiveMessage(data).catch(() => {});
-          } catch (_) { reason = '收到暂不支持的消息格式，连接保持在线'; }
+          } catch (_) { decodeErrors++; reason = '收到暂不支持的消息格式，连接保持在线'; }
         }
         return;
       }
@@ -199,7 +228,8 @@
     function snapshot() {
       return { connected, ownerId: owner, cookies, authExpired, reason, incomingMessages: [...incoming.values()],
         conversations: [...conversations.values()], changed: [...changed.values()], eventVersion,
-        historyLimited: historyLimits > 0, historyRetryAt, historyAt };
+        historyLimited: historyLimits > 0, historyRetryAt, historyAt,
+        diagnostics: { pushReceived, lastPushAt, decodeErrors, syncRecoveries, syncError } };
     }
     async function refreshHistory() {
       if (!connected || now() < historyRetryAt || now() - historyAt < 60000) return snapshot();

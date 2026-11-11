@@ -2,7 +2,7 @@
 
 闲鱼与淘宝店铺工作台，包含店铺授权与同步、商品与订单管理、售后、自动回复、自动发货设置和卡密仓库。销售、常用功能、卡密仓库及系统设置使用统一导航；窄屏通过菜单打开工作区。
 
-`npm test` 运行引擎、界面和平台连接回归。 `npm run build:all` 构建 macOS、Windows、Android 并生成 SHA-256 更新清单；安装 Xcode 和 iPhoneOS SDK 后也会构建 iOS 开发包。iOS 真机安装另需对应的 Apple 签名和描述文件。构建产物位于 `dist/releases`。
+`npm ci` 安装构建依赖。`npm test` 运行引擎、界面和平台连接回归。 `npm run build:all` 构建 macOS、Windows、Android 并生成 SHA-256 更新清单；安装 Xcode 和 iPhoneOS SDK 后也会构建 iOS 开发包。iOS 真机安装另需对应的 Apple 签名和描述文件。构建产物位于 `dist/releases`。
 
 页头与原生图标使用 `assets/logo.svg`。修改 SVG 后，在 macOS 运行 `swift scripts/generate-icon.swift` 更新原生图标资源。运行 `npm run build:web` 和 `npm start` 可在本机查看 Web 版。
 
@@ -27,3 +27,9 @@
 实时推送收到新消息或订单状态通知后，会单独刷新相应会话的卖家订单，不等待商品全量同步。历史会话列表每分钟检查一次；读取受限时按 60 秒、120 秒、240 秒至最多 300 秒退避，同时保持已认证的实时消息连接。授权核验、消息连接与历史列表读取分别记录：临时网络故障和历史读取受限不会把已核验店铺改为待授权。实际登录失效或账号不匹配时仍停止该账号的操作。
 
 macOS 使用原生定时调度唤醒消息检查，保持应用运行时，窗口在后台也会继续检查。网页进程退出后会重新载入，并按最近检查记录恢复。
+
+Windows 安装包内置所需 .NET 运行时，客户无需另行下载或安装 .NET Desktop Runtime。运行 `Windows-x64-Setup.exe` 使用安装向导，默认安装至当前用户的本地程序目录，创建桌面、开始菜单快捷方式及卸载入口；支持 Windows 10 / 11（64 位）。免安装版需完整解压 ZIP 后运行 `XianBaoAutoButler.exe`。工作台只监听本机回环地址，使用系统 Microsoft Edge 打开独立窗口，普通用户无需配置 HTTP 地址权限。升级或卸载程序不会清理浏览器中已有的店铺授权与配置。
+
+构建 Windows 安装包需要 .NET 10 SDK 和 NSIS：macOS 可用 `brew install makensis`；Windows 安装 NSIS 并将 `makensis` 加入 PATH。`npm run build:windows` 会检查最终 EXE 的内嵌运行时与框架配置，拒绝生成依赖客户本机 .NET 的包。Windows 自动检查还覆盖安装、运行、快捷方式、升级保留文件与卸载流程。
+
+自动回复收到推送后会立即唤醒处理，不再等待轮询；系统通知要求重新同步游标时，按平台返回的状态完成同步确认后继续接收。未自定义的同一会话回复间隔默认 3 秒，已明确设置的间隔继续保留；到期的待回复有独立定时唤醒。商品智能回复窗口显示最近回复耗时，区分消息接收延迟与本地处理耗时，并保留平台确认的消息编号用于核对。

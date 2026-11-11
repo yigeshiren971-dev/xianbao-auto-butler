@@ -49,7 +49,7 @@ test('numeric MessagePack pushes are acknowledged, resolved once and retain ever
   assert.equal(c.snapshot().connected, true); assert.equal(c.snapshot().historyLimited, true);
   for (const [id, options] of [['one', {}], ['two', {}], ['one', {}], ['own', { sender: '121' }], ['system', { style: 2 }], ['card', { type: 14 }]]) n.instances[0].frame(push(id, options));
   await flush();
-  assert.deepEqual(c.snapshot().incomingMessages.map(m => m.id), ['two', 'one']);
+  assert.deepEqual(c.snapshot().incomingMessages.map(m => m.id), ['one', 'two']);
   assert.equal(c.snapshot().incomingMessages[0].text, '你好😀');
   assert.equal(n.frames.filter(f => f.lwp === '/r/Conversation/getByCids').length, 1);
   assert.equal(n.frames.filter(f => f.code === 200 && f.headers.sid === 'sync').length, 6);
@@ -118,4 +118,29 @@ test('64-bit message and room IDs keep their exact digits through MessagePack de
     { objectType: 40000, data: Buffer.from(encode(data, { useBigInt64: true })).toString('base64') }
   ] } } });
   await flush(); assert.equal(c.snapshot().incomingMessages[0].id, String(id)); c.close();
+});
+
+test('a too-long sync notification confirms the exact server cursor and wakes consumers for new live messages', async () => {
+  const n = sockets(); const events = []; const serverState = { topic: 'sync', highPts: 321, timestamp: 100 };
+  class SyncSocket extends n.Socket {
+    send(raw) {
+      super.send(raw); const f = JSON.parse(raw);
+      if (f.lwp === '/r/SyncStatus/getState' || f.lwp === '/r/SyncStatus/ackDiff') queueMicrotask(() => this.frame({
+        code: 200, headers: { mid: f.headers.mid }, body: f.lwp.endsWith('getState') ? serverState : {}
+      }));
+    }
+  }
+  const c = client({ ...n, Socket: SyncSocket }, { onUpdate: event => events.push(event) });
+  await c.ensureConnected();
+  n.instances[0].frame({ lwp: '/s/sync', headers: { mid: 'too-long' }, body: { syncExtraType: { type: 2 } } });
+  await flush();
+  assert.deepEqual(n.frames.find(f => f.lwp === '/r/SyncStatus/getState').body, [{ topic: 'sync' }]);
+  assert.deepEqual(n.frames.find(f => f.lwp === '/r/SyncStatus/ackDiff').body, [serverState]);
+  assert.equal(c.snapshot().diagnostics.syncRecoveries, 1);
+  n.instances[0].frame(push('instant')); await flush();
+  assert.ok(events.length > 0, 'new messages must wake the reply processor without another polling call');
+  assert.equal(c.snapshot().incomingMessages[0].transport, 'push');
+  assert.equal(c.snapshot().diagnostics.pushReceived, 1);
+  const count = events.length; n.instances[0].frame(push('instant')); await flush();
+  assert.equal(events.length, count, 'duplicate pushes do not cause reply-processing loops'); c.close();
 });

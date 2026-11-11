@@ -7,7 +7,7 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  const APP_VERSION = '2.5.10';
+  const APP_VERSION = '2.5.11';
   const APP_NAME = '闲宝自动管家';
   function normalizeStock(value) {
     if (typeof value !== 'number' && (typeof value !== 'string' || !/^\d+$/.test(value.trim()))) return null;
@@ -236,7 +236,7 @@
       autoAgreeUnshippedRefund: true,
       blockRiskBuyerDelivery: true,
       autoReplyEnabled: true,
-      autoReplyCooldownSec: 30,
+      autoReplyCooldownSec: 3,
       autoRateOnComplete: true,
       autoFreeShipping: true,
       githubRepo: 'yigeshiren971-dev/xianbao-auto-butler',

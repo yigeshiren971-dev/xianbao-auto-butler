@@ -29,6 +29,7 @@
           if (!parsed.meta.activeSubView || (parsed.meta.activeView === 'overview' && parsed.meta.activeSubView === 'all')) parsed.meta.activeSubView = 'dashboard';
           if (parsed.common.automation) {
             parsed.common.automation.currentVersion = Engine.APP_VERSION;
+            if (parsed.common.automation.autoReplyCooldownSec == null) parsed.common.automation.autoReplyCooldownSec = 3;
           }
           const initTpl = Engine.createInitialState();
           if (!parsed.kami.categories) parsed.kami.categories = initTpl.kami.categories;
@@ -831,12 +832,15 @@
 
   let bgOrderPollBusy = false;
   const replyPollBusy = new Set();
-  async function pollRemoteReplies() {
+  const replyPollAgain = new Set();
+  const replyDueTimers = new Map();
+  async function pollRemoteReplies(onlySellerId) {
     if (!automation || !Platform?.fetchShopMessages || qrModalState.syncing) return;
     Platform.pruneImConnections?.(state.sales.shops);
     let changed = false;
     await Promise.allSettled(state.sales.shops.map(async shop => {
-      if (shop.platform === 'taobao' || !shop.cookies || replyPollBusy.has(shop.id)) return;
+      if (shop.platform === 'taobao' || !shop.cookies || (onlySellerId && String(shop.sellerId) !== String(onlySellerId))) return;
+      if (replyPollBusy.has(shop.id)) { if (onlySellerId) replyPollAgain.add(shop.id); return; }
       const a = state.common.automation;
       const snapshot = () => {
         const status = a.replyStatus?.[shop.id] || {};
@@ -851,7 +855,16 @@
       } catch (_) {
         shop.imConnected = false;
         await automation.replies(shop, { imConnected: false, reason: '消息检查失败，正在自动重连' }, replyStartedAt);
-      } finally { replyPollBusy.delete(shop.id); saveState(); changed = changed || previous !== snapshot(); }
+      } finally {
+        replyPollBusy.delete(shop.id); saveState(); changed = changed || previous !== snapshot();
+        clearTimeout(replyDueTimers.get(shop.id)); replyDueTimers.delete(shop.id);
+        const reply = a.replyStatus?.[shop.id];
+        if (['scheduled', 'retrying'].includes(reply?.status) && reply.retryAt > Date.now()) {
+          const timer = setTimeout(() => { replyDueTimers.delete(shop.id); pollRemoteReplies(shop.sellerId).catch(() => {}); }, Math.max(20, reply.retryAt - Date.now()));
+          timer?.unref?.(); replyDueTimers.set(shop.id, timer);
+        }
+        if (replyPollAgain.delete(shop.id)) Promise.resolve().then(() => pollRemoteReplies(shop.sellerId)).catch(() => {});
+      }
     }));
     if (changed && !activeModal && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) render();
   }
@@ -3933,7 +3946,7 @@ ${esc(renderedStmt)}
         <div class="panel-header"><div class="panel-title">运行计划</div><button class="btn" data-action="common.automation.polishNow">立即擦亮在售商品</button></div>
         <div class="form-grid-2">
           <div class="form-row"><label for="auto-polish-time">每日擦亮时间（北京时间）</label><input class="field-input" type="time" id="auto-polish-time" value="${esc(a.autoPolishCron || '09:00')}" /></div>
-          <div class="form-row"><label for="auto-reply-cooldown">同一会话回复间隔（秒）</label><input class="field-input" type="number" id="auto-reply-cooldown" min="0" max="3600" value="${Number(a.autoReplyCooldownSec ?? 30)}" /></div>
+          <div class="form-row"><label for="auto-reply-cooldown">同一会话回复间隔（秒）</label><input class="field-input" type="number" id="auto-reply-cooldown" min="0" max="3600" value="${Number(a.autoReplyCooldownSec ?? 3)}" /></div>
         </div>
         <div class="task-checks">
           <label class="inline-check"><input type="checkbox" id="auto-polish-enabled" ${a.autoPolishConfigured && a.autoPolishEnabled ? 'checked' : ''}/> 每日定时擦亮</label>
@@ -4138,7 +4151,7 @@ ${esc(renderedStmt)}
             </div>
           </div>
           <p class="field-note">保持应用运行并连接闲鱼聊天后，回复才会发送。回复间隔内的新消息会延后处理。${!p.xianyuItemId ? '此商品尚无平台商品编号，需先同步关联商品。' : ''}</p>
-          <p class="field-note" role="status">该店铺最近回复状态：${esc(replyState?.detail || '保存设置后开始检查买家新消息')}。${replyState?.lastSentAt ? ` 最近成功：${esc(replyState.lastSentAt)}。` : ''}${replyState?.lastError ? ` 最近错误：${esc(replyState.lastError)}。` : ''}</p>
+          <p class="field-note" role="status">该店铺最近回复状态：${esc(replyState?.detail || '保存设置后开始检查买家新消息')}。${replyState?.lastSentAt ? ` 最近成功：${esc(replyState.lastSentAt)}。` : ''}${Number.isFinite(replyState?.lastReplyLatencyMs) ? ` 最近回复耗时：${(replyState.lastReplyLatencyMs / 1000).toFixed(1)} 秒。` : ''}${replyState?.lastError ? ` 最近错误：${esc(replyState.lastError)}。` : ''}</p>
           ${blocked ? '<label class="inline-check"><input type="checkbox" id="reply-enable-live"> 同时开启闲鱼自动回复总开关</label>' : ''}
           <p class="form-error" id="product-template-error" role="alert" hidden></p>
           <div class="modal-foot">
@@ -5967,6 +5980,10 @@ ${esc(renderedStmt)}
     }
   };
 
+  Platform?.onImUpdate?.(({ sellerId }) => {
+    pollRemoteReplies(sellerId).catch(() => {});
+    pollRemoteOrdersAndAutoDeliver().catch(() => {});
+  });
   render();
   if (typeof setTimeout === 'function' && !window.__XIANBAO_TEST_MODE__) {
     setTimeout(() => {
@@ -5975,7 +5992,7 @@ ${esc(renderedStmt)}
     setTimeout(() => { pollRemoteReplies().catch(() => {}); }, 250);
   }
   if (typeof setInterval === 'function' && typeof window !== 'undefined' && window.navigator && !window.__XIANBAO_TEST_MODE__ && !window.__XIANBAO_NATIVE_SCHEDULER__) {
-    const replyTimer = setInterval(() => { pollRemoteReplies().catch(() => {}); }, 3000);
+    const replyTimer = setInterval(() => { pollRemoteReplies().catch(() => {}); }, 2000);
     if (replyTimer && typeof replyTimer.unref === 'function') replyTimer.unref();
     const bgTimer = setInterval(() => {
       pollRemoteOrdersAndAutoDeliver().catch(() => {});

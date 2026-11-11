@@ -487,10 +487,33 @@ THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH RE
   function createClient(options) {
     let socket, connecting, connected = false, owner = '', cookies = '', reason = '', authExpired = false;
     let reconnectAt = 0, failures = 0, historyAt = 0, historyRetryAt = 0, historyLimits = 0, historyBusy;
-    let lastHeartbeat = 0, eventVersion = 0, regTimer, pulseTimer, disposed = false;
+    let lastHeartbeat = 0, eventVersion = 0, regTimer, pulseTimer, disposed = false, notifyPending = false;
+    let syncRecovery, syncRetryAt = 0, syncRecoveries = 0, syncError = '', pushReceived = 0, lastPushAt = 0, decodeErrors = 0;
     const pending = new Map(), conversations = new Map(), incoming = new Map(), changed = new Map(), contextBusy = new Map();
     const now = options.now || Date.now;
     const remember = (map, key, value, cap = 500) => { map.delete(key); map.set(key, value); while (map.size > cap) map.delete(map.keys().next().value); };
+    function notify() {
+      if (notifyPending || disposed) return;
+      notifyPending = true;
+      Promise.resolve().then(() => {
+        notifyPending = false;
+        if (!disposed) { try { options.onUpdate?.({ sellerId: options.sellerId, eventVersion }); } catch (_) {} }
+      });
+    }
+    async function recoverSync() {
+      if (syncRecovery || now() < syncRetryAt) return syncRecovery;
+      syncRetryAt = now() + 30000;
+      syncRecovery = (async () => {
+        try {
+          const state = await rpc('/r/SyncStatus/getState', [{ topic: 'sync' }]);
+          if (Number(state.code) !== 200 || !state.body) throw new Error('同步状态暂不可用');
+          const ack = await rpc('/r/SyncStatus/ackDiff', [state.body]);
+          if (Number(ack.code) !== 200) throw new Error('同步状态确认失败');
+          syncRecoveries++; syncError = '';
+        } catch (error) { syncError = error.message; }
+      })();
+      try { return await syncRecovery; } finally { syncRecovery = null; }
+    }
     function send(frame) { socket.send(JSON.stringify(frame)); }
     function rememberConversation(raw, dirty = false) {
       const c = normalizeConversation(raw); const sc = c?.singleChatUserConversation?.singleChatConversation;
@@ -501,7 +524,10 @@ THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH RE
       const updated = !previous || signature(previous) !== signature(c);
       remember(conversations, key, c);
       if (dirty && (dirty === 'push' || updated)) { eventVersion++; remember(changed, key, { version: eventVersion, source: dirty, conversation: c }); }
-      const message = buyerText(c, owner); if (message) remember(incoming, message.id, message, 500);
+      const message = buyerText(c, owner);
+      const fresh = message && !incoming.has(message.id);
+      if (fresh) remember(incoming, message.id, { ...message, receivedAt: now(), transport: dirty === 'push' ? 'push' : 'history' }, 500);
+      if (fresh || (dirty === 'push' && updated)) notify();
       return c;
     }
     function rpc(lwp, body, timeout = 7500) {
@@ -544,13 +570,16 @@ THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH RE
         try { send({ code: 200, headers: { mid: frame.headers?.mid, ...(frame.headers?.sid ? { sid: frame.headers.sid } : {}) }, body: {} }); } catch (_) {}
         if (frame.lwp === '/push/kickout') { reason = '聊天连接被其他客户端替换，正在重连'; socket?.close(); return; }
         if (!['/s/sync', '/s/sync_failover', '/s/para'].includes(frame.lwp)) return;
+        lastPushAt = now();
+        if ([1, 2].includes(Number(frame.body?.syncExtraType?.type))) recoverSync().catch(() => {});
         const rows = frame.body?.syncPushPackage?.data || [];
         for (const row of rows.slice(0, 500)) {
           if (Number(row.objectType) !== 40000) continue;
+          pushReceived++;
           try {
             const data = typeof row.data === 'object' && !(row.data instanceof Uint8Array) ? row.data : MessagePack.decode(bytes(row.data), { useBigInt64: true });
             receiveMessage(data).catch(() => {});
-          } catch (_) { reason = '收到暂不支持的消息格式，连接保持在线'; }
+          } catch (_) { decodeErrors++; reason = '收到暂不支持的消息格式，连接保持在线'; }
         }
         return;
       }
@@ -621,7 +650,8 @@ THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH RE
     function snapshot() {
       return { connected, ownerId: owner, cookies, authExpired, reason, incomingMessages: [...incoming.values()],
         conversations: [...conversations.values()], changed: [...changed.values()], eventVersion,
-        historyLimited: historyLimits > 0, historyRetryAt, historyAt };
+        historyLimited: historyLimits > 0, historyRetryAt, historyAt,
+        diagnostics: { pushReceived, lastPushAt, decodeErrors, syncRecoveries, syncError } };
     }
     async function refreshHistory() {
       if (!connected || now() < historyRetryAt || now() - historyAt < 60000) return snapshot();
@@ -1903,6 +1933,8 @@ THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH RE
   }
 
   const imClients = new Map();
+  const imListeners = new Set();
+  function onImUpdate(listener) { imListeners.add(listener); return () => imListeners.delete(listener); }
   function getImClient(cookies, sellerId) {
     const map = parseCookieString(cookies), uid = xianyuUid(sellerId || map.unb);
     if (!Im || !uid || !cookies || typeof WebSocket === 'undefined') return null;
@@ -1912,7 +1944,8 @@ THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH RE
     if (!entry) {
       entry = { fingerprint, cookies, orderSeen: new Map(), orderCursor: 0, orderPollAt: 0 };
       const appKey = '444e9908a51d1cb236a27862abc769c9', deviceId = `${map.cna || 'xianbao001'}-${uid}`;
-      entry.client = Im.createClient({ WebSocket, sellerId: uid, appKey, deviceId, getToken: async () => {
+      entry.client = Im.createClient({ WebSocket, sellerId: uid, appKey, deviceId,
+        onUpdate: event => { for (const listener of imListeners) { try { listener(event); } catch (_) {} } }, getToken: async () => {
         const token = await callMtopApi({ platform: 'xianyu', api: 'mtop.taobao.idlemessage.pc.login.token',
           version: '1.0', method: 'POST', data: { appKey, deviceId }, cookies: entry.cookies });
         entry.cookies = token.cookies || entry.cookies;
@@ -1933,7 +1966,7 @@ THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH RE
     const snap = entry.client.snapshot();
     const rawConvs = (options.conversations || snap.conversations).slice(); rawConvs._regUid = snap.ownerId;
     return { rawConvs, connected: snap.connected, updatedCookies: entry.cookies, incomingMessages: snap.incomingMessages,
-      reason: snap.reason, authExpired: snap.authExpired, eventVersion: snap.eventVersion,
+      reason: snap.reason, authExpired: snap.authExpired, eventVersion: snap.eventVersion, diagnostics: snap.diagnostics,
       historyLimited: snap.historyLimited, retryAt: snap.historyRetryAt };
   }
 
@@ -1951,7 +1984,7 @@ THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH RE
       ok: connection.connected, connected: connection.connected,
       regUid: String(rawConvs._regUid || ''), incomingMessages, cookies: updatedCookies,
       reason: connection.reason, authExpired: connection.authExpired,
-      historyLimited: connection.historyLimited, retryAt: connection.retryAt, eventVersion: connection.eventVersion
+      historyLimited: connection.historyLimited, retryAt: connection.retryAt, eventVersion: connection.eventVersion, diagnostics: connection.diagnostics
     };
     const orders = [];
     const refunds = [];
@@ -2250,7 +2283,7 @@ THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH RE
     return { imConnected: Boolean(result.connected && matches), authenticatedUserId: owner,
       cookies: matches ? result.cookies : shop.cookies, incomingMessages: matches ? result.incomingMessages || [] : [],
       authorizationVerified: matches ? true : undefined, authExpired: Boolean(result.authExpired),
-      eventVersion: result.eventVersion || 0, historyLimited: Boolean(result.historyLimited), retryAt: result.retryAt || 0,
+      eventVersion: result.eventVersion || 0, diagnostics: result.diagnostics, historyLimited: Boolean(result.historyLimited), retryAt: result.retryAt || 0,
       reason: owner && !matches ? '聊天账号与店铺不一致，请更新授权' : result.reason || (matches ? '' : '聊天未连接，正在重试') };
   }
 
@@ -2980,6 +3013,7 @@ THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH RE
     callMtopApi,
     fetchXianyuImOrdersAndSessions,
     fetchShopMessages,
+    onImUpdate,
     fetchShopOrders,
     closeImConnections,
     pruneImConnections,
@@ -3008,7 +3042,7 @@ THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH RE
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  const APP_VERSION = '2.5.10';
+  const APP_VERSION = '2.5.11';
   const APP_NAME = '闲宝自动管家';
   function normalizeStock(value) {
     if (typeof value !== 'number' && (typeof value !== 'string' || !/^\d+$/.test(value.trim()))) return null;
@@ -3237,7 +3271,7 @@ THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH RE
       autoAgreeUnshippedRefund: true,
       blockRiskBuyerDelivery: true,
       autoReplyEnabled: true,
-      autoReplyCooldownSec: 30,
+      autoReplyCooldownSec: 3,
       autoRateOnComplete: true,
       autoFreeShipping: true,
       githubRepo: 'yigeshiren971-dev/xianbao-auto-butler',
@@ -6530,6 +6564,7 @@ THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH RE
     async function replies(shop, remote, since) {
       const state = readState();
       const a = state.common.automation;
+      if (remote.diagnostics) replyStatus(shop, { diagnostics: remote.diagnostics });
       if (!remote.imConnected || shop.platform === 'taobao' || !shop.cookies) {
         replyStatus(shop, { connected: false, status: remote.rateLimited ? 'rate_limited' : 'disconnected',
           retryAt: remote.retryAt || 0, detail: remote.reason || '闲鱼聊天未连接，等待重连' });
@@ -6550,7 +6585,7 @@ THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH RE
       for (const id of Object.keys(cooldown)) if (cooldown[id] < now - 86400000) delete cooldown[id];
       for (const id of Object.keys(attempts)) if (attempts[id].at < now - 86400000) delete attempts[id];
       replyStatus(shop, { connected: true, status: 'waiting', detail: '聊天已连接，等待买家新文字消息', received: (remote.incomingMessages || []).length });
-      const delay = Math.max(0, Number(a.autoReplyCooldownSec ?? 30)) * 1000;
+      const delay = Math.max(0, Number(a.autoReplyCooldownSec ?? 3)) * 1000;
       for (const msg of [...(remote.incomingMessages || [])].sort((x, y) => x.createdAt - y.createdAt)) {
         if (!msg.id || !msg.sessionId || !msg.buyerUserId || !String(msg.text || '').trim() ||
             String(shop.sellerId) !== String(msg.sellerUserId) || !Number.isFinite(msg.createdAt) ||
@@ -6592,11 +6627,11 @@ THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH RE
         const blockedKey = shop.id + ':' + Engine.fnv1aHex(match.reply);
         if (blockedTemplates[blockedKey]) { pendingReplies.delete(id); continue; }
         if (cooldown[entry.room] != null && clock() - cooldown[entry.room] < delay) {
-          replyStatus(shop, { status: 'scheduled', detail: '已匹配模板，等待会话回复间隔后发送', productId: product?.id });
+          replyStatus(shop, { status: 'scheduled', detail: '已匹配模板，等待会话回复间隔后发送', retryAt: cooldown[entry.room] + delay, productId: product?.id });
           continue;
         }
         if (attempts[id]?.nextAt > clock()) {
-          replyStatus(shop, { status: 'retrying', detail: '上次未发送成功，正在等待重试', lastError: attempts[id].reason });
+          replyStatus(shop, { status: 'retrying', detail: '上次未发送成功，正在等待重试', retryAt: attempts[id].nextAt, lastError: attempts[id].reason });
           continue;
         }
         const key = 'reply:' + entry.room;
@@ -6622,7 +6657,12 @@ THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH RE
           pendingReplies.delete(id); delete attempts[id];
           const rule = state.common.autoReplies.find(r => r.id === match.ruleId);
           if (rule) { rule.hitCount = (rule.hitCount || 0) + 1; rule.lastHitAt = stamp(); }
-          replyStatus(shop, { status: 'sent', detail: '平台已确认接收回复', lastSentAt: stamp(), lastError: '', productId: product?.id });
+          replyStatus(shop, { status: 'sent', detail: '平台已确认接收回复', lastSentAt: stamp(), lastError: '', retryAt: 0, productId: product?.id,
+            lastReplyLatencyMs: Math.max(0, clock() - entry.msg.createdAt),
+            lastReceiveDelayMs: Number.isFinite(entry.msg.receivedAt) ? Math.max(0, entry.msg.receivedAt - entry.msg.createdAt) : undefined,
+            lastProcessingDelayMs: Number.isFinite(entry.msg.receivedAt) ? Math.max(0, clock() - entry.msg.receivedAt) : undefined,
+            lastMessageTransport: entry.msg.transport || '',
+            lastPlatformMessageIds: (out.results || []).map(r => r.body?.messageId).filter(Boolean).map(String) });
           record(match.scenario || '自动回复', true, '平台已接收回复');
         } catch (err) {
           const reason = authError(err.message);
@@ -6737,6 +6777,7 @@ window.__XIANBAO_BRAND_ICON__ = "data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMTI4I
           if (!parsed.meta.activeSubView || (parsed.meta.activeView === 'overview' && parsed.meta.activeSubView === 'all')) parsed.meta.activeSubView = 'dashboard';
           if (parsed.common.automation) {
             parsed.common.automation.currentVersion = Engine.APP_VERSION;
+            if (parsed.common.automation.autoReplyCooldownSec == null) parsed.common.automation.autoReplyCooldownSec = 3;
           }
           const initTpl = Engine.createInitialState();
           if (!parsed.kami.categories) parsed.kami.categories = initTpl.kami.categories;
@@ -7539,12 +7580,15 @@ window.__XIANBAO_BRAND_ICON__ = "data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMTI4I
 
   let bgOrderPollBusy = false;
   const replyPollBusy = new Set();
-  async function pollRemoteReplies() {
+  const replyPollAgain = new Set();
+  const replyDueTimers = new Map();
+  async function pollRemoteReplies(onlySellerId) {
     if (!automation || !Platform?.fetchShopMessages || qrModalState.syncing) return;
     Platform.pruneImConnections?.(state.sales.shops);
     let changed = false;
     await Promise.allSettled(state.sales.shops.map(async shop => {
-      if (shop.platform === 'taobao' || !shop.cookies || replyPollBusy.has(shop.id)) return;
+      if (shop.platform === 'taobao' || !shop.cookies || (onlySellerId && String(shop.sellerId) !== String(onlySellerId))) return;
+      if (replyPollBusy.has(shop.id)) { if (onlySellerId) replyPollAgain.add(shop.id); return; }
       const a = state.common.automation;
       const snapshot = () => {
         const status = a.replyStatus?.[shop.id] || {};
@@ -7559,7 +7603,16 @@ window.__XIANBAO_BRAND_ICON__ = "data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMTI4I
       } catch (_) {
         shop.imConnected = false;
         await automation.replies(shop, { imConnected: false, reason: '消息检查失败，正在自动重连' }, replyStartedAt);
-      } finally { replyPollBusy.delete(shop.id); saveState(); changed = changed || previous !== snapshot(); }
+      } finally {
+        replyPollBusy.delete(shop.id); saveState(); changed = changed || previous !== snapshot();
+        clearTimeout(replyDueTimers.get(shop.id)); replyDueTimers.delete(shop.id);
+        const reply = a.replyStatus?.[shop.id];
+        if (['scheduled', 'retrying'].includes(reply?.status) && reply.retryAt > Date.now()) {
+          const timer = setTimeout(() => { replyDueTimers.delete(shop.id); pollRemoteReplies(shop.sellerId).catch(() => {}); }, Math.max(20, reply.retryAt - Date.now()));
+          timer?.unref?.(); replyDueTimers.set(shop.id, timer);
+        }
+        if (replyPollAgain.delete(shop.id)) Promise.resolve().then(() => pollRemoteReplies(shop.sellerId)).catch(() => {});
+      }
     }));
     if (changed && !activeModal && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) render();
   }
@@ -10641,7 +10694,7 @@ ${esc(renderedStmt)}
         <div class="panel-header"><div class="panel-title">运行计划</div><button class="btn" data-action="common.automation.polishNow">立即擦亮在售商品</button></div>
         <div class="form-grid-2">
           <div class="form-row"><label for="auto-polish-time">每日擦亮时间（北京时间）</label><input class="field-input" type="time" id="auto-polish-time" value="${esc(a.autoPolishCron || '09:00')}" /></div>
-          <div class="form-row"><label for="auto-reply-cooldown">同一会话回复间隔（秒）</label><input class="field-input" type="number" id="auto-reply-cooldown" min="0" max="3600" value="${Number(a.autoReplyCooldownSec ?? 30)}" /></div>
+          <div class="form-row"><label for="auto-reply-cooldown">同一会话回复间隔（秒）</label><input class="field-input" type="number" id="auto-reply-cooldown" min="0" max="3600" value="${Number(a.autoReplyCooldownSec ?? 3)}" /></div>
         </div>
         <div class="task-checks">
           <label class="inline-check"><input type="checkbox" id="auto-polish-enabled" ${a.autoPolishConfigured && a.autoPolishEnabled ? 'checked' : ''}/> 每日定时擦亮</label>
@@ -10846,7 +10899,7 @@ ${esc(renderedStmt)}
             </div>
           </div>
           <p class="field-note">保持应用运行并连接闲鱼聊天后，回复才会发送。回复间隔内的新消息会延后处理。${!p.xianyuItemId ? '此商品尚无平台商品编号，需先同步关联商品。' : ''}</p>
-          <p class="field-note" role="status">该店铺最近回复状态：${esc(replyState?.detail || '保存设置后开始检查买家新消息')}。${replyState?.lastSentAt ? ` 最近成功：${esc(replyState.lastSentAt)}。` : ''}${replyState?.lastError ? ` 最近错误：${esc(replyState.lastError)}。` : ''}</p>
+          <p class="field-note" role="status">该店铺最近回复状态：${esc(replyState?.detail || '保存设置后开始检查买家新消息')}。${replyState?.lastSentAt ? ` 最近成功：${esc(replyState.lastSentAt)}。` : ''}${Number.isFinite(replyState?.lastReplyLatencyMs) ? ` 最近回复耗时：${(replyState.lastReplyLatencyMs / 1000).toFixed(1)} 秒。` : ''}${replyState?.lastError ? ` 最近错误：${esc(replyState.lastError)}。` : ''}</p>
           ${blocked ? '<label class="inline-check"><input type="checkbox" id="reply-enable-live"> 同时开启闲鱼自动回复总开关</label>' : ''}
           <p class="form-error" id="product-template-error" role="alert" hidden></p>
           <div class="modal-foot">
@@ -12675,6 +12728,10 @@ ${esc(renderedStmt)}
     }
   };
 
+  Platform?.onImUpdate?.(({ sellerId }) => {
+    pollRemoteReplies(sellerId).catch(() => {});
+    pollRemoteOrdersAndAutoDeliver().catch(() => {});
+  });
   render();
   if (typeof setTimeout === 'function' && !window.__XIANBAO_TEST_MODE__) {
     setTimeout(() => {
@@ -12683,7 +12740,7 @@ ${esc(renderedStmt)}
     setTimeout(() => { pollRemoteReplies().catch(() => {}); }, 250);
   }
   if (typeof setInterval === 'function' && typeof window !== 'undefined' && window.navigator && !window.__XIANBAO_TEST_MODE__ && !window.__XIANBAO_NATIVE_SCHEDULER__) {
-    const replyTimer = setInterval(() => { pollRemoteReplies().catch(() => {}); }, 3000);
+    const replyTimer = setInterval(() => { pollRemoteReplies().catch(() => {}); }, 2000);
     if (replyTimer && typeof replyTimer.unref === 'function') replyTimer.unref();
     const bgTimer = setInterval(() => {
       pollRemoteOrdersAndAutoDeliver().catch(() => {});

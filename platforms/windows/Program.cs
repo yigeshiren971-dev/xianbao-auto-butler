@@ -8,6 +8,11 @@ using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
+using System.Runtime.InteropServices;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging;
 
 namespace XianBaoAutoButler
 {
@@ -19,54 +24,79 @@ namespace XianBaoAutoButler
             AllowAutoRedirect = false
         });
 
-        private static void Main(string[] args)
+        private static async Task<int> Main(string[] args)
         {
-            string appData = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "XianBaoAutoButler"
-            );
+            string appData = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "XianBaoAutoButler");
             Directory.CreateDirectory(appData);
-
-            string htmlContent = LoadEmbeddedHtml();
-            int port = 18991;
-            string url = $"http://127.0.0.1:{port}/";
-
-            using var listener = new HttpListener();
-            listener.Prefixes.Add(url);
-            listener.Start();
-
-            LaunchAppWindow(url);
-
-            while (listener.IsListening)
+            try
             {
-                try
+                if (args.Length == 2 && args[0] == "--diagnostics")
                 {
-                    var ctx = listener.GetContext();
-                    if (ctx.Request.HttpMethod == "POST" && ctx.Request.Url != null && ctx.Request.Url.AbsolutePath == "/api/platform/proxy")
-                    {
-                        HandlePlatformProxy(ctx);
-                        continue;
-                    }
-                    byte[] buf = Encoding.UTF8.GetBytes(htmlContent);
-                    ctx.Response.ContentType = "text/html; charset=utf-8";
-                    ctx.Response.ContentLength64 = buf.Length;
-                    ctx.Response.OutputStream.Write(buf, 0, buf.Length);
-                    ctx.Response.OutputStream.Close();
+                    string coreClr = Process.GetCurrentProcess().Modules.Cast<ProcessModule>()
+                        .FirstOrDefault(m => string.Equals(m.ModuleName, "coreclr.dll", StringComparison.OrdinalIgnoreCase))?.FileName ?? "";
+                    await File.WriteAllTextAsync(args[1], JsonSerializer.Serialize(new {
+                        product = "XianBaoAutoButler", version = AppVersion, framework = RuntimeInformation.FrameworkDescription,
+                        architecture = RuntimeInformation.ProcessArchitecture.ToString(), integratedRuntime = coreClr.Length == 0,
+                        runtimeModule = coreClr.Length == 0 ? Environment.ProcessPath : coreClr
+                    }));
+                    return 0;
                 }
-                catch
-                {
-                    break;
-                }
+                bool headless = args.Contains("--headless");
+                int port = 18991;
+                int portIndex = Array.IndexOf(args, "--port");
+                if (portIndex >= 0 && (portIndex + 1 >= args.Length || !int.TryParse(args[portIndex + 1], out port) || port < 1024 || port > 65535))
+                    throw new ArgumentException("本机端口无效");
+                string url = $"http://127.0.0.1:{port}/";
+                if (!headless && await IsAlreadyRunning(url)) { LaunchAppWindow(url); return 0; }
+
+                var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions {
+                    Args = Array.Empty<string>(), ContentRootPath = AppContext.BaseDirectory
+                });
+                builder.Logging.ClearProviders();
+                builder.WebHost.UseKestrel(options => options.Listen(IPAddress.Loopback, port));
+                var app = builder.Build();
+                string html = LoadEmbeddedHtml();
+                app.MapGet("/", () => Results.Content(html, "text/html; charset=utf-8"));
+                app.MapGet("/health", () => Results.Json(new { product = "XianBaoAutoButler", version = AppVersion }));
+                app.MapPost("/api/platform/proxy", HandlePlatformProxy);
+                await app.StartAsync();
+                if (!headless) LaunchAppWindow(url);
+                await app.WaitForShutdownAsync();
+                return 0;
+            }
+            catch (Exception error)
+            {
+                await File.WriteAllTextAsync(Path.Combine(appData, "startup-error.log"), error.ToString());
+                if (!args.Contains("--headless") && OperatingSystem.IsWindows())
+                    MessageBoxW(IntPtr.Zero, "闲宝自动管家启动失败：" + error.Message + "\n请关闭已运行的旧版后重试。", "闲宝自动管家", 0x10);
+                return 1;
             }
         }
 
-        private static void HandlePlatformProxy(HttpListenerContext ctx)
+        private static string AppVersion => Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "";
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int MessageBoxW(IntPtr window, string text, string caption, uint type);
+
+        private static async Task<bool> IsAlreadyRunning(string url)
+        {
+            try {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                string body = await ProxyClient.GetStringAsync(url + "health", timeout.Token);
+                using var json = JsonDocument.Parse(body);
+                return json.RootElement.GetProperty("product").GetString() == "XianBaoAutoButler";
+            } catch { return false; }
+        }
+
+        private static async Task HandlePlatformProxy(HttpContext ctx)
         {
             try
             {
-                using var sr = new StreamReader(ctx.Request.InputStream, Encoding.UTF8);
-                string raw = sr.ReadToEnd();
-                using var doc = JsonDocument.Parse(raw);
+                // The proxy is private to this loopback workbench, including when another website is open.
+                string origin = ctx.Request.Headers.Origin.ToString();
+                if (origin.Length != 0 && origin != $"http://127.0.0.1:{ctx.Connection.LocalPort}") {
+                    ctx.Response.StatusCode = 403; return;
+                }
+                using var doc = await JsonDocument.ParseAsync(ctx.Request.Body);
                 var root = doc.RootElement;
                 string targetUrl = root.TryGetProperty("url", out var uProp) ? (uProp.GetString() ?? "") : "";
                 string method = root.TryGetProperty("method", out var mProp) ? (mProp.GetString() ?? "GET") : "GET";
@@ -115,7 +145,8 @@ namespace XianBaoAutoButler
                         reqMsg.Content = new StringContent(currentBody, Encoding.UTF8, contentType);
                     }
                     using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(publicListing ? 8 : 90));
-                    resp = ProxyClient.SendAsync(reqMsg, timeout.Token).GetAwaiter().GetResult();
+                    resp?.Dispose();
+                    resp = await ProxyClient.SendAsync(reqMsg, timeout.Token);
                     if (!publicListing && resp.Headers.TryGetValues("Set-Cookie", out var scVals))
                     {
                         cookies.AddRange(scVals);
@@ -131,7 +162,7 @@ namespace XianBaoAutoButler
                         currentBody = "";
                         continue;
                     }
-                    respText = resp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+                    respText = await resp.Content.ReadAsStringAsync(timeout.Token);
                     break;
                 }
 
@@ -144,20 +175,14 @@ namespace XianBaoAutoButler
                     setCookies = cookies,
                     text = respText
                 });
-                byte[] outBytes = Encoding.UTF8.GetBytes(outJson);
+                resp?.Dispose();
                 ctx.Response.ContentType = "application/json; charset=utf-8";
-                ctx.Response.ContentLength64 = outBytes.Length;
-                ctx.Response.OutputStream.Write(outBytes, 0, outBytes.Length);
-                ctx.Response.OutputStream.Close();
+                await ctx.Response.WriteAsync(outJson);
             }
             catch (Exception ex)
             {
-                byte[] errBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { proxied = true, ok = false, error = ex.Message }));
                 ctx.Response.StatusCode = 500;
-                ctx.Response.ContentType = "application/json; charset=utf-8";
-                ctx.Response.ContentLength64 = errBytes.Length;
-                ctx.Response.OutputStream.Write(errBytes, 0, errBytes.Length);
-                ctx.Response.OutputStream.Close();
+                await ctx.Response.WriteAsJsonAsync(new { proxied = true, ok = false, error = ex.Message });
             }
         }
 

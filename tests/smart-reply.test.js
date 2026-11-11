@@ -204,3 +204,21 @@ test('history throttling backs off while the authenticated live channel stays co
   assert.equal(reads, 2, 'order sync reuses the same conversation result');
   p.closeImConnections();
 });
+
+test('the default interval is three seconds and latency records separate receiving from processing', async () => {
+  const { state, shop } = setup(); delete state.common.automation.autoReplyCooldownSec;
+  let now = time; const sent = [];
+  const runner = createRunner({ Engine, readState: () => state, persist() {}, clock: () => now,
+    Platform: { sendBuyerMessage: async (_s, m) => { sent.push(m.id); return { ok: true, results: [{ body: { messageId: 'platform-' + m.id } }] }; } } });
+  await runner.replies(shop, remote({ ...message('first'), receivedAt: time, transport: 'push' }), time - 100);
+  now += 1000;
+  await runner.replies(shop, remote({ ...message('second', now - 100), receivedAt: now, transport: 'push' }), time - 100);
+  assert.deepEqual(sent, ['first']);
+  assert.equal(state.common.automation.replyStatus.shop.retryAt, time + 3000);
+  now += 2000; await runner.replies(shop, remote(), time - 100);
+  assert.deepEqual(sent, ['first', 'second']);
+  const status = state.common.automation.replyStatus.shop;
+  assert.equal(status.lastReceiveDelayMs, 100); assert.equal(status.lastProcessingDelayMs, 2000);
+  assert.equal(status.lastReplyLatencyMs, 2100); assert.equal(status.lastMessageTransport, 'push');
+  assert.deepEqual(status.lastPlatformMessageIds, ['platform-second']);
+});
