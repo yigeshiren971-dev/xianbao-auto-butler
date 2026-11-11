@@ -1,29 +1,29 @@
 {
   "appName": "闲宝自动管家",
   "bundleId": "pro.xianbao.butler",
-  "version": "2.5.9",
-  "publishedAt": "2026-11-11T04:50:03.396Z",
+  "version": "2.5.10",
+  "publishedAt": "2026-11-11T06:18:29.773Z",
   "repository": "https://github.com/yigeshiren971-dev/xianbao-auto-butler",
   "packages": {
     "macos": {
-      "path": "dist/releases/macos/XianBao-Auto-Butler-2.5.9-macOS-arm64.dmg",
-      "sizeBytes": 1301904,
-      "sha256": "c6431a1e08958673ccf5ec39dbd4568b4d7d58c64fb86b597a4161d2712a7009"
+      "path": "dist/releases/macos/XianBao-Auto-Butler-2.5.10-macOS-arm64.dmg",
+      "sizeBytes": 1320154,
+      "sha256": "4318ab99982c6796e529cf3d5f2eeec3ee018b28b845d1b6f0446b286bfbc7b8"
     },
     "windowsSetup": {
-      "path": "dist/releases/windows/XianBao-Auto-Butler-2.5.9-Windows-x64-Setup.exe",
-      "sizeBytes": 970249,
-      "sha256": "b4a78f7b5db0d6dc49e1cc8c7615d077cc0b03829dbd0278b7d9a445fd2c105d"
+      "path": "dist/releases/windows/XianBao-Auto-Butler-2.5.10-Windows-x64-Setup.exe",
+      "sizeBytes": 1004553,
+      "sha256": "b5c716df6c5315cf41f833a1e2e617724d505aeb343473404f4bcc13aff7bc9e"
     },
     "windowsPortable": {
-      "path": "dist/releases/windows/XianBao-Auto-Butler-2.5.9-Windows-x64-Portable.zip",
-      "sizeBytes": 509400,
-      "sha256": "8710f5ffa651e04c12dcbe0816c1f0cbd2366c104885c63f7cace2396a80eb55"
+      "path": "dist/releases/windows/XianBao-Auto-Butler-2.5.10-Windows-x64-Portable.zip",
+      "sizeBytes": 531281,
+      "sha256": "ee30959656c2fa58735bf41e0bc254bce5e8034d5bb716d0c9e7f8670708423e"
     },
     "androidApk": {
-      "path": "dist/releases/android/XianBao-Auto-Butler-2.5.9-Android.apk",
-      "sizeBytes": 191637,
-      "sha256": "df8d56e48a3f4a8173150572d0144a86e070339322fad6f81faffc0dac050b99"
+      "path": "dist/releases/android/XianBao-Auto-Butler-2.5.10-Android.apk",
+      "sizeBytes": 202036,
+      "sha256": "39092d50b6d2e4065bcba73d7a0593b316c4827c9838435c2f8a2de4cb6fbe63"
     },
     "iosIpa": {
       "exists": false

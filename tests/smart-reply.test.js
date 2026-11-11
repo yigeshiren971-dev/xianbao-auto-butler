@@ -2,7 +2,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const vm = require('node:vm');
+const loadPlatform = require('./load-platform.cjs');
 const Engine = require('../src/core/engine');
 const { createRunner } = require('../src/core/automation');
 const { replyResumeSince } = require('../src/core/automation');
@@ -41,7 +41,7 @@ function conversation(sender = '32', type = 1) {
 
 test('browser decoding accepts actual custom-text frames and ignores seller messages and system cards', () => {
   const context = { module: { exports: {} }, atob, TextDecoder, Uint8Array };
-  vm.runInNewContext(source, context);
+  loadPlatform(source, context);
   const read = context.module.exports.readXianyuIncomingMessages;
   const result = read([conversation(), conversation('121'), conversation('32', 14)], '121');
   assert.equal(result.length, 1); assert.equal(result[0].text, '你好😀');
@@ -142,8 +142,9 @@ test('the fast receive-to-send path confirms the platform acknowledgement and se
   const context = { module: { exports: {} }, URLSearchParams, WebSocket: Socket, setTimeout, clearTimeout, atob, btoa, TextEncoder, TextDecoder,
     fetch: async url => { apiCalls.push(new URL(url).pathname.split('/')[2]); return { ok: true, status: 200,
       text: async () => JSON.stringify({ ret: ['SUCCESS'], data: { accessToken: 'test-token' } }) }; } };
-  vm.runInNewContext(source, context);
+  loadPlatform(source, context);
   const platform = context.module.exports;
+  await platform.fetchShopMessages(shop); await new Promise(setImmediate);
   const first = await platform.fetchShopMessages(shop);
   assert.equal(first.imConnected, true); assert.equal(first.incomingMessages.length, 1);
   const runner = createRunner({ Engine, Platform: platform, readState: () => state, persist() {}, clock: () => time });
@@ -166,10 +167,11 @@ test('the fast receive-to-send path confirms the platform acknowledgement and se
   acknowledgement = 'missing';
   const missing = await platform.sendBuyerMessage(shop, message('missing'), template.content);
   assert.equal(missing.ok, false); assert.equal(missing.uncertain, true);
+  platform.closeImConnections();
   assert.equal(missing.retryable, false, 'an envelope success without a message ID must not be reported as delivered');
 });
 
-test('conversation reads share a cache and honor platform rate-limit backoff instead of reporting a false connection', async () => {
+test('history throttling backs off while the authenticated live channel stays connected', async () => {
   const { shop } = setup(); let now = time, limited = true, reads = 0;
   class TestDate extends Date { static now() { return now; } }
   class Socket {
@@ -190,13 +192,15 @@ test('conversation reads share a cache and honor platform rate-limit backoff ins
   }
   const context = { module: { exports: {} }, Date: TestDate, URLSearchParams, WebSocket: Socket, setTimeout, clearTimeout, atob, TextDecoder,
     fetch: async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ ret: ['SUCCESS'], data: { accessToken: 'test-token' } }) }) };
-  vm.runInNewContext(source, context); const p = context.module.exports;
+  loadPlatform(source, context); const p = context.module.exports;
+  await p.fetchShopMessages(shop); await new Promise(setImmediate);
   const first = await p.fetchShopMessages(shop);
-  assert.equal(first.imConnected, false); assert.equal(first.rateLimited, true); assert.match(first.reason, /暂停/);
+  assert.equal(first.imConnected, true); assert.equal(first.historyLimited, true); assert.equal(first.reason, '');
   assert.equal(first.authenticatedUserId, shop.sellerId, 'read throttling does not erase a verified registration owner');
   now += 30000; await p.fetchShopMessages(shop); assert.equal(reads, 1, 'no new network read during backoff');
   now += 31000; limited = false;
   const next = await p.fetchShopMessages(shop); assert.equal(next.imConnected, true); assert.equal(reads, 2);
   await p.fetchXianyuImOrdersAndSessions(shop.cookies, shop.sellerId);
   assert.equal(reads, 2, 'order sync reuses the same conversation result');
+  p.closeImConnections();
 });

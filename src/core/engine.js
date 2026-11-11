@@ -7,7 +7,7 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  const APP_VERSION = '2.5.9';
+  const APP_VERSION = '2.5.10';
   const APP_NAME = '闲宝自动管家';
   function normalizeStock(value) {
     if (typeof value !== 'number' && (typeof value !== 'string' || !/^\d+$/.test(value.trim()))) return null;
@@ -79,7 +79,8 @@
     if (profile.identityVerified === false) {
       if (!shop.identityUid || shop.identityUid !== String(shop.sellerId || '')) clearUnverifiedShopName(shop);
       shop.identitySyncError = profile.authorizationMismatch ? '授权账号不匹配，请重新扫码'
-        : profile.authorizationVerified === false ? '昵称核验未完成，请更新授权后同步' : '平台暂未返回可核验的店铺昵称';
+        : profile.authorizationExpired ? '登录已失效，请重新扫码'
+        : shop.identityUid === String(shop.sellerId || '') ? '' : '平台暂未返回可核验的店铺昵称';
       return;
     }
     const title = publicShopName(shop, profile.platformShopName, profile.shopName);
@@ -1064,6 +1065,25 @@
     };
   }
 
+  function updateShopConnection(shop, profile = {}) {
+    const owner = String(profile.authenticatedUserId || '');
+    const mismatch = Boolean(profile.authorizationMismatch || (owner && owner !== String(shop.sellerId)));
+    if (profile.authorizationExpired || profile.authExpired) {
+      shop.authStatus = 'expired'; shop.online = false; shop.imConnected = false;
+      shop.identitySyncError = '登录已失效，请重新扫码'; return;
+    }
+    if (mismatch) {
+      shop.authStatus = 'mismatch'; shop.online = false; shop.imConnected = false;
+      shop.identitySyncError = '授权账号不匹配，请重新扫码'; return;
+    }
+    if (profile.authorizationVerified === true && (!owner || owner === String(shop.sellerId))) {
+      shop.authStatus = 'authorized'; shop.online = true;
+      shop.authorizationUid = String(shop.sellerId); shop.authorizationVerifiedAt = nowIso();
+      if (shop.identityUid === String(shop.sellerId)) shop.identitySyncError = '';
+    } else if (!shop.authStatus) { shop.authStatus = 'unverified'; shop.online = false; }
+    if (profile.imConnected != null) shop.imConnected = Boolean(profile.imConnected);
+  }
+
   function syncSingleShopState(state, shop, payload = {}) {
     if (!shop) return { ok: false, error: '店铺不存在' };
     const profile = payload.remoteProfile || {};
@@ -1076,9 +1096,7 @@
     }
     const platform = shop.platform === 'taobao' ? 'taobao' : 'xianyu';
     shop.platform = platform;
-    shop.authStatus = profile.authorizationMismatch ? 'mismatch' : profile.authorizationVerified === false ? 'unverified'
-      : profile.authorizationVerified === true ? 'authorized' : (shop.authStatus || 'authorized');
-    shop.online = shop.authStatus === 'authorized';
+    updateShopConnection(shop, profile);
     shop.lastSyncAt = nowIso();
     shop.syncCount = (shop.syncCount || 0) + 1;
 
@@ -1627,6 +1645,13 @@
         if (payload.appKey != null) s.appKey = String(payload.appKey).trim();
         if (payload.appSecret != null) s.appSecret = String(payload.appSecret).trim();
         return { ok: true, shop: s };
+      }
+      case 'shop.connection.update': {
+        const shop = state.sales.shops.find(s => s.id === payload.id);
+        if (!shop) return { ok: false, error: '店铺不存在' };
+        updateShopConnection(shop, payload);
+        if (payload.cookies && shop.authStatus === 'authorized' && String(payload.authenticatedUserId) === String(shop.sellerId)) shop.cookies = String(payload.cookies);
+        return { ok: true, shop };
       }
       case 'shop.sync': {
         if (!payload.id || payload.id === 'ALL') {

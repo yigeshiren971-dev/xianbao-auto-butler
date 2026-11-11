@@ -833,12 +833,11 @@
   const replyPollBusy = new Set();
   async function pollRemoteReplies() {
     if (!automation || !Platform?.fetchShopMessages || qrModalState.syncing) return;
+    Platform.pruneImConnections?.(state.sales.shops);
     let changed = false;
     await Promise.allSettled(state.sales.shops.map(async shop => {
       if (shop.platform === 'taobao' || !shop.cookies || replyPollBusy.has(shop.id)) return;
       const a = state.common.automation;
-      if (a.autoReplyEnabled === false || (!a.replyLiveConfigured && !state.sales.products.some(p => p.shopId === shop.id &&
-          (p.smartReply?.bargainTemplateId || p.smartReply?.offlineTemplateId)))) return;
       const snapshot = () => {
         const status = a.replyStatus?.[shop.id] || {};
         return JSON.stringify([shop.imConnected, shop.authStatus, status.status, status.detail, status.lastSentAt, status.lastError]);
@@ -847,11 +846,7 @@
       replyPollBusy.add(shop.id);
       try {
         const remote = await Platform.fetchShopMessages(shop);
-        shop.imConnected = Boolean(remote.imConnected);
-        if (remote.authenticatedUserId && String(remote.authenticatedUserId) !== String(shop.sellerId)) {
-          shop.authStatus = 'mismatch'; shop.online = false;
-          shop.identitySyncError = '授权账号不匹配，请重新扫码';
-        } else if (remote.imConnected && remote.cookies) shop.cookies = remote.cookies;
+        Engine.dispatch(state, 'shop.connection.update', { id: shop.id, ...remote });
         await automation.replies(shop, remote, replyResumePoints.get(shop.id) ?? replyStartedAt);
       } catch (_) {
         shop.imConnected = false;
@@ -861,13 +856,13 @@
     if (changed && !activeModal && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) render();
   }
 
-  async function pollRemoteOrdersAndAutoDeliver() {
-    if (bgOrderPollBusy || !Platform || qrModalState.syncing || state.sales.shops.length === 0) return;
-    bgOrderPollBusy = true;
+  let lastCatalogCheck = 0;
+  let catalogSyncBusy = false;
+  async function refreshShopCatalogs() {
+    if (catalogSyncBusy) return;
+    catalogSyncBusy = true;
+    const seenShops = new Set();
     try {
-      let changed = false;
-      let deliveredCount = 0;
-      const seenShops = new Set();
       for (const shop of [...state.sales.shops]) {
         if (!shop.cookies) continue;
         const identity = (shop.platform || 'xianyu') + ':' + (shop.sellerId || shop.id);
@@ -890,16 +885,41 @@
             remoteOrders: ownerMatches ? remote.remoteOrders : [], remoteRefunds: ownerMatches ? remote.remoteRefunds : []
           });
           if (ownerMatches) {
-            deliveredCount += await pushAutoDeliveredOrders(shop, synced.autoDeliveredList);
+            await pushAutoDeliveredOrders(shop, synced.autoDeliveredList);
             saveState();
             await automation?.confirmations(shop, remote.remoteOrders);
             await automation?.restock(shop);
           }
           const shopChanged = previous !== snapshot();
           if (shopChanged && !ownerMatches) saveState();
-          changed = changed || shopChanged;
         } catch (_) {}
       }
+    } finally {
+      catalogSyncBusy = false; saveState();
+      if (!activeModal && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) render();
+    }
+  }
+
+  async function pollRemoteOrdersAndAutoDeliver() {
+    if (bgOrderPollBusy || !Platform || qrModalState.syncing || state.sales.shops.length === 0) return;
+    bgOrderPollBusy = true;
+    try {
+      let changed = false;
+      let deliveredCount = 0;
+      const full = Date.now() - lastCatalogCheck >= 5 * 60000;
+      if (full) lastCatalogCheck = Date.now();
+      await Promise.allSettled([...state.sales.shops].map(async shop => {
+        if (!shop.cookies) return;
+        try {
+          const remote = Platform.fetchShopOrders ? await Platform.fetchShopOrders(shop) : await Platform.fetchShopRemoteData(shop);
+          Engine.dispatch(state, 'shop.connection.update', { id: shop.id, ...remote, ...remote.remoteProfile });
+          const synced = Engine.dispatch(state, 'shop.sync', { id: shop.id, ...remote });
+          deliveredCount += await pushAutoDeliveredOrders(shop, synced.autoDeliveredList);
+          await automation?.confirmations(shop, remote.remoteOrders);
+          saveState(); changed = changed || Boolean(remote.remoteOrders?.length || remote.remoteRefunds?.length);
+        } catch (_) {}
+      }));
+      if (full) refreshShopCatalogs().catch(() => {});
       if (changed) {
         if (deliveredCount) statusNotice = `平台已接收 ${deliveredCount} 笔自动发货`;
         const tag = document.activeElement?.tagName;

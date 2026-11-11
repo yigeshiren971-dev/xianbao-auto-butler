@@ -410,13 +410,254 @@ img { max-width: 100%; }
 <body>
   <div id="app"></div>
   <script>
+/* @msgpack/msgpack — Copyright 2019 The MessagePack Community.
+
+Permission to use, copy, modify, and/or distribute this software for any purpose with or without fee is hereby granted, provided that the above copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+!function(e,t){"object"==typeof exports&&"object"==typeof module?module.exports=t():"function"==typeof define&&define.amd?define([],t):"object"==typeof exports?exports.MessagePack=t():e.MessagePack=t()}(this,()=>(()=>{"use strict";var e={d:(t,i)=>{for(var s in i)e.o(i,s)&&!e.o(t,s)&&Object.defineProperty(t,s,{enumerable:!0,get:i[s]})},o:(e,t)=>Object.prototype.hasOwnProperty.call(e,t),r:e=>{"undefined"!=typeof Symbol&&Symbol.toStringTag&&Object.defineProperty(e,Symbol.toStringTag,{value:"Module"}),Object.defineProperty(e,"__esModule",{value:!0})}},t={};e.r(t),e.d(t,{DecodeError:()=>o,Decoder:()=>D,EXT_TIMESTAMP:()=>d,Encoder:()=>b,ExtData:()=>r,ExtensionCodec:()=>m,decode:()=>F,decodeArrayStream:()=>j,decodeAsync:()=>$,decodeMulti:()=>C,decodeMultiStream:()=>R,decodeTimestampExtension:()=>g,decodeTimestampToTimeSpec:()=>p,encode:()=>B,encodeDateToTimeSpec:()=>y,encodeTimeSpecToTimestamp:()=>l,encodeTimestampExtension:()=>w});const i=new TextEncoder;function s(e,t,i){let s=t;const n=s+i,r=[];let o="";for(;s<n;){const t=e[s++];if(128&t)if(192==(224&t)){const i=63&e[s++];r.push((31&t)<<6|i)}else if(224==(240&t)){const i=63&e[s++],n=63&e[s++];r.push((31&t)<<12|i<<6|n)}else if(240==(248&t)){let i=(7&t)<<18|(63&e[s++])<<12|(63&e[s++])<<6|63&e[s++];i>65535&&(i-=65536,r.push(i>>>10&1023|55296),i=56320|1023&i),r.push(i)}else r.push(t);else r.push(t);r.length>=4096&&(o+=String.fromCharCode(...r),r.length=0)}return r.length>0&&(o+=String.fromCharCode(...r)),o}const n=new TextDecoder;class r{constructor(e,t){this.type=e,this.data=t}}class o extends Error{constructor(e){super(e);const t=Object.create(o.prototype);Object.setPrototypeOf(this,t),Object.defineProperty(this,"name",{configurable:!0,enumerable:!1,value:o.name})}}const h=4294967295;function a(e,t,i){const s=Math.floor(i/4294967296),n=i;e.setUint32(t,s),e.setUint32(t+4,n)}function c(e,t){return 4294967296*e.getInt32(t)+e.getUint32(t+4)}const d=-1,f=4294967295,u=17179869183;function l({sec:e,nsec:t}){if(e>=0&&t>=0&&e<=u){if(0===t&&e<=f){const t=new Uint8Array(4);return new DataView(t.buffer).setUint32(0,e),t}{const i=e/4294967296,s=4294967295&e,n=new Uint8Array(8),r=new DataView(n.buffer);return r.setUint32(0,t<<2|3&i),r.setUint32(4,s),n}}{const i=new Uint8Array(12),s=new DataView(i.buffer);return s.setUint32(0,t),a(s,4,e),i}}function y(e){const t=e.getTime(),i=Math.floor(t/1e3),s=1e6*(t-1e3*i),n=Math.floor(s/1e9);return{sec:i+n,nsec:s-1e9*n}}function w(e){return e instanceof Date?l(y(e)):null}function p(e){const t=new DataView(e.buffer,e.byteOffset,e.byteLength);switch(e.byteLength){case 4:return{sec:t.getUint32(0),nsec:0};case 8:{const e=t.getUint32(0);return{sec:4294967296*(3&e)+t.getUint32(4),nsec:e>>>2}}case 12:return{sec:c(t,4),nsec:t.getUint32(0)};default:throw new o(`Unrecognized data size for timestamp (expected 4, 8, or 12): ${e.length}`)}}function g(e){const t=p(e);return new Date(1e3*t.sec+t.nsec/1e6)}const U={type:d,encode:w,decode:g};class m{constructor(){this.builtInEncoders=[],this.builtInDecoders=[],this.encoders=[],this.decoders=[],this.register(U)}register({type:e,encode:t,decode:i}){if(e>=0)this.encoders[e]=t,this.decoders[e]=i;else{const s=-1-e;this.builtInEncoders[s]=t,this.builtInDecoders[s]=i}}tryToEncode(e,t){for(let i=0;i<this.builtInEncoders.length;i++){const s=this.builtInEncoders[i];if(null!=s){const n=s(e,t);if(null!=n)return new r(-1-i,n)}}for(let i=0;i<this.encoders.length;i++){const s=this.encoders[i];if(null!=s){const n=s(e,t);if(null!=n)return new r(i,n)}}return e instanceof r?e:null}decode(e,t,i){const s=t<0?this.builtInDecoders[-1-t]:this.decoders[t];return s?s(e,t,i):new r(t,e)}}function x(e){return e instanceof Uint8Array?e:ArrayBuffer.isView(e)?new Uint8Array(e.buffer,e.byteOffset,e.byteLength):function(e){return e instanceof ArrayBuffer||"undefined"!=typeof SharedArrayBuffer&&e instanceof SharedArrayBuffer}(e)?new Uint8Array(e):Uint8Array.from(e)}m.defaultCodec=new m;class b{constructor(e){this.entered=!1,this.extensionCodec=e?.extensionCodec??m.defaultCodec,this.context=e?.context,this.useBigInt64=e?.useBigInt64??!1,this.maxDepth=e?.maxDepth??100,this.initialBufferSize=e?.initialBufferSize??2048,this.sortKeys=e?.sortKeys??!1,this.forceFloat32=e?.forceFloat32??!1,this.ignoreUndefined=e?.ignoreUndefined??!1,this.forceIntegerToFloat=e?.forceIntegerToFloat??!1,this.pos=0,this.view=new DataView(new ArrayBuffer(this.initialBufferSize)),this.bytes=new Uint8Array(this.view.buffer)}clone(){return new b({extensionCodec:this.extensionCodec,context:this.context,useBigInt64:this.useBigInt64,maxDepth:this.maxDepth,initialBufferSize:this.initialBufferSize,sortKeys:this.sortKeys,forceFloat32:this.forceFloat32,ignoreUndefined:this.ignoreUndefined,forceIntegerToFloat:this.forceIntegerToFloat})}reinitializeState(){this.pos=0}encodeSharedRef(e){if(this.entered)return this.clone().encodeSharedRef(e);try{return this.entered=!0,this.reinitializeState(),this.doEncode(e,1),this.bytes.subarray(0,this.pos)}finally{this.entered=!1}}encode(e){if(this.entered)return this.clone().encode(e);try{return this.entered=!0,this.reinitializeState(),this.doEncode(e,1),this.bytes.slice(0,this.pos)}finally{this.entered=!1}}doEncode(e,t){if(t>this.maxDepth)throw new Error(`Too deep objects in depth ${t}`);null==e?this.encodeNil():"boolean"==typeof e?this.encodeBoolean(e):"number"==typeof e?this.forceIntegerToFloat?this.encodeNumberAsFloat(e):this.encodeNumber(e):"string"==typeof e?this.encodeString(e):this.useBigInt64&&"bigint"==typeof e?this.encodeBigInt64(e):this.encodeObject(e,t)}ensureBufferSizeToWrite(e){const t=this.pos+e;this.view.byteLength<t&&this.resizeBuffer(2*t)}resizeBuffer(e){const t=new ArrayBuffer(e),i=new Uint8Array(t),s=new DataView(t);i.set(this.bytes),this.view=s,this.bytes=i}encodeNil(){this.writeU8(192)}encodeBoolean(e){!1===e?this.writeU8(194):this.writeU8(195)}encodeNumber(e){!this.forceIntegerToFloat&&Number.isSafeInteger(e)?e>=0?e<128?this.writeU8(e):e<256?(this.writeU8(204),this.writeU8(e)):e<65536?(this.writeU8(205),this.writeU16(e)):e<4294967296?(this.writeU8(206),this.writeU32(e)):this.useBigInt64?this.encodeNumberAsFloat(e):(this.writeU8(207),this.writeU64(e)):e>=-32?this.writeU8(224|e+32):e>=-128?(this.writeU8(208),this.writeI8(e)):e>=-32768?(this.writeU8(209),this.writeI16(e)):e>=-2147483648?(this.writeU8(210),this.writeI32(e)):this.useBigInt64?this.encodeNumberAsFloat(e):(this.writeU8(211),this.writeI64(e)):this.encodeNumberAsFloat(e)}encodeNumberAsFloat(e){this.forceFloat32?(this.writeU8(202),this.writeF32(e)):(this.writeU8(203),this.writeF64(e))}encodeBigInt64(e){e>=BigInt(0)?(this.writeU8(207),this.writeBigUint64(e)):(this.writeU8(211),this.writeBigInt64(e))}writeStringHeader(e){if(e<32)this.writeU8(160+e);else if(e<256)this.writeU8(217),this.writeU8(e);else if(e<65536)this.writeU8(218),this.writeU16(e);else{if(!(e<4294967296))throw new Error(`Too long string: ${e} bytes in UTF-8`);this.writeU8(219),this.writeU32(e)}}encodeString(e){const t=function(e){const t=e.length;let i=0,s=0;for(;s<t;){let n=e.charCodeAt(s++);if(4294967168&n)if(4294965248&n){if(n>=55296&&n<=56319&&s<t){const t=e.charCodeAt(s);56320==(64512&t)&&(++s,n=((1023&n)<<10)+(1023&t)+65536)}i+=4294901760&n?4:3}else i+=2;else i++}return i}(e);var s,n,r;this.ensureBufferSizeToWrite(5+t),this.writeStringHeader(t),s=e,n=this.bytes,r=this.pos,s.length>50?function(e,t,s){i.encodeInto(e,t.subarray(s))}(s,n,r):function(e,t,i){const s=e.length;let n=i,r=0;for(;r<s;){let i=e.charCodeAt(r++);if(4294967168&i){if(4294965248&i){if(i>=55296&&i<=56319&&r<s){const t=e.charCodeAt(r);56320==(64512&t)&&(++r,i=((1023&i)<<10)+(1023&t)+65536)}4294901760&i?(t[n++]=i>>18&7|240,t[n++]=i>>12&63|128,t[n++]=i>>6&63|128):(t[n++]=i>>12&15|224,t[n++]=i>>6&63|128)}else t[n++]=i>>6&31|192;t[n++]=63&i|128}else t[n++]=i}}(s,n,r),this.pos+=t}encodeObject(e,t){const i=this.extensionCodec.tryToEncode(e,this.context);if(null!=i)this.encodeExtension(i);else if(Array.isArray(e))this.encodeArray(e,t);else if(ArrayBuffer.isView(e))this.encodeBinary(e);else{if("object"!=typeof e)throw new Error(`Unrecognized object: ${Object.prototype.toString.apply(e)}`);this.encodeMap(e,t)}}encodeBinary(e){const t=e.byteLength;if(t<256)this.writeU8(196),this.writeU8(t);else if(t<65536)this.writeU8(197),this.writeU16(t);else{if(!(t<4294967296))throw new Error(`Too large binary: ${t}`);this.writeU8(198),this.writeU32(t)}const i=x(e);this.writeU8a(i)}encodeArray(e,t){const i=e.length;if(i<16)this.writeU8(144+i);else if(i<65536)this.writeU8(220),this.writeU16(i);else{if(!(i<4294967296))throw new Error(`Too large array: ${i}`);this.writeU8(221),this.writeU32(i)}for(const i of e)this.doEncode(i,t+1)}countWithoutUndefined(e,t){let i=0;for(const s of t)void 0!==e[s]&&i++;return i}encodeMap(e,t){const i=Object.keys(e);this.sortKeys&&i.sort();const s=this.ignoreUndefined?this.countWithoutUndefined(e,i):i.length;if(s<16)this.writeU8(128+s);else if(s<65536)this.writeU8(222),this.writeU16(s);else{if(!(s<4294967296))throw new Error(`Too large map object: ${s}`);this.writeU8(223),this.writeU32(s)}for(const s of i){const i=e[s];this.ignoreUndefined&&void 0===i||(this.encodeString(s),this.doEncode(i,t+1))}}encodeExtension(e){if("function"==typeof e.data){const t=e.data(this.pos+6),i=t.length;if(i>=4294967296)throw new Error(`Too large extension object: ${i}`);return this.writeU8(201),this.writeU32(i),this.writeI8(e.type),void this.writeU8a(t)}const t=e.data.length;if(1===t)this.writeU8(212);else if(2===t)this.writeU8(213);else if(4===t)this.writeU8(214);else if(8===t)this.writeU8(215);else if(16===t)this.writeU8(216);else if(t<256)this.writeU8(199),this.writeU8(t);else if(t<65536)this.writeU8(200),this.writeU16(t);else{if(!(t<4294967296))throw new Error(`Too large extension object: ${t}`);this.writeU8(201),this.writeU32(t)}this.writeI8(e.type),this.writeU8a(e.data)}writeU8(e){this.ensureBufferSizeToWrite(1),this.view.setUint8(this.pos,e),this.pos++}writeU8a(e){const t=e.length;this.ensureBufferSizeToWrite(t),this.bytes.set(e,this.pos),this.pos+=t}writeI8(e){this.ensureBufferSizeToWrite(1),this.view.setInt8(this.pos,e),this.pos++}writeU16(e){this.ensureBufferSizeToWrite(2),this.view.setUint16(this.pos,e),this.pos+=2}writeI16(e){this.ensureBufferSizeToWrite(2),this.view.setInt16(this.pos,e),this.pos+=2}writeU32(e){this.ensureBufferSizeToWrite(4),this.view.setUint32(this.pos,e),this.pos+=4}writeI32(e){this.ensureBufferSizeToWrite(4),this.view.setInt32(this.pos,e),this.pos+=4}writeF32(e){this.ensureBufferSizeToWrite(4),this.view.setFloat32(this.pos,e),this.pos+=4}writeF64(e){this.ensureBufferSizeToWrite(8),this.view.setFloat64(this.pos,e),this.pos+=8}writeU64(e){this.ensureBufferSizeToWrite(8),function(e,t,i){const s=i/4294967296,n=i;e.setUint32(t,s),e.setUint32(t+4,n)}(this.view,this.pos,e),this.pos+=8}writeI64(e){this.ensureBufferSizeToWrite(8),a(this.view,this.pos,e),this.pos+=8}writeBigUint64(e){this.ensureBufferSizeToWrite(8),this.view.setBigUint64(this.pos,e),this.pos+=8}writeBigInt64(e){this.ensureBufferSizeToWrite(8),this.view.setBigInt64(this.pos,e),this.pos+=8}}function B(e,t){return new b(t).encodeSharedRef(e)}function S(e){return`${e<0?"-":""}0x${Math.abs(e).toString(16).padStart(2,"0")}`}const I="array",E="map_key",A="map_value",v=e=>{if("string"==typeof e||"number"==typeof e)return e;throw new o("The type of key must be string or number but "+typeof e)};class k{constructor(){this.stack=[],this.stackHeadPosition=-1}get length(){return this.stackHeadPosition+1}top(){return this.stack[this.stackHeadPosition]}pushArrayState(e){const t=this.getUninitializedStateFromPool();t.type=I,t.position=0,t.size=e,t.array=new Array(e)}pushMapState(e){const t=this.getUninitializedStateFromPool();t.type=E,t.readCount=0,t.size=e,t.map={}}getUninitializedStateFromPool(){if(this.stackHeadPosition++,this.stackHeadPosition===this.stack.length){const e={type:void 0,size:0,array:void 0,position:0,readCount:0,map:void 0,key:null};this.stack.push(e)}return this.stack[this.stackHeadPosition]}release(e){if(this.stack[this.stackHeadPosition]!==e)throw new Error("Invalid stack state. Released state is not on top of the stack.");if(e.type===I){const t=e;t.size=0,t.array=void 0,t.position=0,t.type=void 0}if(e.type===E||e.type===A){const t=e;t.size=0,t.map=void 0,t.readCount=0,t.type=void 0}this.stackHeadPosition--}reset(){this.stack.length=0,this.stackHeadPosition=-1}}const T=new DataView(new ArrayBuffer(0)),L=new Uint8Array(T.buffer);try{T.getInt8(0)}catch(e){if(!(e instanceof RangeError))throw new Error("This module is not supported in the current JavaScript engine because DataView does not throw RangeError on out-of-bounds access")}const z=new RangeError("Insufficient data"),M=new class{constructor(e=16,t=16){this.hit=0,this.miss=0,this.maxKeyLength=e,this.maxLengthPerKey=t,this.caches=[];for(let e=0;e<this.maxKeyLength;e++)this.caches.push([])}canBeCached(e){return e>0&&e<=this.maxKeyLength}find(e,t,i){const s=this.caches[i-1];e:for(const n of s){const s=n.bytes;for(let n=0;n<i;n++)if(s[n]!==e[t+n])continue e;return n.str}return null}store(e,t){const i=this.caches[e.length-1],s={bytes:e,str:t};i.length>=this.maxLengthPerKey?i[Math.random()*i.length|0]=s:i.push(s)}decode(e,t,i){const n=this.find(e,t,i);if(null!=n)return this.hit++,n;this.miss++;const r=s(e,t,i),o=Uint8Array.prototype.slice.call(e,t,t+i);return this.store(o,r),r}};class D{constructor(e){this.totalPos=0,this.pos=0,this.view=T,this.bytes=L,this.headByte=-1,this.stack=new k,this.entered=!1,this.extensionCodec=e?.extensionCodec??m.defaultCodec,this.context=e?.context,this.useBigInt64=e?.useBigInt64??!1,this.rawStrings=e?.rawStrings??!1,this.maxStrLength=e?.maxStrLength??h,this.maxBinLength=e?.maxBinLength??h,this.maxArrayLength=e?.maxArrayLength??h,this.maxMapLength=e?.maxMapLength??h,this.maxExtLength=e?.maxExtLength??h,this.keyDecoder=void 0!==e?.keyDecoder?e.keyDecoder:M,this.mapKeyConverter=e?.mapKeyConverter??v}clone(){return new D({extensionCodec:this.extensionCodec,context:this.context,useBigInt64:this.useBigInt64,rawStrings:this.rawStrings,maxStrLength:this.maxStrLength,maxBinLength:this.maxBinLength,maxArrayLength:this.maxArrayLength,maxMapLength:this.maxMapLength,maxExtLength:this.maxExtLength,keyDecoder:this.keyDecoder})}reinitializeState(){this.totalPos=0,this.headByte=-1,this.stack.reset()}setBuffer(e){const t=x(e);this.bytes=t,this.view=new DataView(t.buffer,t.byteOffset,t.byteLength),this.pos=0}appendBuffer(e){if(-1!==this.headByte||this.hasRemaining(1)){const t=this.bytes.subarray(this.pos),i=x(e),s=new Uint8Array(t.length+i.length);s.set(t),s.set(i,t.length),this.setBuffer(s)}else this.setBuffer(e)}hasRemaining(e){return this.view.byteLength-this.pos>=e}createExtraByteError(e){const{view:t,pos:i}=this;return new RangeError(`Extra ${t.byteLength-i} of ${t.byteLength} byte(s) found at buffer[${e}]`)}decode(e){if(this.entered)return this.clone().decode(e);try{this.entered=!0,this.reinitializeState(),this.setBuffer(e);const t=this.doDecodeSync();if(this.hasRemaining(1))throw this.createExtraByteError(this.pos);return t}finally{this.entered=!1}}*decodeMulti(e){if(this.entered){const t=this.clone();return void(yield*t.decodeMulti(e))}try{for(this.entered=!0,this.reinitializeState(),this.setBuffer(e);this.hasRemaining(1);)yield this.doDecodeSync()}finally{this.entered=!1}}async decodeAsync(e){if(this.entered)return this.clone().decodeAsync(e);try{this.entered=!0;let t,i=!1;for await(const s of e){if(i)throw this.entered=!1,this.createExtraByteError(this.totalPos);this.appendBuffer(s);try{t=this.doDecodeSync(),i=!0}catch(e){if(!(e instanceof RangeError))throw e}this.totalPos+=this.pos}if(i){if(this.hasRemaining(1))throw this.createExtraByteError(this.totalPos);return t}const{headByte:s,pos:n,totalPos:r}=this;throw new RangeError(`Insufficient data in parsing ${S(s)} at ${r} (${n} in the current buffer)`)}finally{this.entered=!1}}decodeArrayStream(e){return this.decodeMultiAsync(e,!0)}decodeStream(e){return this.decodeMultiAsync(e,!1)}async*decodeMultiAsync(e,t){if(this.entered){const i=this.clone();return void(yield*i.decodeMultiAsync(e,t))}try{this.entered=!0;let i=t,s=-1;for await(const n of e){if(t&&0===s)throw this.createExtraByteError(this.totalPos);this.appendBuffer(n),i&&(s=this.readArraySize(),i=!1,this.complete());try{for(;yield this.doDecodeSync(),0!==--s;);}catch(e){if(!(e instanceof RangeError))throw e}this.totalPos+=this.pos}}finally{this.entered=!1}}doDecodeSync(){e:for(;;){const e=this.readHeadByte();let t;if(e>=224)t=e-256;else if(e<192)if(e<128)t=e;else if(e<144){const i=e-128;if(0!==i){this.pushMapState(i),this.complete();continue e}t={}}else if(e<160){const i=e-144;if(0!==i){this.pushArrayState(i),this.complete();continue e}t=[]}else{const i=e-160;t=this.decodeString(i,0)}else if(192===e)t=null;else if(194===e)t=!1;else if(195===e)t=!0;else if(202===e)t=this.readF32();else if(203===e)t=this.readF64();else if(204===e)t=this.readU8();else if(205===e)t=this.readU16();else if(206===e)t=this.readU32();else if(207===e)t=this.useBigInt64?this.readU64AsBigInt():this.readU64();else if(208===e)t=this.readI8();else if(209===e)t=this.readI16();else if(210===e)t=this.readI32();else if(211===e)t=this.useBigInt64?this.readI64AsBigInt():this.readI64();else if(217===e){const e=this.lookU8();t=this.decodeString(e,1)}else if(218===e){const e=this.lookU16();t=this.decodeString(e,2)}else if(219===e){const e=this.lookU32();t=this.decodeString(e,4)}else if(220===e){const e=this.readU16();if(0!==e){this.pushArrayState(e),this.complete();continue e}t=[]}else if(221===e){const e=this.readU32();if(0!==e){this.pushArrayState(e),this.complete();continue e}t=[]}else if(222===e){const e=this.readU16();if(0!==e){this.pushMapState(e),this.complete();continue e}t={}}else if(223===e){const e=this.readU32();if(0!==e){this.pushMapState(e),this.complete();continue e}t={}}else if(196===e){const e=this.lookU8();t=this.decodeBinary(e,1)}else if(197===e){const e=this.lookU16();t=this.decodeBinary(e,2)}else if(198===e){const e=this.lookU32();t=this.decodeBinary(e,4)}else if(212===e)t=this.decodeExtension(1,0);else if(213===e)t=this.decodeExtension(2,0);else if(214===e)t=this.decodeExtension(4,0);else if(215===e)t=this.decodeExtension(8,0);else if(216===e)t=this.decodeExtension(16,0);else if(199===e){const e=this.lookU8();t=this.decodeExtension(e,1)}else if(200===e){const e=this.lookU16();t=this.decodeExtension(e,2)}else{if(201!==e)throw new o(`Unrecognized type byte: ${S(e)}`);{const e=this.lookU32();t=this.decodeExtension(e,4)}}this.complete();const i=this.stack;for(;i.length>0;){const e=i.top();if(e.type===I){if(e.array[e.position]=t,e.position++,e.position!==e.size)continue e;t=e.array,i.release(e)}else{if(e.type===E){if("__proto__"===t)throw new o("The key __proto__ is not allowed");e.key=this.mapKeyConverter(t),e.type=A;continue e}if(e.map[e.key]=t,e.readCount++,e.readCount!==e.size){e.key=null,e.type=E;continue e}t=e.map,i.release(e)}}return t}}readHeadByte(){return-1===this.headByte&&(this.headByte=this.readU8()),this.headByte}complete(){this.headByte=-1}readArraySize(){const e=this.readHeadByte();switch(e){case 220:return this.readU16();case 221:return this.readU32();default:if(e<160)return e-144;throw new o(`Unrecognized array type byte: ${S(e)}`)}}pushMapState(e){if(e>this.maxMapLength)throw new o(`Max length exceeded: map length (${e}) > maxMapLengthLength (${this.maxMapLength})`);this.stack.pushMapState(e)}pushArrayState(e){if(e>this.maxArrayLength)throw new o(`Max length exceeded: array length (${e}) > maxArrayLength (${this.maxArrayLength})`);this.stack.pushArrayState(e)}decodeString(e,t){return!this.rawStrings||this.stateIsMapKey()?this.decodeUtf8String(e,t):this.decodeBinary(e,t)}decodeUtf8String(e,t){if(e>this.maxStrLength)throw new o(`Max length exceeded: UTF-8 byte length (${e}) > maxStrLength (${this.maxStrLength})`);if(this.bytes.byteLength<this.pos+t+e)throw z;const i=this.pos+t;let r;return r=this.stateIsMapKey()&&this.keyDecoder?.canBeCached(e)?this.keyDecoder.decode(this.bytes,i,e):function(e,t,i){return i>200?function(e,t,i){const s=e.subarray(t,t+i);return n.decode(s)}(e,t,i):s(e,t,i)}(this.bytes,i,e),this.pos+=t+e,r}stateIsMapKey(){return this.stack.length>0&&this.stack.top().type===E}decodeBinary(e,t){if(e>this.maxBinLength)throw new o(`Max length exceeded: bin length (${e}) > maxBinLength (${this.maxBinLength})`);if(!this.hasRemaining(e+t))throw z;const i=this.pos+t,s=this.bytes.subarray(i,i+e);return this.pos+=t+e,s}decodeExtension(e,t){if(e>this.maxExtLength)throw new o(`Max length exceeded: ext length (${e}) > maxExtLength (${this.maxExtLength})`);const i=this.view.getInt8(this.pos+t),s=this.decodeBinary(e,t+1);return this.extensionCodec.decode(s,i,this.context)}lookU8(){return this.view.getUint8(this.pos)}lookU16(){return this.view.getUint16(this.pos)}lookU32(){return this.view.getUint32(this.pos)}readU8(){const e=this.view.getUint8(this.pos);return this.pos++,e}readI8(){const e=this.view.getInt8(this.pos);return this.pos++,e}readU16(){const e=this.view.getUint16(this.pos);return this.pos+=2,e}readI16(){const e=this.view.getInt16(this.pos);return this.pos+=2,e}readU32(){const e=this.view.getUint32(this.pos);return this.pos+=4,e}readI32(){const e=this.view.getInt32(this.pos);return this.pos+=4,e}readU64(){const e=(t=this.view,i=this.pos,4294967296*t.getUint32(i)+t.getUint32(i+4));var t,i;return this.pos+=8,e}readI64(){const e=c(this.view,this.pos);return this.pos+=8,e}readU64AsBigInt(){const e=this.view.getBigUint64(this.pos);return this.pos+=8,e}readI64AsBigInt(){const e=this.view.getBigInt64(this.pos);return this.pos+=8,e}readF32(){const e=this.view.getFloat32(this.pos);return this.pos+=4,e}readF64(){const e=this.view.getFloat64(this.pos);return this.pos+=8,e}}function F(e,t){return new D(t).decode(e)}function C(e,t){return new D(t).decodeMulti(e)}function P(e){return null!=e[Symbol.asyncIterator]?e:async function*(e){const t=e.getReader();try{for(;;){const{done:e,value:i}=await t.read();if(e)return;yield i}}finally{t.releaseLock()}}(e)}async function $(e,t){const i=P(e);return new D(t).decodeAsync(i)}function j(e,t){const i=P(e);return new D(t).decodeArrayStream(i)}function R(e,t){const i=P(e);return new D(t).decodeStream(i)}return t})());
+//# sourceMappingURL=msgpack.min.js.map
+  </script>
+  <script>
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) module.exports = factory(require('@msgpack/msgpack'));
+  else root.XianBaoIm = factory(root.MessagePack);
+})(typeof self !== 'undefined' ? self : this, function (MessagePack) {
+  'use strict';
+  const uid = v => String(v || '').replace(/@goofish$/i, '');
+  const field = (v, name, n) => v?.[name] ?? v?.[n];
+  const mid = () => `${Math.floor(Math.random() * 9000000 + 1000000)} 0`;
+  const bytes = value => {
+    if (value instanceof Uint8Array) return value;
+    if (Array.isArray(value)) return Uint8Array.from(value);
+    return typeof Buffer !== 'undefined' ? new Uint8Array(Buffer.from(value, 'base64')) : Uint8Array.from(atob(value), c => c.charCodeAt(0));
+  };
+  function customData(value) {
+    try {
+      if (value && typeof value === 'object' && !(value instanceof Uint8Array)) return value;
+      if (typeof value === 'string' && /^[\s]*[\[{]/.test(value)) return JSON.parse(value);
+      return JSON.parse(new TextDecoder().decode(bytes(value)));
+    } catch (_) { return null; }
+  }
+  function normalizeMessage(value) {
+    const m = field(value, 'message', 1) || value;
+    const sender = field(m, 'sender', 1);
+    const content = field(m, 'content', 6) || {};
+    const custom = field(content, 'custom', 3);
+    const text = field(content, 'text', 2);
+    return {
+      msgStatus: field(value, 'msgStatus', 4),
+      message: {
+        sender: { uid: typeof sender === 'string' ? sender : field(sender, 'uid', 1) },
+        cid: String(field(m, 'cid', 2) || ''), messageId: String(field(m, 'messageId', 3) || ''), displayStyle: field(m, 'displayStyle', 4),
+        createAt: Number(field(m, 'createAt', 5) || 0), extension: field(m, 'extension', 10) || {},
+        content: { contentType: field(content, 'contentType', 1),
+          text: typeof text === 'string' ? { text } : { text: field(text, 'content', 1) ?? text?.text },
+          custom: custom && { type: field(custom, 'type', 4), data: field(custom, 'data', 5) } }
+      }
+    };
+  }
+  function normalizeConversation(value) {
+    const s = field(value, 'singleChatUserConversation', 2);
+    if (!s) return null;
+    const sc = field(s, 'singleChatConversation', 1) || s;
+    const last = field(s, 'lastMessage', 8);
+    return { type: 1, singleChatUserConversation: {
+      singleChatConversation: { cid: String(field(sc, 'cid', 1) || ''), createAt: Number(field(sc, 'createAt', 4) || 0), extension: field(sc, 'extension', 6) || {} },
+      joinTime: field(s, 'joinTime', 6), modifyTime: field(s, 'modifyTime', 7),
+      user_extension: field(s, 'user_extension', 9) || {}, lastMessage: last && normalizeMessage(last)
+    } };
+  }
+  function buyerText(conversation, owner) {
+    const s = conversation?.singleChatUserConversation, sc = s?.singleChatConversation, last = s?.lastMessage, m = last?.message;
+    const ext = sc?.extension || {}, buyer = uid(ext.extUserId), seller = uid(ext.itemSellerId);
+    const sender = uid(m?.sender?.uid || m?.sender?.userId || m?.senderId || (typeof m?.sender === 'string' ? m.sender : ''));
+    if (!owner || seller !== owner || !buyer || sender !== buyer || sender === owner || !ext.itemId || !m?.messageId ||
+        [0, 2, 3].includes(Number(last?.msgStatus)) || Number(m.displayStyle) === 2) return null;
+    let content = m.content || {};
+    if (Number(content.contentType) === 101 && Number(content.custom?.type) === 1) content = customData(content.custom.data) || {};
+    if (Number(content.contentType) !== 1) return null;
+    const text = typeof content.text === 'string' ? content.text : content.text?.text;
+    const stamp = Number(m.createAt);
+    if (!stamp || typeof text !== 'string' || !text.trim()) return null;
+    return { id: String(m.messageId), sessionId: uid(sc.cid), buyerUserId: buyer, sellerUserId: owner,
+      xianyuItemId: String(ext.itemId), createdAt: stamp < 1e12 ? stamp * 1000 : stamp, text };
+  }
+  function createClient(options) {
+    let socket, connecting, connected = false, owner = '', cookies = '', reason = '', authExpired = false;
+    let reconnectAt = 0, failures = 0, historyAt = 0, historyRetryAt = 0, historyLimits = 0, historyBusy;
+    let lastHeartbeat = 0, eventVersion = 0, regTimer, pulseTimer, disposed = false;
+    const pending = new Map(), conversations = new Map(), incoming = new Map(), changed = new Map(), contextBusy = new Map();
+    const now = options.now || Date.now;
+    const remember = (map, key, value, cap = 500) => { map.delete(key); map.set(key, value); while (map.size > cap) map.delete(map.keys().next().value); };
+    function send(frame) { socket.send(JSON.stringify(frame)); }
+    function rememberConversation(raw, dirty = false) {
+      const c = normalizeConversation(raw); const sc = c?.singleChatUserConversation?.singleChatConversation;
+      if (!sc?.cid || uid(sc.extension?.itemSellerId) !== owner) return null;
+      const key = uid(sc.cid), previous = conversations.get(key);
+      const signature = v => JSON.stringify([v?.singleChatUserConversation?.lastMessage?.message?.messageId,
+        v?.singleChatUserConversation?.user_extension, v?.singleChatUserConversation?.singleChatConversation?.extension]);
+      const updated = !previous || signature(previous) !== signature(c);
+      remember(conversations, key, c);
+      if (dirty && (dirty === 'push' || updated)) { eventVersion++; remember(changed, key, { version: eventVersion, source: dirty, conversation: c }); }
+      const message = buyerText(c, owner); if (message) remember(incoming, message.id, message, 500);
+      return c;
+    }
+    function rpc(lwp, body, timeout = 7500) {
+      if (!connected) return Promise.reject(Object.assign(new Error('消息连接未就绪'), { submitted: false }));
+      return new Promise((resolve, reject) => {
+        const id = mid(); const timer = setTimeout(() => { pending.delete(id); reject(Object.assign(new Error('平台响应超时'), { submitted: true })); }, timeout);
+        timer.unref?.(); pending.set(id, { resolve, reject, timer });
+        try { send({ lwp, headers: { mid: id }, body }); }
+        catch (_) { clearTimeout(timer); pending.delete(id); reject(Object.assign(new Error('连接中断'), { submitted: false })); }
+      });
+    }
+    async function resolveContext(cid) {
+      const key = uid(cid);
+      if (conversations.has(key)) return conversations.get(key);
+      if (contextBusy.has(key)) return contextBusy.get(key);
+      const task = (async () => {
+        try {
+          const res = await rpc('/r/Conversation/getByCids', [[String(cid).includes('@') ? cid : `${cid}@goofish`]]);
+          const body = res.body;
+          const list = Array.isArray(body) ? body : body?.userConvs || body?.conversations || body?.userConversations || [];
+          if (Number(res.code) === 200) for (const c of list) rememberConversation(c);
+        } catch (_) {}
+        return conversations.get(key);
+      })();
+      contextBusy.set(key, task); try { return await task; } finally { contextBusy.delete(key); }
+    }
+    async function receiveMessage(raw) {
+      const last = normalizeMessage(raw), m = last.message;
+      if (!m.cid || !m.messageId) return;
+      const existing = await resolveContext(m.cid);
+      if (!existing) return;
+      const sc = existing.singleChatUserConversation.singleChatConversation;
+      // Message extensions cannot override the verified room owner or item association.
+      const c = { type: 1, singleChatUserConversation: { ...existing.singleChatUserConversation,
+        singleChatConversation: { ...sc, extension: { ...sc.extension } }, lastMessage: last } };
+      rememberConversation(c, 'push');
+    }
+    function receive(frame) {
+      if (frame.lwp?.startsWith('/s/') || frame.lwp?.startsWith('/push/')) {
+        try { send({ code: 200, headers: { mid: frame.headers?.mid, ...(frame.headers?.sid ? { sid: frame.headers.sid } : {}) }, body: {} }); } catch (_) {}
+        if (frame.lwp === '/push/kickout') { reason = '聊天连接被其他客户端替换，正在重连'; socket?.close(); return; }
+        if (!['/s/sync', '/s/sync_failover', '/s/para'].includes(frame.lwp)) return;
+        const rows = frame.body?.syncPushPackage?.data || [];
+        for (const row of rows.slice(0, 500)) {
+          if (Number(row.objectType) !== 40000) continue;
+          try {
+            const data = typeof row.data === 'object' && !(row.data instanceof Uint8Array) ? row.data : MessagePack.decode(bytes(row.data), { useBigInt64: true });
+            receiveMessage(data).catch(() => {});
+          } catch (_) { reason = '收到暂不支持的消息格式，连接保持在线'; }
+        }
+        return;
+      }
+      const p = pending.get(frame.headers?.mid);
+      if (p) { pending.delete(frame.headers.mid); clearTimeout(p.timer); p.resolve(frame); }
+    }
+    function tick() {
+      if (!connected || now() - lastHeartbeat < 15000) return;
+      lastHeartbeat = now();
+      rpc('/!', undefined, 10000).catch(() => { try { socket?.close(); } catch (_) {} });
+    }
+    async function ensureConnected() {
+      if (disposed) return snapshot();
+      tick();
+      if (connected) return snapshot();
+      if (connecting) return connecting;
+      if (now() < reconnectAt) return snapshot();
+      connecting = (async () => {
+        try {
+          const token = await options.getToken();
+          if (disposed) return snapshot();
+          cookies = token.cookies || cookies;
+          if (!token.ok || !token.accessToken) {
+            authExpired = Boolean(token.authExpired); reason = authExpired ? '登录已失效，请重新扫码授权' : '获取聊天凭证失败，正在重试';
+            failures++; reconnectAt = now() + Math.min(60000, 5000 * 2 ** Math.min(failures, 4)); return snapshot();
+          }
+          authExpired = false;
+          await new Promise(resolve => {
+            let finished = false, ended = false;
+            const finish = () => { if (finished) return; finished = true; clearTimeout(regTimer); resolve(); };
+            const ws = socket = new options.WebSocket('wss://wss-goofish.dingtalk.com:443'), regMid = mid();
+            regTimer = setTimeout(() => { reason = '聊天连接超时，正在重连'; ws.close(); finish(); }, 8000); regTimer.unref?.();
+            ws.addEventListener('open', () => { try { send({ lwp: '/reg', headers: {
+              'cache-header': 'app-key token ua wv', 'app-key': options.appKey, token: token.accessToken,
+              ua: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36',
+              dt: 'j', wv: 'im:3,au:3,sy:6', sync: '0,0;0;0;', did: options.deviceId, mid: regMid
+            } }); } catch (_) { ws.close(); finish(); } });
+            ws.addEventListener('message', event => {
+              if (socket !== ws) return;
+              try {
+                const frame = JSON.parse(String(event.data));
+                if (frame.headers?.mid === regMid) {
+                  owner = uid(frame.headers?.['reg-uid']);
+                  connected = Number(frame.code) === 200 && owner === uid(options.sellerId);
+                  reason = owner && owner !== uid(options.sellerId) ? '聊天账号与店铺不一致，请重新扫码' : connected ? '' : '聊天注册失败，正在重试';
+                  if (connected) {
+                    failures = 0; reconnectAt = 0; lastHeartbeat = now();
+                    clearInterval(pulseTimer); pulseTimer = setInterval(tick, 5000); pulseTimer.unref?.();
+                  } else ws.close();
+                  finish();
+                } else receive(frame);
+              } catch (_) {}
+            });
+            const disconnected = () => {
+              if (socket !== ws || ended) return;
+              ended = true; connected = false; clearInterval(pulseTimer);
+              for (const p of pending.values()) { clearTimeout(p.timer); p.reject(Object.assign(new Error('连接中断'), { submitted: true })); } pending.clear();
+              failures++; reconnectAt = now() + Math.min(60000, 2000 * 2 ** Math.min(failures, 4));
+              if (!reason) reason = '消息连接已断开，正在自动重连'; finish();
+            };
+            ws.addEventListener('close', disconnected); ws.addEventListener('error', () => { try { ws.close(); } catch (_) {} disconnected(); });
+          });
+        } catch (_) { connected = false; reason = '聊天连接失败，正在重试'; reconnectAt = now() + 10000; }
+        return snapshot();
+      })();
+      try { return await connecting; } finally { connecting = null; }
+    }
+    function snapshot() {
+      return { connected, ownerId: owner, cookies, authExpired, reason, incomingMessages: [...incoming.values()],
+        conversations: [...conversations.values()], changed: [...changed.values()], eventVersion,
+        historyLimited: historyLimits > 0, historyRetryAt, historyAt };
+    }
+    async function refreshHistory() {
+      if (!connected || now() < historyRetryAt || now() - historyAt < 60000) return snapshot();
+      if (historyBusy) return historyBusy;
+      historyBusy = (async () => {
+        try {
+          const res = await rpc('/r/Conversation/listNewestPagination', [Number.MAX_SAFE_INTEGER, 50]);
+          if (Number(res.code) === 200 && Array.isArray(res.body?.userConvs)) {
+            for (const c of res.body.userConvs) rememberConversation(c, 'history');
+            historyAt = now(); historyRetryAt = now() + 60000; historyLimits = 0;
+          } else {
+            const limited = String(res.body?.code) === '400600001' || /flow.?control|throttl/i.test(String(res.body?.reason));
+            historyLimits = limited ? historyLimits + 1 : 0;
+            historyRetryAt = now() + (limited ? Math.min(300000, 60000 * 2 ** Math.min(historyLimits - 1, 3)) : 30000);
+          }
+        } catch (_) { historyRetryAt = now() + 30000; }
+        return snapshot();
+      })();
+      try { return await historyBusy; } finally { historyBusy = null; }
+    }
+    return { ensureConnected, snapshot, refreshHistory, rpc, tick,
+      close() { disposed = true; connected = false; clearInterval(pulseTimer); clearTimeout(regTimer); try { socket?.close(); } catch (_) {} },
+      seedConversations(list) { for (const c of list) rememberConversation(c); } };
+  }
+  return { createClient, normalizeMessage, normalizeConversation, buyerText };
+});
+
+  </script>
+  <script>
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) {
-    module.exports = factory();
+    module.exports = factory(typeof require === 'function' ? require('./xianyu-im') : globalThis.XianBaoIm);
   } else {
-    root.XianBaoPlatform = factory();
+    root.XianBaoPlatform = factory(root.XianBaoIm);
   }
-})(typeof self !== 'undefined' ? self : this, function () {
+})(typeof self !== 'undefined' ? self : this, function (Im) {
   'use strict';
 
   // ============================================================================
@@ -1661,156 +1902,39 @@ img { max-width: 100%; }
     });
   }
 
-  const imOperations = new Map();
-  const imConversationCache = new Map();
-  function queueImOperation(cookies, sellerId, operation) {
-    const key = xianyuUid(sellerId || parseCookieString(cookies).unb) || md5Hex(cookies);
-    const previous = imOperations.get(key) || Promise.resolve();
-    const result = previous.catch(() => {}).then(operation);
-    const tail = result.catch(() => {});
-    imOperations.set(key, tail);
-    return result.finally(() => { if (imOperations.get(key) === tail) imOperations.delete(key); });
+  const imClients = new Map();
+  function getImClient(cookies, sellerId) {
+    const map = parseCookieString(cookies), uid = xianyuUid(sellerId || map.unb);
+    if (!Im || !uid || !cookies || typeof WebSocket === 'undefined') return null;
+    const fingerprint = md5Hex(map.cookie2 || map.sgcookie || cookies);
+    let entry = imClients.get(uid);
+    if (entry && entry.fingerprint !== fingerprint) { entry.client.close(); imClients.delete(uid); entry = null; }
+    if (!entry) {
+      entry = { fingerprint, cookies, orderSeen: new Map(), orderCursor: 0, orderPollAt: 0 };
+      const appKey = '444e9908a51d1cb236a27862abc769c9', deviceId = `${map.cna || 'xianbao001'}-${uid}`;
+      entry.client = Im.createClient({ WebSocket, sellerId: uid, appKey, deviceId, getToken: async () => {
+        const token = await callMtopApi({ platform: 'xianyu', api: 'mtop.taobao.idlemessage.pc.login.token',
+          version: '1.0', method: 'POST', data: { appKey, deviceId }, cookies: entry.cookies });
+        entry.cookies = token.cookies || entry.cookies;
+        return { ok: token.ok, accessToken: token.data?.accessToken, cookies: entry.cookies,
+          authExpired: (token.ret || []).some(r => /SESSION_EXPIRED|LOGIN_EXPIRED|USER_NOT_LOGIN|SESSION_INVALID/i.test(String(r))) };
+      } });
+      imClients.set(uid, entry);
+    } else entry.cookies = cookies;
+    return entry;
   }
 
   async function readXianyuConversations(cookies, sellerId, options = {}) {
-    return queueImOperation(cookies, sellerId, async () => {
-      const WsCtor = (typeof WebSocket !== 'undefined' && WebSocket) || (typeof global !== 'undefined' && global.WebSocket);
-      if (!WsCtor || !cookies) return { ok: false, orders: [], sessions: [] };
-
-      const map = parseCookieString(cookies);
-      const cna = map.cna || 'xianbao001';
-      const uid = String(sellerId || map.unb || '');
-      const cacheKey = uid + ':' + md5Hex(map.cookie2 || map.sgcookie || cookies);
-      const cached = imConversationCache.get(cacheKey) || { until: 0, limitCount: 0, historyAt: 0 };
-      cached.needHistory = cached.needHistory || !options.messagesOnly;
-      imConversationCache.set(cacheKey, cached);
-      if (cached.result && Date.now() < cached.until) return cached.result;
-      const history = cached.needHistory && Date.now() - cached.historyAt >= 5 * 60000;
-      const maxPages = history ? 3 : 1;
-      const deviceId = `${cna}-${uid || 'xy'}`;
-      const appKey = '444e9908a51d1cb236a27862abc769c9';
-
-      const tokenRes = await callMtopApi({
-        platform: 'xianyu',
-        api: 'mtop.taobao.idlemessage.pc.login.token',
-        version: '1.0',
-        method: 'POST',
-        data: { appKey, deviceId },
-        cookies
-      });
-      if (!tokenRes.ok || !tokenRes.data || !tokenRes.data.accessToken) {
-        return { ok: false, orders: [], sessions: [], reason: '聊天授权不可用，请更新店铺授权', cookies: tokenRes.cookies || cookies };
-      }
-      const accessToken = tokenRes.data.accessToken;
-      const updatedCookies = tokenRes.cookies || cookies;
-
-      const rawConvs = await new Promise((resolve) => {
-        let settled = false;
-        const finish = (list) => {
-          if (settled) return;
-          settled = true;
-          resolve(Array.isArray(list) ? list : []);
-        };
-        let ws;
-        try {
-          ws = new WsCtor('wss://wss-goofish.dingtalk.com:443');
-        } catch (_) {
-          return finish([]);
-        }
-        const timer = setTimeout(() => {
-          try { ws.close(); } catch (_) {}
-          finish([]);
-        }, 6500);
-
-        const regMid = `${Math.floor(Math.random() * 9000000 + 1000000)} 0`;
-        let listMid = `${Math.floor(Math.random() * 9000000 + 1000000)} 0`;
-        let regUid = '';
-        let pageCount = 0;
-        const allConvs = [];
-
-        ws.addEventListener('open', () => {
-          try {
-            ws.send(JSON.stringify({
-              lwp: '/reg',
-              headers: {
-                'cache-header': 'app-key token ua wv',
-                'app-key': appKey,
-                token: accessToken,
-                ua: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36',
-                dt: 'j',
-                wv: 'im:3,au:3,sy:6',
-                sync: '0,0;0;0;',
-                did: deviceId,
-                mid: regMid
-              }
-            }));
-          } catch (_) {}
-        });
-
-        ws.addEventListener('message', (evt) => {
-          try {
-            const raw = typeof evt.data === 'string' ? evt.data : String(evt.data || '');
-            const msg = JSON.parse(raw);
-            if (msg.headers && msg.headers.mid === regMid && msg.code === 200) {
-              if (msg.headers['reg-uid']) {
-                regUid = String(msg.headers['reg-uid']).replace(/@goofish$/i, '');
-              }
-              ws.send(JSON.stringify({
-                lwp: '/r/Conversation/listNewestPagination',
-                headers: { mid: listMid },
-                body: [Number.MAX_SAFE_INTEGER, 50]
-              }));
-            } else if (msg.headers && msg.headers.mid === listMid) {
-              if (Number(msg.code) !== 200 || !Array.isArray(msg.body?.userConvs)) {
-                clearTimeout(timer);
-                allConvs._regUid = regUid;
-                allConvs._readError = String(msg.body?.reason || '平台未返回会话列表');
-                allConvs._rateLimited = String(msg.body?.code) === '400600001' || /flow.?control|限流|throttl/i.test(allConvs._readError);
-                finish(allConvs);
-                try { ws.close(); } catch (_) {}
-                return;
-              }
-              const convs = (msg.body && msg.body.userConvs) || [];
-              allConvs.push(...convs);
-              pageCount++;
-              const hasMore = Boolean(msg.body && msg.body.hasMore);
-              const lastConv = convs[convs.length - 1];
-              const lastSc = lastConv && lastConv.singleChatUserConversation && (lastConv.singleChatUserConversation.singleChatConversation || lastConv.singleChatUserConversation);
-              const nextCursor = (lastConv && lastConv.sortTime) || (lastSc && lastSc.createAt) || 0;
-              if (hasMore && pageCount < maxPages && nextCursor > 0) {
-                listMid = `${Math.floor(Math.random() * 9000000 + 1000000)} 0`;
-                ws.send(JSON.stringify({
-                  lwp: '/r/Conversation/listNewestPagination',
-                  headers: { mid: listMid },
-                  body: [nextCursor, 50]
-                }));
-              } else {
-                clearTimeout(timer);
-                allConvs._regUid = regUid;
-                try { ws.close(); } catch (_) {}
-                finish(allConvs);
-              }
-            }
-          } catch (_) {}
-        });
-
-        ws.addEventListener('error', () => {
-          clearTimeout(timer);
-          finish([]);
-        });
-        ws.addEventListener('close', () => {
-          clearTimeout(timer);
-          finish([]);
-        });
-      });
-
-      cached.limitCount = rawConvs._rateLimited ? cached.limitCount + 1 : 0;
-      const wait = rawConvs._rateLimited ? Math.min(300000, 60000 * 2 ** (cached.limitCount - 1)) : rawConvs._readError || !rawConvs._regUid ? 10000 : 15000;
-      cached.until = Date.now() + wait;
-      if (history && !rawConvs._readError && rawConvs._regUid) cached.historyAt = Date.now();
-      cached.result = { rawConvs, updatedCookies, accessToken, deviceId, retryAt: rawConvs._rateLimited ? cached.until : 0 };
-      return cached.result;
-    });
+    const entry = getImClient(cookies, sellerId);
+    if (!entry) return { ok: false, connected: false, orders: [], incomingMessages: [], reason: '聊天连接组件不可用' };
+    await entry.client.ensureConnected();
+    if (options.messagesOnly) entry.client.refreshHistory().catch(() => {});
+    else if (!options.conversations) await entry.client.refreshHistory();
+    const snap = entry.client.snapshot();
+    const rawConvs = (options.conversations || snap.conversations).slice(); rawConvs._regUid = snap.ownerId;
+    return { rawConvs, connected: snap.connected, updatedCookies: entry.cookies, incomingMessages: snap.incomingMessages,
+      reason: snap.reason, authExpired: snap.authExpired, eventVersion: snap.eventVersion,
+      historyLimited: snap.historyLimited, retryAt: snap.historyRetryAt };
   }
 
   async function fetchXianyuImOrdersAndSessions(cookies, sellerId, options = {}) {
@@ -1822,22 +1946,19 @@ img { max-width: 100%; }
       return { ok: false, orders: [], refunds: [], incomingMessages: [], connected: false,
         regUid: xianyuUid(rawConvs._regUid), cookies: updatedCookies };
     }
-    if (rawConvs._readError) return {
-      ok: false, connected: false, regUid: String(rawConvs._regUid || ''), orders: [], refunds: [], incomingMessages: [], cookies: updatedCookies,
-      rateLimited: Boolean(rawConvs._rateLimited), retryAt: connection.retryAt || 0,
-      reason: rawConvs._rateLimited ? '平台暂时限制消息读取，已暂停请求并等待自动重试' : rawConvs._readError
-    };
-    const incomingMessages = readXianyuIncomingMessages(rawConvs, rawConvs._regUid);
+    const incomingMessages = connection.incomingMessages || readXianyuIncomingMessages(rawConvs, rawConvs._regUid);
     if (options.messagesOnly) return {
-      ok: Boolean(rawConvs._regUid), connected: Boolean(rawConvs._regUid),
+      ok: connection.connected, connected: connection.connected,
       regUid: String(rawConvs._regUid || ''), incomingMessages, cookies: updatedCookies,
-      reason: rawConvs._regUid ? '' : '聊天连接未完成，正在重试'
+      reason: connection.reason, authExpired: connection.authExpired,
+      historyLimited: connection.historyLimited, retryAt: connection.retryAt, eventVersion: connection.eventVersion
     };
     const orders = [];
     const refunds = [];
     const seenOrders = new Set();
     const seenRefunds = new Set();
 
+    let readErrors = 0;
     const candidateConvs = rawConvs.filter((c, idx) => {
       const s = c && c.singleChatUserConversation;
       const sc = (s && s.singleChatConversation) || s;
@@ -1852,7 +1973,7 @@ img { max-width: 100%; }
         userExt.redReminder ||
         /DISPUTE|REFUND|C2C/i.test(String(lastExt.bizTag || ''))
       );
-      return idx < 6 || hasOrderHint;
+      return Boolean(options.conversations) || idx < 6 || hasOrderHint;
     });
 
     for (const c of candidateConvs.slice(0, 60)) {
@@ -1878,6 +1999,8 @@ img { max-width: 100%; }
         });
         const hData = (headInfoRes && headInfoRes.data) || {};
         const utArgs = (hData.commonData && hData.commonData.utArgs) || {};
+        if (!headInfoRes.ok) { readErrors++; continue; }
+        if (!utArgs.orderStatus) continue;
         const orderId = String(utArgs.orderId || ext.orderId || lastExt.orderId || '');
         if (!orderId || seenOrders.has(orderId)) continue;
         seenOrders.add(orderId);
@@ -2039,7 +2162,7 @@ img { max-width: 100%; }
             }
           } catch (_) {}
         }
-      } catch (_) {}
+      } catch (_) { readErrors++; }
     }
 
     return {
@@ -2047,7 +2170,9 @@ img { max-width: 100%; }
       orders,
       refunds,
       incomingMessages,
-      connected: Boolean(rawConvs._regUid),
+      connected: Boolean(connection.connected),
+      readErrors,
+      authExpired: connection.authExpired,
       profileSessionId: incomingMessages[0]?.sessionId || orders[0]?.sessionId || '',
       regUid: String(rawConvs._regUid || ''),
       accessToken,
@@ -2085,146 +2210,36 @@ img { max-width: 100%; }
       return { ok: false, reason: '未匹配到买家会话 sessionId' };
     }
 
-    const map = parseCookieString(cookies);
-    const cna = map.cna || 'xianbao001';
-    const uid = String(sellerUserId || map.unb || '');
-    const deviceId = `${cna}-${uid || 'xy'}`;
-    const appKey = '444e9908a51d1cb236a27862abc769c9';
-
-    return queueImOperation(cookies, uid, async () => {
-      const tokenRes = await callMtopApi({
-        platform: 'xianyu',
-        api: 'mtop.taobao.idlemessage.pc.login.token',
-        version: '1.0',
-        method: 'POST',
-        data: { appKey, deviceId },
-        cookies
-      });
-      if (!tokenRes.ok || !tokenRes.data || !tokenRes.data.accessToken) {
-        return { ok: false, reason: '获取闲鱼 IM Token 失败，请更新店铺授权', ret: tokenRes.ret, retryable: true };
-      }
-      const accessToken = tokenRes.data.accessToken;
-
-      return new Promise((resolve) => {
-        let settled = false;
-        let submitted = false;
-        const finish = (res) => {
-          if (settled) return;
-          settled = true;
-          resolve(res);
-        };
-        let ws;
-        try {
-          ws = new WsCtor('wss://wss-goofish.dingtalk.com:443');
-        } catch (err) {
-          return finish({ ok: false, reason: String(err && err.message || err), retryable: true });
+    const entry = getImClient(cookies, sellerUserId);
+    if (!entry) return { ok: false, retryable: true, reason: '缺少聊天连接组件' };
+    const connection = await entry.client.ensureConnected();
+    if (!connection.connected || connection.ownerId !== xianyuUid(sellerUserId)) return {
+      ok: false, retryable: !connection.authExpired && !connection.ownerId,
+      reason: connection.reason || '聊天连接尚未完成' };
+    const sentResults = [];
+    for (const text of msgList) {
+      const uuid = typeof globalThis.crypto?.randomUUID === 'function' ? globalThis.crypto.randomUUID()
+        : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
+          const n = Math.floor(Math.random() * 16); return (c === 'x' ? n : (n & 3) | 8).toString(16);
+        });
+      try {
+        const res = await entry.client.rpc('/r/MessageSend/sendByReceiverScope', [{
+          uuid: `-${Date.now()}${uuid}`, cid: `${sessionId}@goofish`, conversationType: 1,
+          content: { contentType: 101, custom: { type: 1, data: utf8ToBase64(JSON.stringify({ contentType: 1, text: { text } })) } },
+          redPointPolicy: 0, extension: { extJson: '{}' }, ctx: { appVersion: '1.0', platform: 'web' }, mtags: {}, msgReadStatusSetting: 1
+        }, { actualReceivers: [`${buyerUserId}@goofish`, `${connection.ownerId}@goofish`] }]);
+        const result = { code: Number(res.code), body: res.body }; sentResults.push(result);
+        if (result.code !== 200 || !result.body?.messageId) {
+          const detail = String(result.body?.reason || result.body?.code || '平台未返回消息编号').slice(0, 160);
+          const blocked = /不当信息|违规|违禁|敏感|禁止发送|内容.*拒绝|内容.*限制/.test(detail);
+          return { ok: false, sentCount: sentResults.filter(r => r.code === 200 && r.body?.messageId).length,
+            results: sentResults, blocked, retryable: !blocked && (result.code === 429 || result.code >= 500),
+            uncertain: result.code === 200 && !result.body?.messageId, reason: `聊天发送失败（${result.code}）：${detail}` };
         }
-        const timer = setTimeout(() => {
-          try { ws.close(); } catch (_) {}
-          finish({ ok: false, reason: submitted ? '回复已提交，但未收到平台确认' : '聊天连接超时，尚未发送回复', retryable: !submitted, uncertain: submitted });
-        }, 7500);
-
-        const regMid = `${Math.floor(Math.random() * 9000000 + 1000000)} 0`;
-        const sendMids = new Set();
-        const sentResults = [];
-
-        ws.addEventListener('open', () => {
-          try {
-            ws.send(JSON.stringify({
-              lwp: '/reg',
-              headers: {
-                'cache-header': 'app-key token ua wv',
-                'app-key': appKey,
-                token: accessToken,
-                ua: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36',
-                dt: 'j',
-                wv: 'im:3,au:3,sy:6',
-                sync: '0,0;0;0;',
-                did: deviceId,
-                mid: regMid
-              }
-            }));
-          } catch (_) {}
-        });
-
-        ws.addEventListener('message', (evt) => {
-          try {
-            const raw = typeof evt.data === 'string' ? evt.data : String(evt.data || '');
-            const msg = JSON.parse(raw);
-            const mid = msg.headers && msg.headers.mid;
-            if (mid === regMid && msg.code === 200) {
-              if (!uid || xianyuUid(msg.headers?.['reg-uid']) !== xianyuUid(uid)) {
-                clearTimeout(timer);
-                try { ws.close(); } catch (_) {}
-                finish({ ok: false, reason: '聊天登录账号与店铺不一致，请重新扫码授权', retryable: false });
-                return;
-              }
-              msgList.forEach((text, idx) => {
-                const sMid = `${Math.floor(Math.random() * 9000000 + 1000000)} 0`;
-                sendMids.add(sMid);
-                const uuid = typeof globalThis.crypto?.randomUUID === 'function' ? globalThis.crypto.randomUUID()
-                  : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
-                    const n = Math.floor(Math.random() * 16); return (c === 'x' ? n : (n & 3) | 8).toString(16);
-                  });
-                const payloadData = utf8ToBase64(JSON.stringify({
-                  contentType: 1,
-                  text: { text }
-                }));
-                const receivers = [`${buyerUserId}@goofish`];
-                if (uid) receivers.push(`${uid}@goofish`);
-                submitted = true;
-                ws.send(JSON.stringify({
-                  lwp: '/r/MessageSend/sendByReceiverScope',
-                  headers: { mid: sMid },
-                  body: [
-                    {
-                      uuid: `-${Date.now()}${uuid}`,
-                      cid: `${sessionId}@goofish`,
-                      conversationType: 1,
-                      content: {
-                        contentType: 101,
-                        custom: {
-                          type: 1,
-                          data: payloadData
-                        }
-                      },
-                      redPointPolicy: 0,
-                      extension: { extJson: '{}' },
-                      ctx: { appVersion: '1.0', platform: 'web' },
-                      mtags: {},
-                      msgReadStatusSetting: 1
-                    },
-                    {
-                      actualReceivers: receivers
-                    }
-                  ]
-                }));
-              });
-            } else if (mid && sendMids.has(mid)) {
-              sentResults.push({ mid, code: Number(msg.code), body: msg.body });
-              if (sentResults.length >= sendMids.size) {
-                clearTimeout(timer);
-                try { ws.close(); } catch (_) {}
-                const accepted = r => r.code === 200 && Boolean(r.body?.messageId);
-                const allOk = sentResults.every(accepted);
-                const failed = sentResults.find(r => !accepted(r));
-                const reason = failed ? String(failed.body?.reason || failed.body?.code || '平台未返回消息编号').slice(0, 160) : '';
-                const blocked = Boolean(failed && /不当信息|违规|违禁|敏感|禁止发送|内容.*拒绝|内容.*限制/.test(reason));
-                finish({ ok: allOk, sentCount: sentResults.filter(accepted).length, results: sentResults,
-                  blocked, retryable: !blocked && sentResults.every(r => r.code === 429 || r.code >= 500),
-                  uncertain: !allOk && sentResults.some(r => r.code === 200 && !r.body?.messageId),
-                  reason: allOk ? '' : `聊天发送失败（${failed.code}）：${reason}` });
-              }
-            }
-          } catch (_) {}
-        });
-
-        ws.addEventListener('error', () => {
-          clearTimeout(timer);
-          finish({ ok: false, reason: submitted ? '回复已提交，连接中断后结果待确认' : '聊天连接错误，尚未发送回复', retryable: !submitted, uncertain: submitted });
-        });
-      });
-    });
+      } catch (error) { return { ok: false, results: sentResults, uncertain: Boolean(error.submitted),
+        retryable: !error.submitted, reason: error.submitted ? '回复已提交，但未收到平台确认' : '消息连接中断，尚未发送回复' }; }
+    }
+    return { ok: true, sentCount: sentResults.length, results: sentResults };
   }
 
   async function fetchShopMessages(shop) {
@@ -2234,9 +2249,47 @@ img { max-width: 100%; }
     const matches = Boolean(owner && owner === xianyuUid(shop.sellerId));
     return { imConnected: Boolean(result.connected && matches), authenticatedUserId: owner,
       cookies: matches ? result.cookies : shop.cookies, incomingMessages: matches ? result.incomingMessages || [] : [],
-      retryAt: result.retryAt || 0, rateLimited: Boolean(result.rateLimited),
+      authorizationVerified: matches ? true : undefined, authExpired: Boolean(result.authExpired),
+      eventVersion: result.eventVersion || 0, historyLimited: Boolean(result.historyLimited), retryAt: result.retryAt || 0,
       reason: owner && !matches ? '聊天账号与店铺不一致，请更新授权' : result.reason || (matches ? '' : '聊天未连接，正在重试') };
   }
+
+  async function fetchShopOrders(shop) {
+    if (!shop?.cookies || shop.platform === 'taobao') return fetchShopRemoteData(shop);
+    const entry = getImClient(shop.cookies, shop.sellerId);
+    if (!entry) return { remoteOrders: [], remoteRefunds: [] };
+    await entry.client.ensureConnected();
+    const snap = entry.client.snapshot(), owner = snap.ownerId;
+    const matches = owner === xianyuUid(shop.sellerId);
+    const out = { authenticatedUserId: owner, imConnected: snap.connected && matches, cookies: entry.cookies,
+      remoteProfile: { sellerId: shop.sellerId, authorizationVerified: matches ? true : undefined,
+        authorizationMismatch: Boolean(owner && !matches), authorizationExpired: snap.authExpired }, remoteOrders: [], remoteRefunds: [] };
+    if (!matches || !snap.connected || entry.orderBusy) return out;
+    // New pushes refresh their affected rooms immediately. Periodic checks recover missed status changes.
+    const changes = snap.changed.filter(c => c.version > (entry.orderSeen.get(xianyuUid(c.conversation.singleChatUserConversation.singleChatConversation.cid)) || 0))
+      .sort((a, b) => (b.source === 'push') - (a.source === 'push') || b.version - a.version).slice(0, 8);
+    let rooms = changes.map(c => c.conversation);
+    if (!rooms.length && Date.now() - entry.orderPollAt < 60000) return out;
+    if (!rooms.length && snap.conversations.length) {
+      rooms = Array.from({ length: Math.min(8, snap.conversations.length) }, (_, i) => snap.conversations[(entry.orderCursor + i) % snap.conversations.length]);
+      entry.orderCursor = (entry.orderCursor + rooms.length) % snap.conversations.length;
+    }
+    if (!rooms.length) return out;
+    entry.orderBusy = true;
+    try {
+      const result = await fetchXianyuImOrdersAndSessions(entry.cookies, shop.sellerId, { conversations: rooms });
+      if (!result.readErrors) for (const change of changes) entry.orderSeen.set(xianyuUid(change.conversation.singleChatUserConversation.singleChatConversation.cid), change.version);
+      entry.orderPollAt = Date.now();
+      return { ...out, cookies: result.cookies || out.cookies, remoteOrders: result.orders || [], remoteRefunds: result.refunds || [] };
+    } finally { entry.orderBusy = false; }
+  }
+
+  function pruneImConnections(shops) {
+    const active = new Set((shops || []).filter(s => s.platform !== 'taobao' && s.cookies).map(s => xianyuUid(s.sellerId)));
+    for (const [key, entry] of imClients) if (!active.has(key)) { entry.client.close(); imClients.delete(key); }
+  }
+
+  function closeImConnections() { for (const entry of imClients.values()) entry.client.close(); imClients.clear(); }
 
   const stockProbe = new Map();
 
@@ -2485,7 +2538,9 @@ img { max-width: 100%; }
       identityVerified: Boolean(platformShopName || platformNickname),
       identityUid: platformShopName || platformNickname ? profileUid : '',
       authorizationMismatch,
-      authorizationVerified: platform === 'taobao' ? profileOwnerMatches : Boolean(profileUid && authenticatedUid === profileUid),
+      authorizationVerified: platform === 'taobao' ? (profileOwnerMatches ? true : undefined)
+        : profileUid && authenticatedUid === profileUid ? true : undefined,
+      authorizationExpired: Boolean(imOrdersRes.authExpired),
       accountNick: resolvedAccountNick,
       memberId: resolvedAccountNick || profileUid,
       sellerId: profileUid,
@@ -2925,6 +2980,9 @@ img { max-width: 100%; }
     callMtopApi,
     fetchXianyuImOrdersAndSessions,
     fetchShopMessages,
+    fetchShopOrders,
+    closeImConnections,
+    pruneImConnections,
     sendXianyuImMessages,
     sendBuyerMessage,
     readXianyuIncomingMessages,
@@ -2950,7 +3008,7 @@ img { max-width: 100%; }
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  const APP_VERSION = '2.5.9';
+  const APP_VERSION = '2.5.10';
   const APP_NAME = '闲宝自动管家';
   function normalizeStock(value) {
     if (typeof value !== 'number' && (typeof value !== 'string' || !/^\d+$/.test(value.trim()))) return null;
@@ -3022,7 +3080,8 @@ img { max-width: 100%; }
     if (profile.identityVerified === false) {
       if (!shop.identityUid || shop.identityUid !== String(shop.sellerId || '')) clearUnverifiedShopName(shop);
       shop.identitySyncError = profile.authorizationMismatch ? '授权账号不匹配，请重新扫码'
-        : profile.authorizationVerified === false ? '昵称核验未完成，请更新授权后同步' : '平台暂未返回可核验的店铺昵称';
+        : profile.authorizationExpired ? '登录已失效，请重新扫码'
+        : shop.identityUid === String(shop.sellerId || '') ? '' : '平台暂未返回可核验的店铺昵称';
       return;
     }
     const title = publicShopName(shop, profile.platformShopName, profile.shopName);
@@ -4007,6 +4066,25 @@ img { max-width: 100%; }
     };
   }
 
+  function updateShopConnection(shop, profile = {}) {
+    const owner = String(profile.authenticatedUserId || '');
+    const mismatch = Boolean(profile.authorizationMismatch || (owner && owner !== String(shop.sellerId)));
+    if (profile.authorizationExpired || profile.authExpired) {
+      shop.authStatus = 'expired'; shop.online = false; shop.imConnected = false;
+      shop.identitySyncError = '登录已失效，请重新扫码'; return;
+    }
+    if (mismatch) {
+      shop.authStatus = 'mismatch'; shop.online = false; shop.imConnected = false;
+      shop.identitySyncError = '授权账号不匹配，请重新扫码'; return;
+    }
+    if (profile.authorizationVerified === true && (!owner || owner === String(shop.sellerId))) {
+      shop.authStatus = 'authorized'; shop.online = true;
+      shop.authorizationUid = String(shop.sellerId); shop.authorizationVerifiedAt = nowIso();
+      if (shop.identityUid === String(shop.sellerId)) shop.identitySyncError = '';
+    } else if (!shop.authStatus) { shop.authStatus = 'unverified'; shop.online = false; }
+    if (profile.imConnected != null) shop.imConnected = Boolean(profile.imConnected);
+  }
+
   function syncSingleShopState(state, shop, payload = {}) {
     if (!shop) return { ok: false, error: '店铺不存在' };
     const profile = payload.remoteProfile || {};
@@ -4019,9 +4097,7 @@ img { max-width: 100%; }
     }
     const platform = shop.platform === 'taobao' ? 'taobao' : 'xianyu';
     shop.platform = platform;
-    shop.authStatus = profile.authorizationMismatch ? 'mismatch' : profile.authorizationVerified === false ? 'unverified'
-      : profile.authorizationVerified === true ? 'authorized' : (shop.authStatus || 'authorized');
-    shop.online = shop.authStatus === 'authorized';
+    updateShopConnection(shop, profile);
     shop.lastSyncAt = nowIso();
     shop.syncCount = (shop.syncCount || 0) + 1;
 
@@ -4570,6 +4646,13 @@ img { max-width: 100%; }
         if (payload.appKey != null) s.appKey = String(payload.appKey).trim();
         if (payload.appSecret != null) s.appSecret = String(payload.appSecret).trim();
         return { ok: true, shop: s };
+      }
+      case 'shop.connection.update': {
+        const shop = state.sales.shops.find(s => s.id === payload.id);
+        if (!shop) return { ok: false, error: '店铺不存在' };
+        updateShopConnection(shop, payload);
+        if (payload.cookies && shop.authStatus === 'authorized' && String(payload.authenticatedUserId) === String(shop.sellerId)) shop.cookies = String(payload.cookies);
+        return { ok: true, shop };
       }
       case 'shop.sync': {
         if (!payload.id || payload.id === 'ALL') {
@@ -7458,12 +7541,11 @@ window.__XIANBAO_BRAND_ICON__ = "data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMTI4I
   const replyPollBusy = new Set();
   async function pollRemoteReplies() {
     if (!automation || !Platform?.fetchShopMessages || qrModalState.syncing) return;
+    Platform.pruneImConnections?.(state.sales.shops);
     let changed = false;
     await Promise.allSettled(state.sales.shops.map(async shop => {
       if (shop.platform === 'taobao' || !shop.cookies || replyPollBusy.has(shop.id)) return;
       const a = state.common.automation;
-      if (a.autoReplyEnabled === false || (!a.replyLiveConfigured && !state.sales.products.some(p => p.shopId === shop.id &&
-          (p.smartReply?.bargainTemplateId || p.smartReply?.offlineTemplateId)))) return;
       const snapshot = () => {
         const status = a.replyStatus?.[shop.id] || {};
         return JSON.stringify([shop.imConnected, shop.authStatus, status.status, status.detail, status.lastSentAt, status.lastError]);
@@ -7472,11 +7554,7 @@ window.__XIANBAO_BRAND_ICON__ = "data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMTI4I
       replyPollBusy.add(shop.id);
       try {
         const remote = await Platform.fetchShopMessages(shop);
-        shop.imConnected = Boolean(remote.imConnected);
-        if (remote.authenticatedUserId && String(remote.authenticatedUserId) !== String(shop.sellerId)) {
-          shop.authStatus = 'mismatch'; shop.online = false;
-          shop.identitySyncError = '授权账号不匹配，请重新扫码';
-        } else if (remote.imConnected && remote.cookies) shop.cookies = remote.cookies;
+        Engine.dispatch(state, 'shop.connection.update', { id: shop.id, ...remote });
         await automation.replies(shop, remote, replyResumePoints.get(shop.id) ?? replyStartedAt);
       } catch (_) {
         shop.imConnected = false;
@@ -7486,13 +7564,13 @@ window.__XIANBAO_BRAND_ICON__ = "data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMTI4I
     if (changed && !activeModal && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) render();
   }
 
-  async function pollRemoteOrdersAndAutoDeliver() {
-    if (bgOrderPollBusy || !Platform || qrModalState.syncing || state.sales.shops.length === 0) return;
-    bgOrderPollBusy = true;
+  let lastCatalogCheck = 0;
+  let catalogSyncBusy = false;
+  async function refreshShopCatalogs() {
+    if (catalogSyncBusy) return;
+    catalogSyncBusy = true;
+    const seenShops = new Set();
     try {
-      let changed = false;
-      let deliveredCount = 0;
-      const seenShops = new Set();
       for (const shop of [...state.sales.shops]) {
         if (!shop.cookies) continue;
         const identity = (shop.platform || 'xianyu') + ':' + (shop.sellerId || shop.id);
@@ -7515,16 +7593,41 @@ window.__XIANBAO_BRAND_ICON__ = "data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMTI4I
             remoteOrders: ownerMatches ? remote.remoteOrders : [], remoteRefunds: ownerMatches ? remote.remoteRefunds : []
           });
           if (ownerMatches) {
-            deliveredCount += await pushAutoDeliveredOrders(shop, synced.autoDeliveredList);
+            await pushAutoDeliveredOrders(shop, synced.autoDeliveredList);
             saveState();
             await automation?.confirmations(shop, remote.remoteOrders);
             await automation?.restock(shop);
           }
           const shopChanged = previous !== snapshot();
           if (shopChanged && !ownerMatches) saveState();
-          changed = changed || shopChanged;
         } catch (_) {}
       }
+    } finally {
+      catalogSyncBusy = false; saveState();
+      if (!activeModal && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) render();
+    }
+  }
+
+  async function pollRemoteOrdersAndAutoDeliver() {
+    if (bgOrderPollBusy || !Platform || qrModalState.syncing || state.sales.shops.length === 0) return;
+    bgOrderPollBusy = true;
+    try {
+      let changed = false;
+      let deliveredCount = 0;
+      const full = Date.now() - lastCatalogCheck >= 5 * 60000;
+      if (full) lastCatalogCheck = Date.now();
+      await Promise.allSettled([...state.sales.shops].map(async shop => {
+        if (!shop.cookies) return;
+        try {
+          const remote = Platform.fetchShopOrders ? await Platform.fetchShopOrders(shop) : await Platform.fetchShopRemoteData(shop);
+          Engine.dispatch(state, 'shop.connection.update', { id: shop.id, ...remote, ...remote.remoteProfile });
+          const synced = Engine.dispatch(state, 'shop.sync', { id: shop.id, ...remote });
+          deliveredCount += await pushAutoDeliveredOrders(shop, synced.autoDeliveredList);
+          await automation?.confirmations(shop, remote.remoteOrders);
+          saveState(); changed = changed || Boolean(remote.remoteOrders?.length || remote.remoteRefunds?.length);
+        } catch (_) {}
+      }));
+      if (full) refreshShopCatalogs().catch(() => {});
       if (changed) {
         if (deliveredCount) statusNotice = `平台已接收 ${deliveredCount} 笔自动发货`;
         const tag = document.activeElement?.tagName;

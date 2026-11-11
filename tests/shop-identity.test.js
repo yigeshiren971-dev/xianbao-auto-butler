@@ -3,7 +3,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const vm = require('node:vm');
+const loadPlatform = require('./load-platform.cjs');
 const Engine = require('../src/core/engine');
 const source = fs.readFileSync(require.resolve('../src/core/platform-connector'), 'utf8');
 const A = '111111111', B = '222222222';
@@ -45,7 +45,7 @@ function connector({ navUid = '', head = false, tokenBlocked = false } = {}) {
       if (api === 'mtop.idle.web.xyh.item.list') body = { ret: ['SUCCESS'], data: { cardList: [], nextPage: false } };
       return { ok: true, status: 200, text: async () => JSON.stringify(body) };
     } };
-  vm.runInNewContext(source, context);
+  loadPlatform(source, context);
   return { platform: context.module.exports, calls, frames };
 }
 
@@ -116,13 +116,13 @@ test('an unavailable login check leaves a uidless nickname pending rather than c
   const result = await platform.fetchShopRemoteData(shop(A, 'b'));
   assert.equal(result.remoteProfile.identityVerified, false);
   assert.equal(result.remoteProfile.platformNickname, '');
-  assert.equal(result.remoteProfile.authorizationVerified, false);
+  assert.equal(result.remoteProfile.authorizationVerified, undefined);
   const state = Engine.createInitialState(); const local = { ...shop(A, 'b'), id: 'a', nick: '乙店昵称', platformNickname: '乙店昵称' };
   state.sales.shops.push(local);
   Engine.dispatch(state, 'shop.sync', { id: 'a', ...result });
   assert.equal(Engine.getShopIdentity(local).name, '');
   assert.equal(local.authStatus, 'unverified'); assert.equal(local.online, false);
-  assert.match(local.identitySyncError, /更新授权/);
+  assert.match(local.identitySyncError, /暂未返回/);
 });
 
 test('an explicit foreign profile ID cannot be accepted as the authenticated seller nickname', async () => {
