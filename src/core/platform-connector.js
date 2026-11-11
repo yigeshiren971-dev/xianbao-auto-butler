@@ -1249,126 +1249,178 @@
     });
   }
 
-  async function fetchXianyuImOrdersAndSessions(cookies, sellerId) {
-    const WsCtor = (typeof WebSocket !== 'undefined' && WebSocket) || (typeof global !== 'undefined' && global.WebSocket);
-    if (!WsCtor || !cookies) return { ok: false, orders: [], sessions: [] };
+  const imOperations = new Map();
+  const imConversationCache = new Map();
+  function queueImOperation(cookies, sellerId, operation) {
+    const key = xianyuUid(sellerId || parseCookieString(cookies).unb) || md5Hex(cookies);
+    const previous = imOperations.get(key) || Promise.resolve();
+    const result = previous.catch(() => {}).then(operation);
+    const tail = result.catch(() => {});
+    imOperations.set(key, tail);
+    return result.finally(() => { if (imOperations.get(key) === tail) imOperations.delete(key); });
+  }
 
-    const map = parseCookieString(cookies);
-    const cna = map.cna || 'xianbao001';
-    const uid = String(sellerId || map.unb || '');
-    const deviceId = `${cna}-${uid || 'xy'}`;
-    const appKey = '444e9908a51d1cb236a27862abc769c9';
+  async function readXianyuConversations(cookies, sellerId, options = {}) {
+    return queueImOperation(cookies, sellerId, async () => {
+      const WsCtor = (typeof WebSocket !== 'undefined' && WebSocket) || (typeof global !== 'undefined' && global.WebSocket);
+      if (!WsCtor || !cookies) return { ok: false, orders: [], sessions: [] };
 
-    const tokenRes = await callMtopApi({
-      platform: 'xianyu',
-      api: 'mtop.taobao.idlemessage.pc.login.token',
-      version: '1.0',
-      method: 'POST',
-      data: { appKey, deviceId },
-      cookies
-    });
-    if (!tokenRes.ok || !tokenRes.data || !tokenRes.data.accessToken) {
-      return { ok: false, orders: [], sessions: [], cookies: tokenRes.cookies || cookies };
-    }
-    const accessToken = tokenRes.data.accessToken;
-    const updatedCookies = tokenRes.cookies || cookies;
+      const map = parseCookieString(cookies);
+      const cna = map.cna || 'xianbao001';
+      const uid = String(sellerId || map.unb || '');
+      const cacheKey = uid + ':' + md5Hex(map.cookie2 || map.sgcookie || cookies);
+      const cached = imConversationCache.get(cacheKey) || { until: 0, limitCount: 0, historyAt: 0 };
+      cached.needHistory = cached.needHistory || !options.messagesOnly;
+      imConversationCache.set(cacheKey, cached);
+      if (cached.result && Date.now() < cached.until) return cached.result;
+      const history = cached.needHistory && Date.now() - cached.historyAt >= 5 * 60000;
+      const maxPages = history ? 3 : 1;
+      const deviceId = `${cna}-${uid || 'xy'}`;
+      const appKey = '444e9908a51d1cb236a27862abc769c9';
 
-    const rawConvs = await new Promise((resolve) => {
-      let settled = false;
-      const finish = (list) => {
-        if (settled) return;
-        settled = true;
-        resolve(Array.isArray(list) ? list : []);
-      };
-      let ws;
-      try {
-        ws = new WsCtor('wss://wss-goofish.dingtalk.com:443');
-      } catch (_) {
-        return finish([]);
-      }
-      const timer = setTimeout(() => {
-        try { ws.close(); } catch (_) {}
-        finish([]);
-      }, 6500);
-
-      const regMid = `${Math.floor(Math.random() * 9000000 + 1000000)} 0`;
-      let listMid = `${Math.floor(Math.random() * 9000000 + 1000000)} 0`;
-      let regUid = '';
-      let pageCount = 0;
-      const allConvs = [];
-
-      ws.addEventListener('open', () => {
-        try {
-          ws.send(JSON.stringify({
-            lwp: '/reg',
-            headers: {
-              'cache-header': 'app-key token ua wv',
-              'app-key': appKey,
-              token: accessToken,
-              ua: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36',
-              dt: 'j',
-              wv: 'im:3,au:3,sy:6',
-              sync: '0,0;0;0;',
-              did: deviceId,
-              mid: regMid
-            }
-          }));
-        } catch (_) {}
+      const tokenRes = await callMtopApi({
+        platform: 'xianyu',
+        api: 'mtop.taobao.idlemessage.pc.login.token',
+        version: '1.0',
+        method: 'POST',
+        data: { appKey, deviceId },
+        cookies
       });
+      if (!tokenRes.ok || !tokenRes.data || !tokenRes.data.accessToken) {
+        return { ok: false, orders: [], sessions: [], reason: '聊天授权不可用，请更新店铺授权', cookies: tokenRes.cookies || cookies };
+      }
+      const accessToken = tokenRes.data.accessToken;
+      const updatedCookies = tokenRes.cookies || cookies;
 
-      ws.addEventListener('message', (evt) => {
+      const rawConvs = await new Promise((resolve) => {
+        let settled = false;
+        const finish = (list) => {
+          if (settled) return;
+          settled = true;
+          resolve(Array.isArray(list) ? list : []);
+        };
+        let ws;
         try {
-          const raw = typeof evt.data === 'string' ? evt.data : String(evt.data || '');
-          const msg = JSON.parse(raw);
-          if (msg.headers && msg.headers.mid === regMid && msg.code === 200) {
-            if (msg.headers['reg-uid']) {
-              regUid = String(msg.headers['reg-uid']).replace(/@goofish$/i, '');
-            }
+          ws = new WsCtor('wss://wss-goofish.dingtalk.com:443');
+        } catch (_) {
+          return finish([]);
+        }
+        const timer = setTimeout(() => {
+          try { ws.close(); } catch (_) {}
+          finish([]);
+        }, 6500);
+
+        const regMid = `${Math.floor(Math.random() * 9000000 + 1000000)} 0`;
+        let listMid = `${Math.floor(Math.random() * 9000000 + 1000000)} 0`;
+        let regUid = '';
+        let pageCount = 0;
+        const allConvs = [];
+
+        ws.addEventListener('open', () => {
+          try {
             ws.send(JSON.stringify({
-              lwp: '/r/Conversation/listNewestPagination',
-              headers: { mid: listMid },
-              body: [Number.MAX_SAFE_INTEGER, 50]
+              lwp: '/reg',
+              headers: {
+                'cache-header': 'app-key token ua wv',
+                'app-key': appKey,
+                token: accessToken,
+                ua: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36',
+                dt: 'j',
+                wv: 'im:3,au:3,sy:6',
+                sync: '0,0;0;0;',
+                did: deviceId,
+                mid: regMid
+              }
             }));
-          } else if (msg.headers && msg.headers.mid === listMid) {
-            const convs = (msg.body && msg.body.userConvs) || [];
-            allConvs.push(...convs);
-            pageCount++;
-            const hasMore = Boolean(msg.body && msg.body.hasMore);
-            const lastConv = convs[convs.length - 1];
-            const lastSc = lastConv && lastConv.singleChatUserConversation && (lastConv.singleChatUserConversation.singleChatConversation || lastConv.singleChatUserConversation);
-            const nextCursor = (lastConv && lastConv.sortTime) || (lastSc && lastSc.createAt) || 0;
-            if (hasMore && pageCount < 3 && nextCursor > 0) {
-              listMid = `${Math.floor(Math.random() * 9000000 + 1000000)} 0`;
+          } catch (_) {}
+        });
+
+        ws.addEventListener('message', (evt) => {
+          try {
+            const raw = typeof evt.data === 'string' ? evt.data : String(evt.data || '');
+            const msg = JSON.parse(raw);
+            if (msg.headers && msg.headers.mid === regMid && msg.code === 200) {
+              if (msg.headers['reg-uid']) {
+                regUid = String(msg.headers['reg-uid']).replace(/@goofish$/i, '');
+              }
               ws.send(JSON.stringify({
                 lwp: '/r/Conversation/listNewestPagination',
                 headers: { mid: listMid },
-                body: [nextCursor, 50]
+                body: [Number.MAX_SAFE_INTEGER, 50]
               }));
-            } else {
-              clearTimeout(timer);
-              allConvs._regUid = regUid;
-              try { ws.close(); } catch (_) {}
-              finish(allConvs);
+            } else if (msg.headers && msg.headers.mid === listMid) {
+              if (Number(msg.code) !== 200 || !Array.isArray(msg.body?.userConvs)) {
+                clearTimeout(timer);
+                allConvs._regUid = regUid;
+                allConvs._readError = String(msg.body?.reason || '平台未返回会话列表');
+                allConvs._rateLimited = String(msg.body?.code) === '400600001' || /flow.?control|限流|throttl/i.test(allConvs._readError);
+                finish(allConvs);
+                try { ws.close(); } catch (_) {}
+                return;
+              }
+              const convs = (msg.body && msg.body.userConvs) || [];
+              allConvs.push(...convs);
+              pageCount++;
+              const hasMore = Boolean(msg.body && msg.body.hasMore);
+              const lastConv = convs[convs.length - 1];
+              const lastSc = lastConv && lastConv.singleChatUserConversation && (lastConv.singleChatUserConversation.singleChatConversation || lastConv.singleChatUserConversation);
+              const nextCursor = (lastConv && lastConv.sortTime) || (lastSc && lastSc.createAt) || 0;
+              if (hasMore && pageCount < maxPages && nextCursor > 0) {
+                listMid = `${Math.floor(Math.random() * 9000000 + 1000000)} 0`;
+                ws.send(JSON.stringify({
+                  lwp: '/r/Conversation/listNewestPagination',
+                  headers: { mid: listMid },
+                  body: [nextCursor, 50]
+                }));
+              } else {
+                clearTimeout(timer);
+                allConvs._regUid = regUid;
+                try { ws.close(); } catch (_) {}
+                finish(allConvs);
+              }
             }
-          }
-        } catch (_) {}
+          } catch (_) {}
+        });
+
+        ws.addEventListener('error', () => {
+          clearTimeout(timer);
+          finish([]);
+        });
+        ws.addEventListener('close', () => {
+          clearTimeout(timer);
+          finish([]);
+        });
       });
 
-      ws.addEventListener('error', () => {
-        clearTimeout(timer);
-        finish([]);
-      });
-      ws.addEventListener('close', () => {
-        clearTimeout(timer);
-        finish([]);
-      });
+      cached.limitCount = rawConvs._rateLimited ? cached.limitCount + 1 : 0;
+      const wait = rawConvs._rateLimited ? Math.min(300000, 60000 * 2 ** (cached.limitCount - 1)) : rawConvs._readError || !rawConvs._regUid ? 10000 : 15000;
+      cached.until = Date.now() + wait;
+      if (history && !rawConvs._readError && rawConvs._regUid) cached.historyAt = Date.now();
+      cached.result = { rawConvs, updatedCookies, accessToken, deviceId, retryAt: rawConvs._rateLimited ? cached.until : 0 };
+      return cached.result;
     });
+  }
+
+  async function fetchXianyuImOrdersAndSessions(cookies, sellerId, options = {}) {
+    const connection = await readXianyuConversations(cookies, sellerId, options);
+    if (!connection.rawConvs) return connection;
+    const { rawConvs, updatedCookies, accessToken, deviceId } = connection;
 
     if (sellerId && rawConvs._regUid && xianyuUid(sellerId) !== xianyuUid(rawConvs._regUid)) {
       return { ok: false, orders: [], refunds: [], incomingMessages: [], connected: false,
         regUid: xianyuUid(rawConvs._regUid), cookies: updatedCookies };
     }
+    if (rawConvs._readError) return {
+      ok: false, connected: false, regUid: String(rawConvs._regUid || ''), orders: [], refunds: [], incomingMessages: [], cookies: updatedCookies,
+      rateLimited: Boolean(rawConvs._rateLimited), retryAt: connection.retryAt || 0,
+      reason: rawConvs._rateLimited ? '平台暂时限制消息读取，已暂停请求并等待自动重试' : rawConvs._readError
+    };
     const incomingMessages = readXianyuIncomingMessages(rawConvs, rawConvs._regUid);
+    if (options.messagesOnly) return {
+      ok: Boolean(rawConvs._regUid), connected: Boolean(rawConvs._regUid),
+      regUid: String(rawConvs._regUid || ''), incomingMessages, cookies: updatedCookies,
+      reason: rawConvs._regUid ? '' : '聊天连接未完成，正在重试'
+    };
     const orders = [];
     const refunds = [];
     const seenOrders = new Set();
@@ -1627,125 +1679,151 @@
     const deviceId = `${cna}-${uid || 'xy'}`;
     const appKey = '444e9908a51d1cb236a27862abc769c9';
 
-    const tokenRes = await callMtopApi({
-      platform: 'xianyu',
-      api: 'mtop.taobao.idlemessage.pc.login.token',
-      version: '1.0',
-      method: 'POST',
-      data: { appKey, deviceId },
-      cookies
-    });
-    if (!tokenRes.ok || !tokenRes.data || !tokenRes.data.accessToken) {
-      return { ok: false, reason: '获取闲鱼 IM Token 失败', ret: tokenRes.ret };
-    }
-    const accessToken = tokenRes.data.accessToken;
-
-    return new Promise((resolve) => {
-      let settled = false;
-      const finish = (res) => {
-        if (settled) return;
-        settled = true;
-        resolve(res);
-      };
-      let ws;
-      try {
-        ws = new WsCtor('wss://wss-goofish.dingtalk.com:443');
-      } catch (err) {
-        return finish({ ok: false, reason: String(err && err.message || err) });
+    return queueImOperation(cookies, uid, async () => {
+      const tokenRes = await callMtopApi({
+        platform: 'xianyu',
+        api: 'mtop.taobao.idlemessage.pc.login.token',
+        version: '1.0',
+        method: 'POST',
+        data: { appKey, deviceId },
+        cookies
+      });
+      if (!tokenRes.ok || !tokenRes.data || !tokenRes.data.accessToken) {
+        return { ok: false, reason: '获取闲鱼 IM Token 失败，请更新店铺授权', ret: tokenRes.ret, retryable: true };
       }
-      const timer = setTimeout(() => {
-        try { ws.close(); } catch (_) {}
-        finish({ ok: false, reason: 'IM WebSocket 发送超时' });
-      }, 7500);
+      const accessToken = tokenRes.data.accessToken;
 
-      const regMid = `${Math.floor(Math.random() * 9000000 + 1000000)} 0`;
-      const sendMids = new Set();
-      const sentResults = [];
-
-      ws.addEventListener('open', () => {
+      return new Promise((resolve) => {
+        let settled = false;
+        let submitted = false;
+        const finish = (res) => {
+          if (settled) return;
+          settled = true;
+          resolve(res);
+        };
+        let ws;
         try {
-          ws.send(JSON.stringify({
-            lwp: '/reg',
-            headers: {
-              'cache-header': 'app-key token ua wv',
-              'app-key': appKey,
-              token: accessToken,
-              ua: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36',
-              dt: 'j',
-              wv: 'im:3,au:3,sy:6',
-              sync: '0,0;0;0;',
-              did: deviceId,
-              mid: regMid
-            }
-          }));
-        } catch (_) {}
-      });
+          ws = new WsCtor('wss://wss-goofish.dingtalk.com:443');
+        } catch (err) {
+          return finish({ ok: false, reason: String(err && err.message || err), retryable: true });
+        }
+        const timer = setTimeout(() => {
+          try { ws.close(); } catch (_) {}
+          finish({ ok: false, reason: submitted ? '回复已提交，但未收到平台确认' : '聊天连接超时，尚未发送回复', retryable: !submitted, uncertain: submitted });
+        }, 7500);
 
-      ws.addEventListener('message', (evt) => {
-        try {
-          const raw = typeof evt.data === 'string' ? evt.data : String(evt.data || '');
-          const msg = JSON.parse(raw);
-          const mid = msg.headers && msg.headers.mid;
-          if (mid === regMid && msg.code === 200) {
-            if (!uid || xianyuUid(msg.headers?.['reg-uid']) !== xianyuUid(uid)) {
-              clearTimeout(timer);
-              try { ws.close(); } catch (_) {}
-              finish({ ok: false, reason: '聊天登录账号与店铺不一致，请重新扫码授权' });
-              return;
-            }
-            msgList.forEach((text, idx) => {
-              const sMid = `${Math.floor(Math.random() * 9000000 + 1000000)} 0`;
-              sendMids.add(sMid);
-              const payloadData = utf8ToBase64(JSON.stringify({
-                contentType: 1,
-                text: { text }
-              }));
-              const receivers = [`${buyerUserId}@goofish`];
-              if (uid) receivers.push(`${uid}@goofish`);
-              ws.send(JSON.stringify({
-                lwp: '/r/MessageSend/sendByReceiverScope',
-                headers: { mid: sMid },
-                body: [
-                  {
-                    uuid: `-${Date.now()}${idx}${Math.floor(Math.random() * 900 + 100)}`,
-                    cid: `${sessionId}@goofish`,
-                    conversationType: 1,
-                    content: {
-                      contentType: 101,
-                      custom: {
-                        type: 1,
-                        data: payloadData
-                      }
+        const regMid = `${Math.floor(Math.random() * 9000000 + 1000000)} 0`;
+        const sendMids = new Set();
+        const sentResults = [];
+
+        ws.addEventListener('open', () => {
+          try {
+            ws.send(JSON.stringify({
+              lwp: '/reg',
+              headers: {
+                'cache-header': 'app-key token ua wv',
+                'app-key': appKey,
+                token: accessToken,
+                ua: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36',
+                dt: 'j',
+                wv: 'im:3,au:3,sy:6',
+                sync: '0,0;0;0;',
+                did: deviceId,
+                mid: regMid
+              }
+            }));
+          } catch (_) {}
+        });
+
+        ws.addEventListener('message', (evt) => {
+          try {
+            const raw = typeof evt.data === 'string' ? evt.data : String(evt.data || '');
+            const msg = JSON.parse(raw);
+            const mid = msg.headers && msg.headers.mid;
+            if (mid === regMid && msg.code === 200) {
+              if (!uid || xianyuUid(msg.headers?.['reg-uid']) !== xianyuUid(uid)) {
+                clearTimeout(timer);
+                try { ws.close(); } catch (_) {}
+                finish({ ok: false, reason: '聊天登录账号与店铺不一致，请重新扫码授权', retryable: false });
+                return;
+              }
+              msgList.forEach((text, idx) => {
+                const sMid = `${Math.floor(Math.random() * 9000000 + 1000000)} 0`;
+                sendMids.add(sMid);
+                const uuid = typeof globalThis.crypto?.randomUUID === 'function' ? globalThis.crypto.randomUUID()
+                  : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
+                    const n = Math.floor(Math.random() * 16); return (c === 'x' ? n : (n & 3) | 8).toString(16);
+                  });
+                const payloadData = utf8ToBase64(JSON.stringify({
+                  contentType: 1,
+                  text: { text }
+                }));
+                const receivers = [`${buyerUserId}@goofish`];
+                if (uid) receivers.push(`${uid}@goofish`);
+                submitted = true;
+                ws.send(JSON.stringify({
+                  lwp: '/r/MessageSend/sendByReceiverScope',
+                  headers: { mid: sMid },
+                  body: [
+                    {
+                      uuid: `-${Date.now()}${uuid}`,
+                      cid: `${sessionId}@goofish`,
+                      conversationType: 1,
+                      content: {
+                        contentType: 101,
+                        custom: {
+                          type: 1,
+                          data: payloadData
+                        }
+                      },
+                      redPointPolicy: 0,
+                      extension: { extJson: '{}' },
+                      ctx: { appVersion: '1.0', platform: 'web' },
+                      mtags: {},
+                      msgReadStatusSetting: 1
                     },
-                    redPointPolicy: 0,
-                    extension: { extJson: '{}' },
-                    ctx: { appVersion: '1.0', platform: 'web' },
-                    mtags: {},
-                    msgReadStatusSetting: 1
-                  },
-                  {
-                    actualReceivers: receivers
-                  }
-                ]
-              }));
-            });
-          } else if (mid && sendMids.has(mid)) {
-            sentResults.push({ mid, code: msg.code, body: msg.body });
-            if (sentResults.length >= sendMids.size) {
-              clearTimeout(timer);
-              try { ws.close(); } catch (_) {}
-              const allOk = sentResults.every((r) => r.code === 200);
-              finish({ ok: allOk, sentCount: sentResults.length, results: sentResults });
+                    {
+                      actualReceivers: receivers
+                    }
+                  ]
+                }));
+              });
+            } else if (mid && sendMids.has(mid)) {
+              sentResults.push({ mid, code: Number(msg.code), body: msg.body });
+              if (sentResults.length >= sendMids.size) {
+                clearTimeout(timer);
+                try { ws.close(); } catch (_) {}
+                const accepted = r => r.code === 200 && Boolean(r.body?.messageId);
+                const allOk = sentResults.every(accepted);
+                const failed = sentResults.find(r => !accepted(r));
+                const reason = failed ? String(failed.body?.reason || failed.body?.code || '平台未返回消息编号').slice(0, 160) : '';
+                const blocked = Boolean(failed && /不当信息|违规|违禁|敏感|禁止发送|内容.*拒绝|内容.*限制/.test(reason));
+                finish({ ok: allOk, sentCount: sentResults.filter(accepted).length, results: sentResults,
+                  blocked, retryable: !blocked && sentResults.every(r => r.code === 429 || r.code >= 500),
+                  uncertain: !allOk && sentResults.some(r => r.code === 200 && !r.body?.messageId),
+                  reason: allOk ? '' : `聊天发送失败（${failed.code}）：${reason}` });
+              }
             }
-          }
-        } catch (_) {}
-      });
+          } catch (_) {}
+        });
 
-      ws.addEventListener('error', () => {
-        clearTimeout(timer);
-        finish({ ok: false, reason: 'IM WebSocket 连接错误' });
+        ws.addEventListener('error', () => {
+          clearTimeout(timer);
+          finish({ ok: false, reason: submitted ? '回复已提交，连接中断后结果待确认' : '聊天连接错误，尚未发送回复', retryable: !submitted, uncertain: submitted });
+        });
       });
     });
+  }
+
+  async function fetchShopMessages(shop) {
+    if (!shop?.cookies || shop.platform === 'taobao') return { imConnected: false, incomingMessages: [], reason: '缺少闲鱼店铺授权' };
+    const result = await fetchXianyuImOrdersAndSessions(shop.cookies, shop.sellerId, { messagesOnly: true });
+    const owner = xianyuUid(result.regUid);
+    const matches = Boolean(owner && owner === xianyuUid(shop.sellerId));
+    return { imConnected: Boolean(result.connected && matches), authenticatedUserId: owner,
+      cookies: matches ? result.cookies : shop.cookies, incomingMessages: matches ? result.incomingMessages || [] : [],
+      retryAt: result.retryAt || 0, rateLimited: Boolean(result.rateLimited),
+      reason: owner && !matches ? '聊天账号与店铺不一致，请更新授权' : result.reason || (matches ? '' : '聊天未连接，正在重试') };
   }
 
   const stockProbe = new Map();
@@ -2434,6 +2512,7 @@
     bootstrapMtopSession,
     callMtopApi,
     fetchXianyuImOrdersAndSessions,
+    fetchShopMessages,
     sendXianyuImMessages,
     sendBuyerMessage,
     readXianyuIncomingMessages,

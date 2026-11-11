@@ -4,6 +4,12 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
+  function replyResumeSince(checkedAt, now = Date.now()) {
+    const checked = Date.parse(checkedAt || '');
+    return Number.isFinite(checked) && now >= checked && now - checked <= 10 * 60000
+      ? Math.max(now - 10 * 60000, checked - 60000) : now;
+  }
+
   function createRunner({ Engine, Platform, readState, persist, clock = Date.now, makeToken }) {
     const inflight = new Set();
     const token = makeToken || (() => Array.from(globalThis.crypto.getRandomValues(new Uint8Array(32)), x => x.toString(16).padStart(2, '0')).join(''));
@@ -161,47 +167,133 @@
       }
     }
 
+    const pendingReplies = new Map();
+    function replyStatus(shop, patch) {
+      const a = readState().common.automation;
+      const statuses = a.replyStatus ||= {};
+      statuses[shop.id] = { ...statuses[shop.id], checkedAt: stamp(), ...patch };
+      save();
+    }
+
+    function selectReply(state, shop, msg) {
+      const itemId = String(msg.xianyuItemId || '');
+      const orders = state.sales.orders.filter(o => o.shopId === shop.id && String(o.sessionId) === String(msg.sessionId) &&
+        String(o.buyerUserId) === String(msg.buyerUserId) && (!itemId || String(o.xianyuItemId) === itemId));
+      const productIds = new Set(orders.map(o => o.productId).filter(Boolean));
+      const order = itemId || productIds.size <= 1 ? orders[0] : null;
+      const product = state.sales.products.find(p => p.shopId === shop.id && (itemId
+        ? String(p.xianyuItemId || '') === itemId : productIds.size === 1 && productIds.has(p.id)));
+      const scene = ({ pending_pay: 'unpaid', wait_pay: 'unpaid', completed: 'received', rated: 'received', refunding: 'aftersale', refunded: 'aftersale' })[order?.status] || 'consult';
+      const smart = scene === 'consult' || product?.smartReply?.matchType === 'any'
+        ? Engine.matchProductReply(state, product, msg.text, msg.createdAt) : { matched: false };
+      return { product, match: smart.matched ? smart : state.common.automation.replyLiveConfigured
+        ? Engine.matchAutoReply(state, msg.text, shop.id, scene, product?.id, false) : { matched: false } };
+    }
+
     async function replies(shop, remote, since) {
-      if (!remote.imConnected || shop.platform === 'taobao' || !shop.cookies) return;
       const state = readState();
       const a = state.common.automation;
+      if (!remote.imConnected || shop.platform === 'taobao' || !shop.cookies) {
+        replyStatus(shop, { connected: false, status: remote.rateLimited ? 'rate_limited' : 'disconnected',
+          retryAt: remote.retryAt || 0, detail: remote.reason || '闲鱼聊天未连接，等待重连' });
+        return;
+      }
       if (a.autoReplyEnabled === false || (!a.replyLiveConfigured && !state.sales.products.some(p => p.shopId === shop.id &&
-        (p.smartReply?.bargainTemplateId || p.smartReply?.offlineTemplateId)))) return;
+        (p.smartReply?.bargainTemplateId || p.smartReply?.offlineTemplateId)))) {
+        for (const [id, entry] of pendingReplies) if (entry.shopId === shop.id) pendingReplies.delete(id);
+        replyStatus(shop, { connected: true, status: 'paused', detail: a.autoReplyEnabled === false ? '自动回复总开关已关闭' : '该店铺未配置商品回复或店铺回复规则' });
+        return;
+      }
       const seen = a.replySeen ||= {};
       const cooldown = a.replyCooldown ||= {};
+      const attempts = a.replyAttempts ||= {};
+      const blockedTemplates = a.replyBlockedTemplates ||= {};
       const now = clock();
       for (const id of Object.keys(seen)) if (seen[id] < now - 86400000) delete seen[id];
       for (const id of Object.keys(cooldown)) if (cooldown[id] < now - 86400000) delete cooldown[id];
-      for (const msg of remote.incomingMessages || []) {
-        if (!msg.sessionId || !msg.buyerUserId || String(shop.sellerId) !== msg.sellerUserId || msg.createdAt < since || msg.createdAt > now + 30000) continue;
+      for (const id of Object.keys(attempts)) if (attempts[id].at < now - 86400000) delete attempts[id];
+      replyStatus(shop, { connected: true, status: 'waiting', detail: '聊天已连接，等待买家新文字消息', received: (remote.incomingMessages || []).length });
+      const delay = Math.max(0, Number(a.autoReplyCooldownSec ?? 30)) * 1000;
+      for (const msg of [...(remote.incomingMessages || [])].sort((x, y) => x.createdAt - y.createdAt)) {
+        if (!msg.id || !msg.sessionId || !msg.buyerUserId || !String(msg.text || '').trim() ||
+            String(shop.sellerId) !== String(msg.sellerUserId) || !Number.isFinite(msg.createdAt) ||
+            msg.createdAt < since || msg.createdAt > now + 30000) continue;
         const id = shop.id + ':' + msg.sessionId + ':' + msg.id;
         const room = shop.id + ':' + msg.sessionId;
         if (seen[id]) continue;
-        seen[id] = now;
-        const itemId = String(msg.xianyuItemId || '');
-        const conversationOrders = state.sales.orders.filter(o => o.shopId === shop.id && o.sessionId === msg.sessionId &&
-          o.buyerUserId === msg.buyerUserId && (!itemId || String(o.xianyuItemId) === itemId));
-        const orderProductIds = new Set(conversationOrders.map(o => o.productId).filter(Boolean));
-        const ord = itemId || orderProductIds.size <= 1 ? conversationOrders[0] : null;
-        const product = state.sales.products.find(p => p.shopId === shop.id && (itemId
-          ? String(p.xianyuItemId || '') === itemId
-          : orderProductIds.size === 1 && orderProductIds.has(p.id)));
-        const scene = ({ pending_pay: 'unpaid', wait_pay: 'unpaid', completed: 'received', rated: 'received', refunding: 'aftersale', refunded: 'aftersale' })[ord?.status] || 'consult';
-        const smart = scene === 'consult' || product?.smartReply?.matchType === 'any'
-          ? Engine.matchProductReply(state, product, msg.text, msg.createdAt) : { matched: false };
-        const match = smart.matched ? smart : a.replyLiveConfigured
-          ? Engine.matchAutoReply(state, msg.text, shop.id, scene, product?.id, false) : { matched: false };
-        const delay = Math.max(0, Number(a.autoReplyCooldownSec ?? 30)) * 1000;
-        if (!match.matched || (cooldown[room] != null && now - cooldown[room] < delay)) continue;
-        cooldown[room] = now;
+        if (attempts[id]?.status === 'sending' && !inflight.has('reply:' + room)) {
+          attempts[id].status = 'unknown'; attempts[id].reason = '应用中断时回复正在提交，请核对闲鱼聊天';
+        }
+        if (['sending', 'unknown'].includes(attempts[id]?.status)) {
+          if (attempts[id].status === 'unknown') replyStatus(shop, { status: 'unknown', detail: attempts[id].reason, lastError: attempts[id].reason });
+          continue;
+        }
+        const { product, match } = selectReply(state, shop, msg);
+        if (!match.matched) {
+          replyStatus(shop, { status: 'unmatched', detail: !product && !a.replyLiveConfigured
+            ? '这条消息未关联到已配置智能回复的商品' : '消息未命中关键词、在线时段或已启用的模板' });
+          continue;
+        }
+        const blocked = blockedTemplates[shop.id + ':' + Engine.fnv1aHex(match.reply)];
+        if (blocked) {
+          seen[id] = now;
+          replyStatus(shop, { status: 'blocked', detail: '平台已拒绝此模板内容，请修改回复模板后再试', lastError: blocked.reason });
+          continue;
+        }
+        if (delay > 0) for (const [olderId, entry] of pendingReplies) {
+          if (entry.room === room && olderId !== id && entry.msg.createdAt <= msg.createdAt && !inflight.has('reply:' + room)) {
+            pendingReplies.delete(olderId); seen[olderId] = now;
+          }
+        }
+        pendingReplies.set(id, { shopId: shop.id, room, msg });
+      }
+      for (const [id, entry] of [...pendingReplies]) {
+        if (entry.shopId !== shop.id || inflight.has('reply:' + entry.room)) continue;
+        if (clock() - entry.msg.createdAt > 15 * 60000) { pendingReplies.delete(id); continue; }
+        const { product, match } = selectReply(state, shop, entry.msg);
+        if (!match.matched) { pendingReplies.delete(id); continue; }
+        const blockedKey = shop.id + ':' + Engine.fnv1aHex(match.reply);
+        if (blockedTemplates[blockedKey]) { pendingReplies.delete(id); continue; }
+        if (cooldown[entry.room] != null && clock() - cooldown[entry.room] < delay) {
+          replyStatus(shop, { status: 'scheduled', detail: '已匹配模板，等待会话回复间隔后发送', productId: product?.id });
+          continue;
+        }
+        if (attempts[id]?.nextAt > clock()) {
+          replyStatus(shop, { status: 'retrying', detail: '上次未发送成功，正在等待重试', lastError: attempts[id].reason });
+          continue;
+        }
+        const key = 'reply:' + entry.room;
+        inflight.add(key);
+        const count = (attempts[id]?.count || 0) + 1;
+        attempts[id] = { status: 'sending', count, at: clock() };
         save();
         try {
-          const out = await Platform.sendBuyerMessage(shop, msg, match.reply);
-          if (!out?.ok) throw new Error(authError(out?.reason || out?.ret?.[0]));
+          const out = await Platform.sendBuyerMessage(shop, entry.msg, match.reply);
+          if (!out?.ok) {
+            const reason = authError(out?.reason || out?.ret?.[0]);
+            if (out?.blocked) blockedTemplates[blockedKey] = { at: clock(), reason };
+            const retry = out?.retryable === true && !out.uncertain && count < 3;
+            const status = out?.blocked ? 'blocked' : retry ? 'retrying' : out?.uncertain ? 'unknown' : 'failed';
+            attempts[id] = { status, count, at: clock(), reason,
+              ...(retry ? { nextAt: clock() + 15000 } : {}) };
+            if (!retry) { seen[id] = clock(); pendingReplies.delete(id); }
+            replyStatus(shop, { status, detail: reason, lastError: reason });
+            record(match.scenario || '自动回复', false, reason);
+            continue;
+          }
+          seen[id] = clock(); cooldown[entry.room] = clock();
+          pendingReplies.delete(id); delete attempts[id];
           const rule = state.common.autoReplies.find(r => r.id === match.ruleId);
           if (rule) { rule.hitCount = (rule.hitCount || 0) + 1; rule.lastHitAt = stamp(); }
+          replyStatus(shop, { status: 'sent', detail: '平台已确认接收回复', lastSentAt: stamp(), lastError: '', productId: product?.id });
           record(match.scenario || '自动回复', true, '平台已接收回复');
-        } catch (err) { record(match.scenario || '自动回复', false, authError(err.message)); }
+        } catch (err) {
+          const reason = authError(err.message);
+          attempts[id] = { status: 'unknown', count, at: clock(), reason };
+          seen[id] = clock(); pendingReplies.delete(id);
+          replyStatus(shop, { status: 'unknown', detail: '发送结果待确认，请查看闲鱼聊天', lastError: reason });
+          record(match.scenario || '自动回复', false, reason);
+        } finally { inflight.delete(key); save(); }
       }
       save();
     }
@@ -271,5 +363,5 @@
     return { products, sendDelivery, confirmations, replies, restock, maintenance };
   }
 
-  return { createRunner };
+  return { createRunner, replyResumeSince };
 });

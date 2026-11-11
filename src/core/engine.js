@@ -7,7 +7,7 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  const APP_VERSION = '2.5.8';
+  const APP_VERSION = '2.5.9';
   const APP_NAME = '闲宝自动管家';
   function normalizeStock(value) {
     if (typeof value !== 'number' && (typeof value !== 'string' || !/^\d+$/.test(value.trim()))) return null;

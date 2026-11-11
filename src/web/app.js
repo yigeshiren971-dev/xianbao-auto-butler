@@ -80,6 +80,8 @@
   let state = loadState();
   const automation = window.XianBaoAutomation?.createRunner({ Engine, Platform, readState: () => state, persist: saveState });
   const replyStartedAt = Date.now();
+  const replyResumePoints = new Map(state.sales.shops.map(shop => [shop.id,
+    window.XianBaoAutomation?.replyResumeSince(state.common.automation.replyStatus?.[shop.id]?.checkedAt, replyStartedAt) ?? replyStartedAt]));
   const selectedProducts = new Set();
   let visibleProducts = [];
   let visibleOrders = [];
@@ -828,6 +830,37 @@
   }
 
   let bgOrderPollBusy = false;
+  const replyPollBusy = new Set();
+  async function pollRemoteReplies() {
+    if (!automation || !Platform?.fetchShopMessages || qrModalState.syncing) return;
+    let changed = false;
+    await Promise.allSettled(state.sales.shops.map(async shop => {
+      if (shop.platform === 'taobao' || !shop.cookies || replyPollBusy.has(shop.id)) return;
+      const a = state.common.automation;
+      if (a.autoReplyEnabled === false || (!a.replyLiveConfigured && !state.sales.products.some(p => p.shopId === shop.id &&
+          (p.smartReply?.bargainTemplateId || p.smartReply?.offlineTemplateId)))) return;
+      const snapshot = () => {
+        const status = a.replyStatus?.[shop.id] || {};
+        return JSON.stringify([shop.imConnected, shop.authStatus, status.status, status.detail, status.lastSentAt, status.lastError]);
+      };
+      const previous = snapshot();
+      replyPollBusy.add(shop.id);
+      try {
+        const remote = await Platform.fetchShopMessages(shop);
+        shop.imConnected = Boolean(remote.imConnected);
+        if (remote.authenticatedUserId && String(remote.authenticatedUserId) !== String(shop.sellerId)) {
+          shop.authStatus = 'mismatch'; shop.online = false;
+          shop.identitySyncError = '授权账号不匹配，请重新扫码';
+        } else if (remote.imConnected && remote.cookies) shop.cookies = remote.cookies;
+        await automation.replies(shop, remote, replyResumePoints.get(shop.id) ?? replyStartedAt);
+      } catch (_) {
+        shop.imConnected = false;
+        await automation.replies(shop, { imConnected: false, reason: '消息检查失败，正在自动重连' }, replyStartedAt);
+      } finally { replyPollBusy.delete(shop.id); saveState(); changed = changed || previous !== snapshot(); }
+    }));
+    if (changed && !activeModal && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) render();
+  }
+
   async function pollRemoteOrdersAndAutoDeliver() {
     if (bgOrderPollBusy || !Platform || qrModalState.syncing || state.sales.shops.length === 0) return;
     bgOrderPollBusy = true;
@@ -860,7 +893,6 @@
             deliveredCount += await pushAutoDeliveredOrders(shop, synced.autoDeliveredList);
             saveState();
             await automation?.confirmations(shop, remote.remoteOrders);
-            await automation?.replies(shop, remote, replyStartedAt);
             await automation?.restock(shop);
           }
           const shopChanged = previous !== snapshot();
@@ -3620,6 +3652,9 @@ ${esc(renderedStmt)}
     const effScene = ['consult', 'unpaid', 'received', 'aftersale'].includes(sub) ? sub : autoReplySceneFilter;
     const list = state.common.autoReplies.filter(r => effScene === 'ALL' || (r.scene || 'consult') === effScene);
     const sceneLabel = s => ({ ALL: '所有场景', consult: '售前咨询', unpaid: '拍下未付款催付', received: '确认收货关怀', aftersale: '售后安抚' }[s] || '售前咨询');
+    const replyConfigured = state.common.automation.replyLiveConfigured || state.sales.products.some(p =>
+      p.platform !== 'taobao' && (p.smartReply?.bargainTemplateId || p.smartReply?.offlineTemplateId));
+    const replyEnabled = replyConfigured && state.common.automation.autoReplyEnabled !== false;
 
     return `
       <div class="toolbar">
@@ -3634,7 +3669,7 @@ ${esc(renderedStmt)}
       <div class="panel">
         <div class="panel-header">
           <div class="panel-title">测试回复规则</div>
-          <span class="badge ${state.common.automation.replyLiveConfigured && state.common.automation.autoReplyEnabled !== false && state.sales.shops.some(s => s.imConnected) ? 'green' : 'gray'}">${!state.common.automation.replyLiveConfigured || state.common.automation.autoReplyEnabled === false ? '店铺回复规则未启用' : state.sales.shops.some(s => s.imConnected) ? '闲鱼消息已连接' : '闲鱼消息未连接'}</span>
+          <span class="badge ${replyEnabled && state.sales.shops.some(s => s.imConnected) ? 'green' : 'gray'}">${state.common.automation.autoReplyEnabled === false ? '自动回复总开关已关闭' : !replyConfigured ? '尚未配置自动回复' : state.sales.shops.some(s => s.imConnected) ? '闲鱼消息已连接' : '闲鱼消息未连接'}</span>
         </div>
         <div style="display:flex;gap:10px;align-items:center">
           <select class="field-select" id="ar-test-scene" style="width:140px">
@@ -4050,6 +4085,7 @@ ${esc(renderedStmt)}
         <p class="template-preview" id="${id}-preview" hidden></p>
       </div>`;
     const blocked = state.common.automation.autoReplyEnabled === false;
+    const replyState = state.common.automation.replyStatus?.[p.shopId];
     return `<div class="modal-backdrop">
       <div role="dialog" aria-modal="true" aria-labelledby="product-reply-title" class="modal-card">
         <div class="modal-head"><h3 id="product-reply-title">商品智能回复</h3><button class="btn btn-sm" id="modal-close">关闭</button></div>
@@ -4081,7 +4117,8 @@ ${esc(renderedStmt)}
               <p class="field-note">按北京时间计算。开始晚于结束时，在线时段跨午夜。</p>
             </div>
           </div>
-          <p class="field-note">保持应用运行并连接闲鱼聊天后，回复才会发送。${!p.xianyuItemId ? '此商品尚无平台商品编号，需先同步关联商品。' : ''}</p>
+          <p class="field-note">保持应用运行并连接闲鱼聊天后，回复才会发送。回复间隔内的新消息会延后处理。${!p.xianyuItemId ? '此商品尚无平台商品编号，需先同步关联商品。' : ''}</p>
+          <p class="field-note" role="status">该店铺最近回复状态：${esc(replyState?.detail || '保存设置后开始检查买家新消息')}。${replyState?.lastSentAt ? ` 最近成功：${esc(replyState.lastSentAt)}。` : ''}${replyState?.lastError ? ` 最近错误：${esc(replyState.lastError)}。` : ''}</p>
           ${blocked ? '<label class="inline-check"><input type="checkbox" id="reply-enable-live"> 同时开启闲鱼自动回复总开关</label>' : ''}
           <p class="form-error" id="product-template-error" role="alert" hidden></p>
           <div class="modal-foot">
@@ -5866,7 +5903,16 @@ ${esc(renderedStmt)}
   }
 
   // Expose AX (Agent Experience) programmatic interface
+  let lastBackgroundOrderCheck = 0;
   window.__XIANBAO_AGENT__ = {
+    backgroundTick: () => {
+      pollRemoteReplies().catch(() => {});
+      if (Date.now() - lastBackgroundOrderCheck >= 10000) {
+        lastBackgroundOrderCheck = Date.now();
+        pollRemoteOrdersAndAutoDeliver().catch(() => {});
+        automation?.maintenance().catch(() => {});
+      }
+    },
     version: Engine.APP_VERSION,
     getState: () => JSON.parse(JSON.stringify(state)),
     getMetrics: () => Engine.getOverviewMetrics(state),
@@ -5906,8 +5952,11 @@ ${esc(renderedStmt)}
     setTimeout(() => {
       autoRecoverNativeSessions().catch(() => {});
     }, 120);
+    setTimeout(() => { pollRemoteReplies().catch(() => {}); }, 250);
   }
-  if (typeof setInterval === 'function' && typeof window !== 'undefined' && window.navigator && !window.__XIANBAO_TEST_MODE__) {
+  if (typeof setInterval === 'function' && typeof window !== 'undefined' && window.navigator && !window.__XIANBAO_TEST_MODE__ && !window.__XIANBAO_NATIVE_SCHEDULER__) {
+    const replyTimer = setInterval(() => { pollRemoteReplies().catch(() => {}); }, 3000);
+    if (replyTimer && typeof replyTimer.unref === 'function') replyTimer.unref();
     const bgTimer = setInterval(() => {
       pollRemoteOrdersAndAutoDeliver().catch(() => {});
       automation?.maintenance().catch(() => {});

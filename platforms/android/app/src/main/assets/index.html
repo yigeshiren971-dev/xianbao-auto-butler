@@ -1661,126 +1661,178 @@ img { max-width: 100%; }
     });
   }
 
-  async function fetchXianyuImOrdersAndSessions(cookies, sellerId) {
-    const WsCtor = (typeof WebSocket !== 'undefined' && WebSocket) || (typeof global !== 'undefined' && global.WebSocket);
-    if (!WsCtor || !cookies) return { ok: false, orders: [], sessions: [] };
+  const imOperations = new Map();
+  const imConversationCache = new Map();
+  function queueImOperation(cookies, sellerId, operation) {
+    const key = xianyuUid(sellerId || parseCookieString(cookies).unb) || md5Hex(cookies);
+    const previous = imOperations.get(key) || Promise.resolve();
+    const result = previous.catch(() => {}).then(operation);
+    const tail = result.catch(() => {});
+    imOperations.set(key, tail);
+    return result.finally(() => { if (imOperations.get(key) === tail) imOperations.delete(key); });
+  }
 
-    const map = parseCookieString(cookies);
-    const cna = map.cna || 'xianbao001';
-    const uid = String(sellerId || map.unb || '');
-    const deviceId = `${cna}-${uid || 'xy'}`;
-    const appKey = '444e9908a51d1cb236a27862abc769c9';
+  async function readXianyuConversations(cookies, sellerId, options = {}) {
+    return queueImOperation(cookies, sellerId, async () => {
+      const WsCtor = (typeof WebSocket !== 'undefined' && WebSocket) || (typeof global !== 'undefined' && global.WebSocket);
+      if (!WsCtor || !cookies) return { ok: false, orders: [], sessions: [] };
 
-    const tokenRes = await callMtopApi({
-      platform: 'xianyu',
-      api: 'mtop.taobao.idlemessage.pc.login.token',
-      version: '1.0',
-      method: 'POST',
-      data: { appKey, deviceId },
-      cookies
-    });
-    if (!tokenRes.ok || !tokenRes.data || !tokenRes.data.accessToken) {
-      return { ok: false, orders: [], sessions: [], cookies: tokenRes.cookies || cookies };
-    }
-    const accessToken = tokenRes.data.accessToken;
-    const updatedCookies = tokenRes.cookies || cookies;
+      const map = parseCookieString(cookies);
+      const cna = map.cna || 'xianbao001';
+      const uid = String(sellerId || map.unb || '');
+      const cacheKey = uid + ':' + md5Hex(map.cookie2 || map.sgcookie || cookies);
+      const cached = imConversationCache.get(cacheKey) || { until: 0, limitCount: 0, historyAt: 0 };
+      cached.needHistory = cached.needHistory || !options.messagesOnly;
+      imConversationCache.set(cacheKey, cached);
+      if (cached.result && Date.now() < cached.until) return cached.result;
+      const history = cached.needHistory && Date.now() - cached.historyAt >= 5 * 60000;
+      const maxPages = history ? 3 : 1;
+      const deviceId = `${cna}-${uid || 'xy'}`;
+      const appKey = '444e9908a51d1cb236a27862abc769c9';
 
-    const rawConvs = await new Promise((resolve) => {
-      let settled = false;
-      const finish = (list) => {
-        if (settled) return;
-        settled = true;
-        resolve(Array.isArray(list) ? list : []);
-      };
-      let ws;
-      try {
-        ws = new WsCtor('wss://wss-goofish.dingtalk.com:443');
-      } catch (_) {
-        return finish([]);
-      }
-      const timer = setTimeout(() => {
-        try { ws.close(); } catch (_) {}
-        finish([]);
-      }, 6500);
-
-      const regMid = `${Math.floor(Math.random() * 9000000 + 1000000)} 0`;
-      let listMid = `${Math.floor(Math.random() * 9000000 + 1000000)} 0`;
-      let regUid = '';
-      let pageCount = 0;
-      const allConvs = [];
-
-      ws.addEventListener('open', () => {
-        try {
-          ws.send(JSON.stringify({
-            lwp: '/reg',
-            headers: {
-              'cache-header': 'app-key token ua wv',
-              'app-key': appKey,
-              token: accessToken,
-              ua: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36',
-              dt: 'j',
-              wv: 'im:3,au:3,sy:6',
-              sync: '0,0;0;0;',
-              did: deviceId,
-              mid: regMid
-            }
-          }));
-        } catch (_) {}
+      const tokenRes = await callMtopApi({
+        platform: 'xianyu',
+        api: 'mtop.taobao.idlemessage.pc.login.token',
+        version: '1.0',
+        method: 'POST',
+        data: { appKey, deviceId },
+        cookies
       });
+      if (!tokenRes.ok || !tokenRes.data || !tokenRes.data.accessToken) {
+        return { ok: false, orders: [], sessions: [], reason: '聊天授权不可用，请更新店铺授权', cookies: tokenRes.cookies || cookies };
+      }
+      const accessToken = tokenRes.data.accessToken;
+      const updatedCookies = tokenRes.cookies || cookies;
 
-      ws.addEventListener('message', (evt) => {
+      const rawConvs = await new Promise((resolve) => {
+        let settled = false;
+        const finish = (list) => {
+          if (settled) return;
+          settled = true;
+          resolve(Array.isArray(list) ? list : []);
+        };
+        let ws;
         try {
-          const raw = typeof evt.data === 'string' ? evt.data : String(evt.data || '');
-          const msg = JSON.parse(raw);
-          if (msg.headers && msg.headers.mid === regMid && msg.code === 200) {
-            if (msg.headers['reg-uid']) {
-              regUid = String(msg.headers['reg-uid']).replace(/@goofish$/i, '');
-            }
+          ws = new WsCtor('wss://wss-goofish.dingtalk.com:443');
+        } catch (_) {
+          return finish([]);
+        }
+        const timer = setTimeout(() => {
+          try { ws.close(); } catch (_) {}
+          finish([]);
+        }, 6500);
+
+        const regMid = `${Math.floor(Math.random() * 9000000 + 1000000)} 0`;
+        let listMid = `${Math.floor(Math.random() * 9000000 + 1000000)} 0`;
+        let regUid = '';
+        let pageCount = 0;
+        const allConvs = [];
+
+        ws.addEventListener('open', () => {
+          try {
             ws.send(JSON.stringify({
-              lwp: '/r/Conversation/listNewestPagination',
-              headers: { mid: listMid },
-              body: [Number.MAX_SAFE_INTEGER, 50]
+              lwp: '/reg',
+              headers: {
+                'cache-header': 'app-key token ua wv',
+                'app-key': appKey,
+                token: accessToken,
+                ua: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36',
+                dt: 'j',
+                wv: 'im:3,au:3,sy:6',
+                sync: '0,0;0;0;',
+                did: deviceId,
+                mid: regMid
+              }
             }));
-          } else if (msg.headers && msg.headers.mid === listMid) {
-            const convs = (msg.body && msg.body.userConvs) || [];
-            allConvs.push(...convs);
-            pageCount++;
-            const hasMore = Boolean(msg.body && msg.body.hasMore);
-            const lastConv = convs[convs.length - 1];
-            const lastSc = lastConv && lastConv.singleChatUserConversation && (lastConv.singleChatUserConversation.singleChatConversation || lastConv.singleChatUserConversation);
-            const nextCursor = (lastConv && lastConv.sortTime) || (lastSc && lastSc.createAt) || 0;
-            if (hasMore && pageCount < 3 && nextCursor > 0) {
-              listMid = `${Math.floor(Math.random() * 9000000 + 1000000)} 0`;
+          } catch (_) {}
+        });
+
+        ws.addEventListener('message', (evt) => {
+          try {
+            const raw = typeof evt.data === 'string' ? evt.data : String(evt.data || '');
+            const msg = JSON.parse(raw);
+            if (msg.headers && msg.headers.mid === regMid && msg.code === 200) {
+              if (msg.headers['reg-uid']) {
+                regUid = String(msg.headers['reg-uid']).replace(/@goofish$/i, '');
+              }
               ws.send(JSON.stringify({
                 lwp: '/r/Conversation/listNewestPagination',
                 headers: { mid: listMid },
-                body: [nextCursor, 50]
+                body: [Number.MAX_SAFE_INTEGER, 50]
               }));
-            } else {
-              clearTimeout(timer);
-              allConvs._regUid = regUid;
-              try { ws.close(); } catch (_) {}
-              finish(allConvs);
+            } else if (msg.headers && msg.headers.mid === listMid) {
+              if (Number(msg.code) !== 200 || !Array.isArray(msg.body?.userConvs)) {
+                clearTimeout(timer);
+                allConvs._regUid = regUid;
+                allConvs._readError = String(msg.body?.reason || '平台未返回会话列表');
+                allConvs._rateLimited = String(msg.body?.code) === '400600001' || /flow.?control|限流|throttl/i.test(allConvs._readError);
+                finish(allConvs);
+                try { ws.close(); } catch (_) {}
+                return;
+              }
+              const convs = (msg.body && msg.body.userConvs) || [];
+              allConvs.push(...convs);
+              pageCount++;
+              const hasMore = Boolean(msg.body && msg.body.hasMore);
+              const lastConv = convs[convs.length - 1];
+              const lastSc = lastConv && lastConv.singleChatUserConversation && (lastConv.singleChatUserConversation.singleChatConversation || lastConv.singleChatUserConversation);
+              const nextCursor = (lastConv && lastConv.sortTime) || (lastSc && lastSc.createAt) || 0;
+              if (hasMore && pageCount < maxPages && nextCursor > 0) {
+                listMid = `${Math.floor(Math.random() * 9000000 + 1000000)} 0`;
+                ws.send(JSON.stringify({
+                  lwp: '/r/Conversation/listNewestPagination',
+                  headers: { mid: listMid },
+                  body: [nextCursor, 50]
+                }));
+              } else {
+                clearTimeout(timer);
+                allConvs._regUid = regUid;
+                try { ws.close(); } catch (_) {}
+                finish(allConvs);
+              }
             }
-          }
-        } catch (_) {}
+          } catch (_) {}
+        });
+
+        ws.addEventListener('error', () => {
+          clearTimeout(timer);
+          finish([]);
+        });
+        ws.addEventListener('close', () => {
+          clearTimeout(timer);
+          finish([]);
+        });
       });
 
-      ws.addEventListener('error', () => {
-        clearTimeout(timer);
-        finish([]);
-      });
-      ws.addEventListener('close', () => {
-        clearTimeout(timer);
-        finish([]);
-      });
+      cached.limitCount = rawConvs._rateLimited ? cached.limitCount + 1 : 0;
+      const wait = rawConvs._rateLimited ? Math.min(300000, 60000 * 2 ** (cached.limitCount - 1)) : rawConvs._readError || !rawConvs._regUid ? 10000 : 15000;
+      cached.until = Date.now() + wait;
+      if (history && !rawConvs._readError && rawConvs._regUid) cached.historyAt = Date.now();
+      cached.result = { rawConvs, updatedCookies, accessToken, deviceId, retryAt: rawConvs._rateLimited ? cached.until : 0 };
+      return cached.result;
     });
+  }
+
+  async function fetchXianyuImOrdersAndSessions(cookies, sellerId, options = {}) {
+    const connection = await readXianyuConversations(cookies, sellerId, options);
+    if (!connection.rawConvs) return connection;
+    const { rawConvs, updatedCookies, accessToken, deviceId } = connection;
 
     if (sellerId && rawConvs._regUid && xianyuUid(sellerId) !== xianyuUid(rawConvs._regUid)) {
       return { ok: false, orders: [], refunds: [], incomingMessages: [], connected: false,
         regUid: xianyuUid(rawConvs._regUid), cookies: updatedCookies };
     }
+    if (rawConvs._readError) return {
+      ok: false, connected: false, regUid: String(rawConvs._regUid || ''), orders: [], refunds: [], incomingMessages: [], cookies: updatedCookies,
+      rateLimited: Boolean(rawConvs._rateLimited), retryAt: connection.retryAt || 0,
+      reason: rawConvs._rateLimited ? '平台暂时限制消息读取，已暂停请求并等待自动重试' : rawConvs._readError
+    };
     const incomingMessages = readXianyuIncomingMessages(rawConvs, rawConvs._regUid);
+    if (options.messagesOnly) return {
+      ok: Boolean(rawConvs._regUid), connected: Boolean(rawConvs._regUid),
+      regUid: String(rawConvs._regUid || ''), incomingMessages, cookies: updatedCookies,
+      reason: rawConvs._regUid ? '' : '聊天连接未完成，正在重试'
+    };
     const orders = [];
     const refunds = [];
     const seenOrders = new Set();
@@ -2039,125 +2091,151 @@ img { max-width: 100%; }
     const deviceId = `${cna}-${uid || 'xy'}`;
     const appKey = '444e9908a51d1cb236a27862abc769c9';
 
-    const tokenRes = await callMtopApi({
-      platform: 'xianyu',
-      api: 'mtop.taobao.idlemessage.pc.login.token',
-      version: '1.0',
-      method: 'POST',
-      data: { appKey, deviceId },
-      cookies
-    });
-    if (!tokenRes.ok || !tokenRes.data || !tokenRes.data.accessToken) {
-      return { ok: false, reason: '获取闲鱼 IM Token 失败', ret: tokenRes.ret };
-    }
-    const accessToken = tokenRes.data.accessToken;
-
-    return new Promise((resolve) => {
-      let settled = false;
-      const finish = (res) => {
-        if (settled) return;
-        settled = true;
-        resolve(res);
-      };
-      let ws;
-      try {
-        ws = new WsCtor('wss://wss-goofish.dingtalk.com:443');
-      } catch (err) {
-        return finish({ ok: false, reason: String(err && err.message || err) });
+    return queueImOperation(cookies, uid, async () => {
+      const tokenRes = await callMtopApi({
+        platform: 'xianyu',
+        api: 'mtop.taobao.idlemessage.pc.login.token',
+        version: '1.0',
+        method: 'POST',
+        data: { appKey, deviceId },
+        cookies
+      });
+      if (!tokenRes.ok || !tokenRes.data || !tokenRes.data.accessToken) {
+        return { ok: false, reason: '获取闲鱼 IM Token 失败，请更新店铺授权', ret: tokenRes.ret, retryable: true };
       }
-      const timer = setTimeout(() => {
-        try { ws.close(); } catch (_) {}
-        finish({ ok: false, reason: 'IM WebSocket 发送超时' });
-      }, 7500);
+      const accessToken = tokenRes.data.accessToken;
 
-      const regMid = `${Math.floor(Math.random() * 9000000 + 1000000)} 0`;
-      const sendMids = new Set();
-      const sentResults = [];
-
-      ws.addEventListener('open', () => {
+      return new Promise((resolve) => {
+        let settled = false;
+        let submitted = false;
+        const finish = (res) => {
+          if (settled) return;
+          settled = true;
+          resolve(res);
+        };
+        let ws;
         try {
-          ws.send(JSON.stringify({
-            lwp: '/reg',
-            headers: {
-              'cache-header': 'app-key token ua wv',
-              'app-key': appKey,
-              token: accessToken,
-              ua: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36',
-              dt: 'j',
-              wv: 'im:3,au:3,sy:6',
-              sync: '0,0;0;0;',
-              did: deviceId,
-              mid: regMid
-            }
-          }));
-        } catch (_) {}
-      });
+          ws = new WsCtor('wss://wss-goofish.dingtalk.com:443');
+        } catch (err) {
+          return finish({ ok: false, reason: String(err && err.message || err), retryable: true });
+        }
+        const timer = setTimeout(() => {
+          try { ws.close(); } catch (_) {}
+          finish({ ok: false, reason: submitted ? '回复已提交，但未收到平台确认' : '聊天连接超时，尚未发送回复', retryable: !submitted, uncertain: submitted });
+        }, 7500);
 
-      ws.addEventListener('message', (evt) => {
-        try {
-          const raw = typeof evt.data === 'string' ? evt.data : String(evt.data || '');
-          const msg = JSON.parse(raw);
-          const mid = msg.headers && msg.headers.mid;
-          if (mid === regMid && msg.code === 200) {
-            if (!uid || xianyuUid(msg.headers?.['reg-uid']) !== xianyuUid(uid)) {
-              clearTimeout(timer);
-              try { ws.close(); } catch (_) {}
-              finish({ ok: false, reason: '聊天登录账号与店铺不一致，请重新扫码授权' });
-              return;
-            }
-            msgList.forEach((text, idx) => {
-              const sMid = `${Math.floor(Math.random() * 9000000 + 1000000)} 0`;
-              sendMids.add(sMid);
-              const payloadData = utf8ToBase64(JSON.stringify({
-                contentType: 1,
-                text: { text }
-              }));
-              const receivers = [`${buyerUserId}@goofish`];
-              if (uid) receivers.push(`${uid}@goofish`);
-              ws.send(JSON.stringify({
-                lwp: '/r/MessageSend/sendByReceiverScope',
-                headers: { mid: sMid },
-                body: [
-                  {
-                    uuid: `-${Date.now()}${idx}${Math.floor(Math.random() * 900 + 100)}`,
-                    cid: `${sessionId}@goofish`,
-                    conversationType: 1,
-                    content: {
-                      contentType: 101,
-                      custom: {
-                        type: 1,
-                        data: payloadData
-                      }
+        const regMid = `${Math.floor(Math.random() * 9000000 + 1000000)} 0`;
+        const sendMids = new Set();
+        const sentResults = [];
+
+        ws.addEventListener('open', () => {
+          try {
+            ws.send(JSON.stringify({
+              lwp: '/reg',
+              headers: {
+                'cache-header': 'app-key token ua wv',
+                'app-key': appKey,
+                token: accessToken,
+                ua: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36',
+                dt: 'j',
+                wv: 'im:3,au:3,sy:6',
+                sync: '0,0;0;0;',
+                did: deviceId,
+                mid: regMid
+              }
+            }));
+          } catch (_) {}
+        });
+
+        ws.addEventListener('message', (evt) => {
+          try {
+            const raw = typeof evt.data === 'string' ? evt.data : String(evt.data || '');
+            const msg = JSON.parse(raw);
+            const mid = msg.headers && msg.headers.mid;
+            if (mid === regMid && msg.code === 200) {
+              if (!uid || xianyuUid(msg.headers?.['reg-uid']) !== xianyuUid(uid)) {
+                clearTimeout(timer);
+                try { ws.close(); } catch (_) {}
+                finish({ ok: false, reason: '聊天登录账号与店铺不一致，请重新扫码授权', retryable: false });
+                return;
+              }
+              msgList.forEach((text, idx) => {
+                const sMid = `${Math.floor(Math.random() * 9000000 + 1000000)} 0`;
+                sendMids.add(sMid);
+                const uuid = typeof globalThis.crypto?.randomUUID === 'function' ? globalThis.crypto.randomUUID()
+                  : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
+                    const n = Math.floor(Math.random() * 16); return (c === 'x' ? n : (n & 3) | 8).toString(16);
+                  });
+                const payloadData = utf8ToBase64(JSON.stringify({
+                  contentType: 1,
+                  text: { text }
+                }));
+                const receivers = [`${buyerUserId}@goofish`];
+                if (uid) receivers.push(`${uid}@goofish`);
+                submitted = true;
+                ws.send(JSON.stringify({
+                  lwp: '/r/MessageSend/sendByReceiverScope',
+                  headers: { mid: sMid },
+                  body: [
+                    {
+                      uuid: `-${Date.now()}${uuid}`,
+                      cid: `${sessionId}@goofish`,
+                      conversationType: 1,
+                      content: {
+                        contentType: 101,
+                        custom: {
+                          type: 1,
+                          data: payloadData
+                        }
+                      },
+                      redPointPolicy: 0,
+                      extension: { extJson: '{}' },
+                      ctx: { appVersion: '1.0', platform: 'web' },
+                      mtags: {},
+                      msgReadStatusSetting: 1
                     },
-                    redPointPolicy: 0,
-                    extension: { extJson: '{}' },
-                    ctx: { appVersion: '1.0', platform: 'web' },
-                    mtags: {},
-                    msgReadStatusSetting: 1
-                  },
-                  {
-                    actualReceivers: receivers
-                  }
-                ]
-              }));
-            });
-          } else if (mid && sendMids.has(mid)) {
-            sentResults.push({ mid, code: msg.code, body: msg.body });
-            if (sentResults.length >= sendMids.size) {
-              clearTimeout(timer);
-              try { ws.close(); } catch (_) {}
-              const allOk = sentResults.every((r) => r.code === 200);
-              finish({ ok: allOk, sentCount: sentResults.length, results: sentResults });
+                    {
+                      actualReceivers: receivers
+                    }
+                  ]
+                }));
+              });
+            } else if (mid && sendMids.has(mid)) {
+              sentResults.push({ mid, code: Number(msg.code), body: msg.body });
+              if (sentResults.length >= sendMids.size) {
+                clearTimeout(timer);
+                try { ws.close(); } catch (_) {}
+                const accepted = r => r.code === 200 && Boolean(r.body?.messageId);
+                const allOk = sentResults.every(accepted);
+                const failed = sentResults.find(r => !accepted(r));
+                const reason = failed ? String(failed.body?.reason || failed.body?.code || '平台未返回消息编号').slice(0, 160) : '';
+                const blocked = Boolean(failed && /不当信息|违规|违禁|敏感|禁止发送|内容.*拒绝|内容.*限制/.test(reason));
+                finish({ ok: allOk, sentCount: sentResults.filter(accepted).length, results: sentResults,
+                  blocked, retryable: !blocked && sentResults.every(r => r.code === 429 || r.code >= 500),
+                  uncertain: !allOk && sentResults.some(r => r.code === 200 && !r.body?.messageId),
+                  reason: allOk ? '' : `聊天发送失败（${failed.code}）：${reason}` });
+              }
             }
-          }
-        } catch (_) {}
-      });
+          } catch (_) {}
+        });
 
-      ws.addEventListener('error', () => {
-        clearTimeout(timer);
-        finish({ ok: false, reason: 'IM WebSocket 连接错误' });
+        ws.addEventListener('error', () => {
+          clearTimeout(timer);
+          finish({ ok: false, reason: submitted ? '回复已提交，连接中断后结果待确认' : '聊天连接错误，尚未发送回复', retryable: !submitted, uncertain: submitted });
+        });
       });
     });
+  }
+
+  async function fetchShopMessages(shop) {
+    if (!shop?.cookies || shop.platform === 'taobao') return { imConnected: false, incomingMessages: [], reason: '缺少闲鱼店铺授权' };
+    const result = await fetchXianyuImOrdersAndSessions(shop.cookies, shop.sellerId, { messagesOnly: true });
+    const owner = xianyuUid(result.regUid);
+    const matches = Boolean(owner && owner === xianyuUid(shop.sellerId));
+    return { imConnected: Boolean(result.connected && matches), authenticatedUserId: owner,
+      cookies: matches ? result.cookies : shop.cookies, incomingMessages: matches ? result.incomingMessages || [] : [],
+      retryAt: result.retryAt || 0, rateLimited: Boolean(result.rateLimited),
+      reason: owner && !matches ? '聊天账号与店铺不一致，请更新授权' : result.reason || (matches ? '' : '聊天未连接，正在重试') };
   }
 
   const stockProbe = new Map();
@@ -2846,6 +2924,7 @@ img { max-width: 100%; }
     bootstrapMtopSession,
     callMtopApi,
     fetchXianyuImOrdersAndSessions,
+    fetchShopMessages,
     sendXianyuImMessages,
     sendBuyerMessage,
     readXianyuIncomingMessages,
@@ -2871,7 +2950,7 @@ img { max-width: 100%; }
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  const APP_VERSION = '2.5.8';
+  const APP_VERSION = '2.5.9';
   const APP_NAME = '闲宝自动管家';
   function normalizeStock(value) {
     if (typeof value !== 'number' && (typeof value !== 'string' || !/^\d+$/.test(value.trim()))) return null;
@@ -6179,6 +6258,12 @@ img { max-width: 100%; }
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
+  function replyResumeSince(checkedAt, now = Date.now()) {
+    const checked = Date.parse(checkedAt || '');
+    return Number.isFinite(checked) && now >= checked && now - checked <= 10 * 60000
+      ? Math.max(now - 10 * 60000, checked - 60000) : now;
+  }
+
   function createRunner({ Engine, Platform, readState, persist, clock = Date.now, makeToken }) {
     const inflight = new Set();
     const token = makeToken || (() => Array.from(globalThis.crypto.getRandomValues(new Uint8Array(32)), x => x.toString(16).padStart(2, '0')).join(''));
@@ -6336,47 +6421,133 @@ img { max-width: 100%; }
       }
     }
 
+    const pendingReplies = new Map();
+    function replyStatus(shop, patch) {
+      const a = readState().common.automation;
+      const statuses = a.replyStatus ||= {};
+      statuses[shop.id] = { ...statuses[shop.id], checkedAt: stamp(), ...patch };
+      save();
+    }
+
+    function selectReply(state, shop, msg) {
+      const itemId = String(msg.xianyuItemId || '');
+      const orders = state.sales.orders.filter(o => o.shopId === shop.id && String(o.sessionId) === String(msg.sessionId) &&
+        String(o.buyerUserId) === String(msg.buyerUserId) && (!itemId || String(o.xianyuItemId) === itemId));
+      const productIds = new Set(orders.map(o => o.productId).filter(Boolean));
+      const order = itemId || productIds.size <= 1 ? orders[0] : null;
+      const product = state.sales.products.find(p => p.shopId === shop.id && (itemId
+        ? String(p.xianyuItemId || '') === itemId : productIds.size === 1 && productIds.has(p.id)));
+      const scene = ({ pending_pay: 'unpaid', wait_pay: 'unpaid', completed: 'received', rated: 'received', refunding: 'aftersale', refunded: 'aftersale' })[order?.status] || 'consult';
+      const smart = scene === 'consult' || product?.smartReply?.matchType === 'any'
+        ? Engine.matchProductReply(state, product, msg.text, msg.createdAt) : { matched: false };
+      return { product, match: smart.matched ? smart : state.common.automation.replyLiveConfigured
+        ? Engine.matchAutoReply(state, msg.text, shop.id, scene, product?.id, false) : { matched: false } };
+    }
+
     async function replies(shop, remote, since) {
-      if (!remote.imConnected || shop.platform === 'taobao' || !shop.cookies) return;
       const state = readState();
       const a = state.common.automation;
+      if (!remote.imConnected || shop.platform === 'taobao' || !shop.cookies) {
+        replyStatus(shop, { connected: false, status: remote.rateLimited ? 'rate_limited' : 'disconnected',
+          retryAt: remote.retryAt || 0, detail: remote.reason || '闲鱼聊天未连接，等待重连' });
+        return;
+      }
       if (a.autoReplyEnabled === false || (!a.replyLiveConfigured && !state.sales.products.some(p => p.shopId === shop.id &&
-        (p.smartReply?.bargainTemplateId || p.smartReply?.offlineTemplateId)))) return;
+        (p.smartReply?.bargainTemplateId || p.smartReply?.offlineTemplateId)))) {
+        for (const [id, entry] of pendingReplies) if (entry.shopId === shop.id) pendingReplies.delete(id);
+        replyStatus(shop, { connected: true, status: 'paused', detail: a.autoReplyEnabled === false ? '自动回复总开关已关闭' : '该店铺未配置商品回复或店铺回复规则' });
+        return;
+      }
       const seen = a.replySeen ||= {};
       const cooldown = a.replyCooldown ||= {};
+      const attempts = a.replyAttempts ||= {};
+      const blockedTemplates = a.replyBlockedTemplates ||= {};
       const now = clock();
       for (const id of Object.keys(seen)) if (seen[id] < now - 86400000) delete seen[id];
       for (const id of Object.keys(cooldown)) if (cooldown[id] < now - 86400000) delete cooldown[id];
-      for (const msg of remote.incomingMessages || []) {
-        if (!msg.sessionId || !msg.buyerUserId || String(shop.sellerId) !== msg.sellerUserId || msg.createdAt < since || msg.createdAt > now + 30000) continue;
+      for (const id of Object.keys(attempts)) if (attempts[id].at < now - 86400000) delete attempts[id];
+      replyStatus(shop, { connected: true, status: 'waiting', detail: '聊天已连接，等待买家新文字消息', received: (remote.incomingMessages || []).length });
+      const delay = Math.max(0, Number(a.autoReplyCooldownSec ?? 30)) * 1000;
+      for (const msg of [...(remote.incomingMessages || [])].sort((x, y) => x.createdAt - y.createdAt)) {
+        if (!msg.id || !msg.sessionId || !msg.buyerUserId || !String(msg.text || '').trim() ||
+            String(shop.sellerId) !== String(msg.sellerUserId) || !Number.isFinite(msg.createdAt) ||
+            msg.createdAt < since || msg.createdAt > now + 30000) continue;
         const id = shop.id + ':' + msg.sessionId + ':' + msg.id;
         const room = shop.id + ':' + msg.sessionId;
         if (seen[id]) continue;
-        seen[id] = now;
-        const itemId = String(msg.xianyuItemId || '');
-        const conversationOrders = state.sales.orders.filter(o => o.shopId === shop.id && o.sessionId === msg.sessionId &&
-          o.buyerUserId === msg.buyerUserId && (!itemId || String(o.xianyuItemId) === itemId));
-        const orderProductIds = new Set(conversationOrders.map(o => o.productId).filter(Boolean));
-        const ord = itemId || orderProductIds.size <= 1 ? conversationOrders[0] : null;
-        const product = state.sales.products.find(p => p.shopId === shop.id && (itemId
-          ? String(p.xianyuItemId || '') === itemId
-          : orderProductIds.size === 1 && orderProductIds.has(p.id)));
-        const scene = ({ pending_pay: 'unpaid', wait_pay: 'unpaid', completed: 'received', rated: 'received', refunding: 'aftersale', refunded: 'aftersale' })[ord?.status] || 'consult';
-        const smart = scene === 'consult' || product?.smartReply?.matchType === 'any'
-          ? Engine.matchProductReply(state, product, msg.text, msg.createdAt) : { matched: false };
-        const match = smart.matched ? smart : a.replyLiveConfigured
-          ? Engine.matchAutoReply(state, msg.text, shop.id, scene, product?.id, false) : { matched: false };
-        const delay = Math.max(0, Number(a.autoReplyCooldownSec ?? 30)) * 1000;
-        if (!match.matched || (cooldown[room] != null && now - cooldown[room] < delay)) continue;
-        cooldown[room] = now;
+        if (attempts[id]?.status === 'sending' && !inflight.has('reply:' + room)) {
+          attempts[id].status = 'unknown'; attempts[id].reason = '应用中断时回复正在提交，请核对闲鱼聊天';
+        }
+        if (['sending', 'unknown'].includes(attempts[id]?.status)) {
+          if (attempts[id].status === 'unknown') replyStatus(shop, { status: 'unknown', detail: attempts[id].reason, lastError: attempts[id].reason });
+          continue;
+        }
+        const { product, match } = selectReply(state, shop, msg);
+        if (!match.matched) {
+          replyStatus(shop, { status: 'unmatched', detail: !product && !a.replyLiveConfigured
+            ? '这条消息未关联到已配置智能回复的商品' : '消息未命中关键词、在线时段或已启用的模板' });
+          continue;
+        }
+        const blocked = blockedTemplates[shop.id + ':' + Engine.fnv1aHex(match.reply)];
+        if (blocked) {
+          seen[id] = now;
+          replyStatus(shop, { status: 'blocked', detail: '平台已拒绝此模板内容，请修改回复模板后再试', lastError: blocked.reason });
+          continue;
+        }
+        if (delay > 0) for (const [olderId, entry] of pendingReplies) {
+          if (entry.room === room && olderId !== id && entry.msg.createdAt <= msg.createdAt && !inflight.has('reply:' + room)) {
+            pendingReplies.delete(olderId); seen[olderId] = now;
+          }
+        }
+        pendingReplies.set(id, { shopId: shop.id, room, msg });
+      }
+      for (const [id, entry] of [...pendingReplies]) {
+        if (entry.shopId !== shop.id || inflight.has('reply:' + entry.room)) continue;
+        if (clock() - entry.msg.createdAt > 15 * 60000) { pendingReplies.delete(id); continue; }
+        const { product, match } = selectReply(state, shop, entry.msg);
+        if (!match.matched) { pendingReplies.delete(id); continue; }
+        const blockedKey = shop.id + ':' + Engine.fnv1aHex(match.reply);
+        if (blockedTemplates[blockedKey]) { pendingReplies.delete(id); continue; }
+        if (cooldown[entry.room] != null && clock() - cooldown[entry.room] < delay) {
+          replyStatus(shop, { status: 'scheduled', detail: '已匹配模板，等待会话回复间隔后发送', productId: product?.id });
+          continue;
+        }
+        if (attempts[id]?.nextAt > clock()) {
+          replyStatus(shop, { status: 'retrying', detail: '上次未发送成功，正在等待重试', lastError: attempts[id].reason });
+          continue;
+        }
+        const key = 'reply:' + entry.room;
+        inflight.add(key);
+        const count = (attempts[id]?.count || 0) + 1;
+        attempts[id] = { status: 'sending', count, at: clock() };
         save();
         try {
-          const out = await Platform.sendBuyerMessage(shop, msg, match.reply);
-          if (!out?.ok) throw new Error(authError(out?.reason || out?.ret?.[0]));
+          const out = await Platform.sendBuyerMessage(shop, entry.msg, match.reply);
+          if (!out?.ok) {
+            const reason = authError(out?.reason || out?.ret?.[0]);
+            if (out?.blocked) blockedTemplates[blockedKey] = { at: clock(), reason };
+            const retry = out?.retryable === true && !out.uncertain && count < 3;
+            const status = out?.blocked ? 'blocked' : retry ? 'retrying' : out?.uncertain ? 'unknown' : 'failed';
+            attempts[id] = { status, count, at: clock(), reason,
+              ...(retry ? { nextAt: clock() + 15000 } : {}) };
+            if (!retry) { seen[id] = clock(); pendingReplies.delete(id); }
+            replyStatus(shop, { status, detail: reason, lastError: reason });
+            record(match.scenario || '自动回复', false, reason);
+            continue;
+          }
+          seen[id] = clock(); cooldown[entry.room] = clock();
+          pendingReplies.delete(id); delete attempts[id];
           const rule = state.common.autoReplies.find(r => r.id === match.ruleId);
           if (rule) { rule.hitCount = (rule.hitCount || 0) + 1; rule.lastHitAt = stamp(); }
+          replyStatus(shop, { status: 'sent', detail: '平台已确认接收回复', lastSentAt: stamp(), lastError: '', productId: product?.id });
           record(match.scenario || '自动回复', true, '平台已接收回复');
-        } catch (err) { record(match.scenario || '自动回复', false, authError(err.message)); }
+        } catch (err) {
+          const reason = authError(err.message);
+          attempts[id] = { status: 'unknown', count, at: clock(), reason };
+          seen[id] = clock(); pendingReplies.delete(id);
+          replyStatus(shop, { status: 'unknown', detail: '发送结果待确认，请查看闲鱼聊天', lastError: reason });
+          record(match.scenario || '自动回复', false, reason);
+        } finally { inflight.delete(key); save(); }
       }
       save();
     }
@@ -6446,7 +6617,7 @@ img { max-width: 100%; }
     return { products, sendDelivery, confirmations, replies, restock, maintenance };
   }
 
-  return { createRunner };
+  return { createRunner, replyResumeSince };
 });
 
   </script>
@@ -6534,6 +6705,8 @@ window.__XIANBAO_BRAND_ICON__ = "data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMTI4I
   let state = loadState();
   const automation = window.XianBaoAutomation?.createRunner({ Engine, Platform, readState: () => state, persist: saveState });
   const replyStartedAt = Date.now();
+  const replyResumePoints = new Map(state.sales.shops.map(shop => [shop.id,
+    window.XianBaoAutomation?.replyResumeSince(state.common.automation.replyStatus?.[shop.id]?.checkedAt, replyStartedAt) ?? replyStartedAt]));
   const selectedProducts = new Set();
   let visibleProducts = [];
   let visibleOrders = [];
@@ -7282,6 +7455,37 @@ window.__XIANBAO_BRAND_ICON__ = "data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMTI4I
   }
 
   let bgOrderPollBusy = false;
+  const replyPollBusy = new Set();
+  async function pollRemoteReplies() {
+    if (!automation || !Platform?.fetchShopMessages || qrModalState.syncing) return;
+    let changed = false;
+    await Promise.allSettled(state.sales.shops.map(async shop => {
+      if (shop.platform === 'taobao' || !shop.cookies || replyPollBusy.has(shop.id)) return;
+      const a = state.common.automation;
+      if (a.autoReplyEnabled === false || (!a.replyLiveConfigured && !state.sales.products.some(p => p.shopId === shop.id &&
+          (p.smartReply?.bargainTemplateId || p.smartReply?.offlineTemplateId)))) return;
+      const snapshot = () => {
+        const status = a.replyStatus?.[shop.id] || {};
+        return JSON.stringify([shop.imConnected, shop.authStatus, status.status, status.detail, status.lastSentAt, status.lastError]);
+      };
+      const previous = snapshot();
+      replyPollBusy.add(shop.id);
+      try {
+        const remote = await Platform.fetchShopMessages(shop);
+        shop.imConnected = Boolean(remote.imConnected);
+        if (remote.authenticatedUserId && String(remote.authenticatedUserId) !== String(shop.sellerId)) {
+          shop.authStatus = 'mismatch'; shop.online = false;
+          shop.identitySyncError = '授权账号不匹配，请重新扫码';
+        } else if (remote.imConnected && remote.cookies) shop.cookies = remote.cookies;
+        await automation.replies(shop, remote, replyResumePoints.get(shop.id) ?? replyStartedAt);
+      } catch (_) {
+        shop.imConnected = false;
+        await automation.replies(shop, { imConnected: false, reason: '消息检查失败，正在自动重连' }, replyStartedAt);
+      } finally { replyPollBusy.delete(shop.id); saveState(); changed = changed || previous !== snapshot(); }
+    }));
+    if (changed && !activeModal && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) render();
+  }
+
   async function pollRemoteOrdersAndAutoDeliver() {
     if (bgOrderPollBusy || !Platform || qrModalState.syncing || state.sales.shops.length === 0) return;
     bgOrderPollBusy = true;
@@ -7314,7 +7518,6 @@ window.__XIANBAO_BRAND_ICON__ = "data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMTI4I
             deliveredCount += await pushAutoDeliveredOrders(shop, synced.autoDeliveredList);
             saveState();
             await automation?.confirmations(shop, remote.remoteOrders);
-            await automation?.replies(shop, remote, replyStartedAt);
             await automation?.restock(shop);
           }
           const shopChanged = previous !== snapshot();
@@ -10074,6 +10277,9 @@ ${esc(renderedStmt)}
     const effScene = ['consult', 'unpaid', 'received', 'aftersale'].includes(sub) ? sub : autoReplySceneFilter;
     const list = state.common.autoReplies.filter(r => effScene === 'ALL' || (r.scene || 'consult') === effScene);
     const sceneLabel = s => ({ ALL: '所有场景', consult: '售前咨询', unpaid: '拍下未付款催付', received: '确认收货关怀', aftersale: '售后安抚' }[s] || '售前咨询');
+    const replyConfigured = state.common.automation.replyLiveConfigured || state.sales.products.some(p =>
+      p.platform !== 'taobao' && (p.smartReply?.bargainTemplateId || p.smartReply?.offlineTemplateId));
+    const replyEnabled = replyConfigured && state.common.automation.autoReplyEnabled !== false;
 
     return `
       <div class="toolbar">
@@ -10088,7 +10294,7 @@ ${esc(renderedStmt)}
       <div class="panel">
         <div class="panel-header">
           <div class="panel-title">测试回复规则</div>
-          <span class="badge ${state.common.automation.replyLiveConfigured && state.common.automation.autoReplyEnabled !== false && state.sales.shops.some(s => s.imConnected) ? 'green' : 'gray'}">${!state.common.automation.replyLiveConfigured || state.common.automation.autoReplyEnabled === false ? '店铺回复规则未启用' : state.sales.shops.some(s => s.imConnected) ? '闲鱼消息已连接' : '闲鱼消息未连接'}</span>
+          <span class="badge ${replyEnabled && state.sales.shops.some(s => s.imConnected) ? 'green' : 'gray'}">${state.common.automation.autoReplyEnabled === false ? '自动回复总开关已关闭' : !replyConfigured ? '尚未配置自动回复' : state.sales.shops.some(s => s.imConnected) ? '闲鱼消息已连接' : '闲鱼消息未连接'}</span>
         </div>
         <div style="display:flex;gap:10px;align-items:center">
           <select class="field-select" id="ar-test-scene" style="width:140px">
@@ -10504,6 +10710,7 @@ ${esc(renderedStmt)}
         <p class="template-preview" id="${id}-preview" hidden></p>
       </div>`;
     const blocked = state.common.automation.autoReplyEnabled === false;
+    const replyState = state.common.automation.replyStatus?.[p.shopId];
     return `<div class="modal-backdrop">
       <div role="dialog" aria-modal="true" aria-labelledby="product-reply-title" class="modal-card">
         <div class="modal-head"><h3 id="product-reply-title">商品智能回复</h3><button class="btn btn-sm" id="modal-close">关闭</button></div>
@@ -10535,7 +10742,8 @@ ${esc(renderedStmt)}
               <p class="field-note">按北京时间计算。开始晚于结束时，在线时段跨午夜。</p>
             </div>
           </div>
-          <p class="field-note">保持应用运行并连接闲鱼聊天后，回复才会发送。${!p.xianyuItemId ? '此商品尚无平台商品编号，需先同步关联商品。' : ''}</p>
+          <p class="field-note">保持应用运行并连接闲鱼聊天后，回复才会发送。回复间隔内的新消息会延后处理。${!p.xianyuItemId ? '此商品尚无平台商品编号，需先同步关联商品。' : ''}</p>
+          <p class="field-note" role="status">该店铺最近回复状态：${esc(replyState?.detail || '保存设置后开始检查买家新消息')}。${replyState?.lastSentAt ? ` 最近成功：${esc(replyState.lastSentAt)}。` : ''}${replyState?.lastError ? ` 最近错误：${esc(replyState.lastError)}。` : ''}</p>
           ${blocked ? '<label class="inline-check"><input type="checkbox" id="reply-enable-live"> 同时开启闲鱼自动回复总开关</label>' : ''}
           <p class="form-error" id="product-template-error" role="alert" hidden></p>
           <div class="modal-foot">
@@ -12320,7 +12528,16 @@ ${esc(renderedStmt)}
   }
 
   // Expose AX (Agent Experience) programmatic interface
+  let lastBackgroundOrderCheck = 0;
   window.__XIANBAO_AGENT__ = {
+    backgroundTick: () => {
+      pollRemoteReplies().catch(() => {});
+      if (Date.now() - lastBackgroundOrderCheck >= 10000) {
+        lastBackgroundOrderCheck = Date.now();
+        pollRemoteOrdersAndAutoDeliver().catch(() => {});
+        automation?.maintenance().catch(() => {});
+      }
+    },
     version: Engine.APP_VERSION,
     getState: () => JSON.parse(JSON.stringify(state)),
     getMetrics: () => Engine.getOverviewMetrics(state),
@@ -12360,8 +12577,11 @@ ${esc(renderedStmt)}
     setTimeout(() => {
       autoRecoverNativeSessions().catch(() => {});
     }, 120);
+    setTimeout(() => { pollRemoteReplies().catch(() => {}); }, 250);
   }
-  if (typeof setInterval === 'function' && typeof window !== 'undefined' && window.navigator && !window.__XIANBAO_TEST_MODE__) {
+  if (typeof setInterval === 'function' && typeof window !== 'undefined' && window.navigator && !window.__XIANBAO_TEST_MODE__ && !window.__XIANBAO_NATIVE_SCHEDULER__) {
+    const replyTimer = setInterval(() => { pollRemoteReplies().catch(() => {}); }, 3000);
+    if (replyTimer && typeof replyTimer.unref === 'function') replyTimer.unref();
     const bgTimer = setInterval(() => {
       pollRemoteOrdersAndAutoDeliver().catch(() => {});
       automation?.maintenance().catch(() => {});

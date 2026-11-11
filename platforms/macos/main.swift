@@ -77,6 +77,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
     var qrCodeReceivedTime: Date?
     var qrConfirmedTime: Date?
     var latestQrState: [String: Any] = [:]
+    var backgroundWorkTimer: Timer?
+    var backgroundWorkActivity: NSObjectProtocol?
 
     let desktopUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
     let defaultXianyuLoginUrl = "https://passport.goofish.com/mini_login.htm?lang=zh_cn&appName=xianyu&appEntrance=web&styleType=vertical&bizParams=&notLoadSsoView=true&notKeepLogin=true&isMobile=false&qrCodeFirst=true&returnUrl=https%3A%2F%2Fwww.goofish.com%2F&stie=77"
@@ -103,6 +105,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
         contentController.add(self, name: "xianbaoAuthWindow")
         contentController.add(self, name: "xianbaoQrSession")
         let bridgeJs = """
+        window.__XIANBAO_NATIVE_SCHEDULER__ = true;
         window.__XIANBAO_PENDING_REQ__ = {};
         window.__XIANBAO_NATIVE_FETCH__ = function(opts) {
             return new Promise(function(resolve) {
@@ -182,6 +185,21 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
             let url = URL(fileURLWithPath: htmlPath)
             webView.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
         }
+        backgroundWorkActivity = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "运行已启用的店铺自动任务")
+        let timer = Timer(timeInterval: 5, repeats: true) { [weak self] _ in
+            self?.webView?.evaluateJavaScript("if (window.__XIANBAO_AGENT__) window.__XIANBAO_AGENT__.backgroundTick(); true;", completionHandler: nil)
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        backgroundWorkTimer = timer
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        if webView === self.webView { webView.reload() }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        backgroundWorkTimer?.invalidate()
+        if let activity = backgroundWorkActivity { ProcessInfo.processInfo.endActivity(activity) }
     }
 
     private func sendBridgeResponse(reqId: String, payload: [String: Any]) {

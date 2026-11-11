@@ -1,6 +1,6 @@
 {
   "name": "xianbao-auto-butler",
-  "version": "2.5.8",
+  "version": "2.5.9",
   "private": true,
   "description": "闲宝自动管家 — 极简闲鱼与淘宝自动发货工作台 (销售管理 / 虚拟发货管理 / 常用功能)",
   "scripts": {
@@ -10,7 +10,7 @@
     "build:android": "bash scripts/build-android.sh",
     "build:ios": "bash scripts/build-ios.sh",
     "build:all": "bash scripts/build-all.sh",
-    "test": "node tests/engine.test.js && node --test tests/automation.test.js tests/shop-identity.test.js",
+    "test": "node tests/engine.test.js && node --test tests/automation.test.js tests/shop-identity.test.js tests/smart-reply.test.js",
     "start": "node src/server/index.js",
     "cli": "node src/server/cli.js",
     "sync": "bash scripts/sync-upgrade.sh",
