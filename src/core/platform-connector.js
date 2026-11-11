@@ -2255,17 +2255,30 @@
   }
 
   async function polishRemoteProduct(shop, product) {
-    if (shop?.authStatus === 'mismatch') return { ok: false, reason: '授权账号不匹配，请重新扫码' };
-    if (!shop || shop.platform === 'taobao' || !product?.xianyuItemId || !product.online) {
+    if (['mismatch', 'expired'].includes(shop?.authStatus)) return { ok: false, reason: '请先更新店铺授权' };
+    if (!shop || shop.platform === 'taobao' || !product?.xianyuItemId || !product.online || product.transferDraft) {
       return { ok: false, reason: '只支持已同步的闲鱼在售商品' };
     }
+    if (product.shopId && shop.id && product.shopId !== shop.id) return { ok: false, reason: '商品与店铺不匹配' };
     if (!shop.cookies) return { ok: false, reason: '请先更新店铺授权' };
+    const cookieOwner = parseCookieString(shop.cookies).unb;
+    if (!shop.sellerId || (cookieOwner && String(cookieOwner) !== String(shop.sellerId))) return { ok: false, reason: '店铺授权账号不匹配' };
     const res = await callMtopApi({
       platform: 'xianyu', api: 'mtop.taobao.idle.item.polish', method: 'POST',
       data: { itemId: String(product.xianyuItemId) }, cookies: shop.cookies,
       query: { accountSite: 'xianyu', sessionOption: 'AutoLoginOnly' }
     });
-    return { ok: res.ok && res.data?.success !== false, ret: res.ret, reason: res.ret?.[0], cookies: res.cookies };
+    const codes = (res.ret || []).map(r => String(r).split('::')[0]);
+    const already = codes.includes('FAIL_BIZ_IDLEITEM_POLISH_AGAIN');
+    // This MTOP command legitimately returns an empty data object on success.
+    const accepted = codes.includes('SUCCESS') && res.ok && res.data?.success !== false && res.data?.result !== false;
+    const ok = already || accepted;
+    return { ok, confirmed: ok, status: already ? 'already_polished' : accepted ? 'polished' : 'failed',
+      confirmation: ok ? { platform: 'xianyu', itemId: String(product.xianyuItemId), sellerId: String(shop.sellerId),
+        code: already ? 'FAIL_BIZ_IDLEITEM_POLISH_AGAIN' : 'SUCCESS', outcome: already ? 'already_polished' : 'polished',
+        checkedAt: new Date().toISOString() } : undefined,
+      ret: res.ret, reason: already ? '平台已确认：商品已经擦亮，无需重复操作' : accepted ? ''
+        : String(codes.includes('SUCCESS') ? (res.data?.message || res.data?.msg || res.data?.errorMsg || '平台未确认擦亮成功') : (res.ret?.[0] || '平台未确认擦亮成功')), cookies: res.cookies };
   }
 
   async function updateRemoteProduct(shop, product, patch = product) {

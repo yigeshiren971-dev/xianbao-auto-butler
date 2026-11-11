@@ -2938,17 +2938,30 @@ THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH RE
   }
 
   async function polishRemoteProduct(shop, product) {
-    if (shop?.authStatus === 'mismatch') return { ok: false, reason: '授权账号不匹配，请重新扫码' };
-    if (!shop || shop.platform === 'taobao' || !product?.xianyuItemId || !product.online) {
+    if (['mismatch', 'expired'].includes(shop?.authStatus)) return { ok: false, reason: '请先更新店铺授权' };
+    if (!shop || shop.platform === 'taobao' || !product?.xianyuItemId || !product.online || product.transferDraft) {
       return { ok: false, reason: '只支持已同步的闲鱼在售商品' };
     }
+    if (product.shopId && shop.id && product.shopId !== shop.id) return { ok: false, reason: '商品与店铺不匹配' };
     if (!shop.cookies) return { ok: false, reason: '请先更新店铺授权' };
+    const cookieOwner = parseCookieString(shop.cookies).unb;
+    if (!shop.sellerId || (cookieOwner && String(cookieOwner) !== String(shop.sellerId))) return { ok: false, reason: '店铺授权账号不匹配' };
     const res = await callMtopApi({
       platform: 'xianyu', api: 'mtop.taobao.idle.item.polish', method: 'POST',
       data: { itemId: String(product.xianyuItemId) }, cookies: shop.cookies,
       query: { accountSite: 'xianyu', sessionOption: 'AutoLoginOnly' }
     });
-    return { ok: res.ok && res.data?.success !== false, ret: res.ret, reason: res.ret?.[0], cookies: res.cookies };
+    const codes = (res.ret || []).map(r => String(r).split('::')[0]);
+    const already = codes.includes('FAIL_BIZ_IDLEITEM_POLISH_AGAIN');
+    // This MTOP command legitimately returns an empty data object on success.
+    const accepted = codes.includes('SUCCESS') && res.ok && res.data?.success !== false && res.data?.result !== false;
+    const ok = already || accepted;
+    return { ok, confirmed: ok, status: already ? 'already_polished' : accepted ? 'polished' : 'failed',
+      confirmation: ok ? { platform: 'xianyu', itemId: String(product.xianyuItemId), sellerId: String(shop.sellerId),
+        code: already ? 'FAIL_BIZ_IDLEITEM_POLISH_AGAIN' : 'SUCCESS', outcome: already ? 'already_polished' : 'polished',
+        checkedAt: new Date().toISOString() } : undefined,
+      ret: res.ret, reason: already ? '平台已确认：商品已经擦亮，无需重复操作' : accepted ? ''
+        : String(codes.includes('SUCCESS') ? (res.data?.message || res.data?.msg || res.data?.errorMsg || '平台未确认擦亮成功') : (res.ret?.[0] || '平台未确认擦亮成功')), cookies: res.cookies };
   }
 
   async function updateRemoteProduct(shop, product, patch = product) {
@@ -3042,7 +3055,7 @@ THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH RE
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  const APP_VERSION = '2.5.11';
+  const APP_VERSION = '2.5.12';
   const APP_NAME = '闲宝自动管家';
   function normalizeStock(value) {
     if (typeof value !== 'number' && (typeof value !== 'string' || !/^\d+$/.test(value.trim()))) return null;
@@ -3070,6 +3083,24 @@ THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH RE
     const d = new Date();
     const pad = n => String(n).padStart(2, '0');
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  }
+
+  function polishDay(value = Date.now()) {
+    const date = new Date(value);
+    if (!Number.isFinite(date.getTime())) return '';
+    const parts = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(date);
+    const at = Object.fromEntries(parts.map(p => [p.type, p.value]));
+    return `${at.year}-${at.month}-${at.day}`;
+  }
+
+  function getProductPolishState(product, shop, at = Date.now()) {
+    const proof = product?.polishConfirmation;
+    const valid = Boolean(product?.xianyuItemId && shop?.sellerId && product.platform !== 'taobao' && shop.platform !== 'taobao' && proof && proof.platform === 'xianyu' && proof.itemId === String(product.xianyuItemId || '') &&
+      proof.sellerId === String(shop?.sellerId || '') && typeof proof.checkedAt === 'string' && Number.isFinite(Date.parse(proof.checkedAt)) && polishDay(proof.checkedAt) &&
+      ((proof.code === 'SUCCESS' && proof.outcome === 'polished') ||
+       (proof.code === 'FAIL_BIZ_IDLEITEM_POLISH_AGAIN' && proof.outcome === 'already_polished')));
+    return { confirmed: valid, confirmedToday: valid && polishDay(proof.checkedAt) === polishDay(at),
+      checkedAt: valid ? proof.checkedAt : '', outcome: valid ? proof.outcome : '' };
   }
 
   function shopName(...values) {
@@ -4872,7 +4903,10 @@ THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH RE
         for (const p of targets) {
           if (batchType === 'online') { p.online = true; affected++; }
           else if (batchType === 'offline') { p.online = false; affected++; }
-          else if (batchType === 'polish') { p.lastPolishedAt = stamp; state.common.automation.lastPolishedAt = stamp; affected++; }
+          else if (batchType === 'polish') {
+            const out = dispatch(state, 'product.polishOne', { id: p.id, confirmation: payload.confirmations?.[p.id] });
+            if (out.ok) affected++;
+          }
           else if (batchType === 'bindKind' && payload.kindId != null) {
             dispatch(state, 'product.bindKind', { id: p.id, kindId: payload.kindId });
             affected++;
@@ -4890,7 +4924,8 @@ THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH RE
             }
           }
         }
-        return { ok: true, batchType, affected };
+        return { ok: batchType !== 'polish' || (targets.length > 0 && affected === targets.length), batchType, affected,
+          ...(batchType === 'polish' && affected !== targets.length ? { error: '部分商品擦亮结果尚未获得平台确认' } : {}) };
       }
       case 'product.bindKind': {
         const p = state.sales.products.find(x => x.id === payload.id);
@@ -4918,9 +4953,18 @@ THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH RE
       case 'product.polishOne': {
         const p = state.sales.products.find(x => x.id === payload.id);
         if (!p) return { ok: false, error: '商品不存在' };
-        p.lastPolishedAt = nowIso();
-        state.common.automation.lastPolishedAt = p.lastPolishedAt;
-        return { ok: true, product: p, lastPolishedAt: p.lastPolishedAt };
+        const shop = state.sales.shops.find(x => x.id === p.shopId);
+        const proof = payload.confirmation;
+        if (!getProductPolishState({ ...p, polishConfirmation: proof }, shop).confirmed) {
+          return { ok: false, error: '擦亮结果尚未获得平台确认' };
+        }
+        p.polishConfirmation = { ...proof };
+        delete p.lastPolishError;
+        if (proof.outcome === 'polished') {
+          p.lastPolishedAt = nowIso();
+          state.common.automation.lastPolishedAt = p.lastPolishedAt;
+        }
+        return { ok: true, product: p, lastPolishedAt: p.lastPolishedAt, already: proof.outcome === 'already_polished' };
       }
       case 'product.delete': {
         state.sales.products = state.sales.products.filter(x => x.id !== payload.id);
@@ -6346,6 +6390,8 @@ THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH RE
     APP_NAME,
     APP_VERSION,
     normalizeStock,
+    polishDay,
+    getProductPolishState,
     fnv1aHex,
     nowIso,
     createInitialState,
@@ -6386,7 +6432,7 @@ THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH RE
     const token = makeToken || (() => Array.from(globalThis.crypto.getRandomValues(new Uint8Array(32)), x => x.toString(16).padStart(2, '0')).join(''));
     const save = () => persist();
     const stamp = () => new Date(clock()).toISOString();
-    const authError = value => String(value || '平台未确认成功').split('::')[0].slice(0, 110);
+    const authError = value => String(value || '平台未确认成功').slice(0, 180);
 
     function record(task, ok, detail) {
       const a = readState().common.automation;
@@ -6397,7 +6443,7 @@ THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH RE
     async function products(action, ids, options = {}) {
       const state = readState();
       const targets = state.sales.products.filter(p => ids.includes(p.id));
-      const result = { ok: false, succeeded: 0, failed: 0, results: [] };
+      const result = { ok: false, succeeded: 0, already: 0, failed: 0, results: [] };
       for (const p of targets) {
         const shop = state.sales.shops.find(s => s.id === p.shopId);
         const key = 'product:' + p.id;
@@ -6416,6 +6462,11 @@ THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH RE
           let patch = {};
           let out;
           if (action === 'polish') {
+            if (!shop || shop.platform === 'taobao' || !shop.cookies || !p.online || !p.xianyuItemId || ['mismatch', 'expired'].includes(shop.authStatus)) throw new Error('请使用授权有效的闲鱼在售商品');
+            if (Engine.getProductPolishState(p, shop, clock()).confirmedToday && !options.recheck) {
+              result.already++; result.results.push({ id: p.id, ok: true, already: true, cached: true, reason: '今日已获得平台确认，无需重复擦亮' });
+              continue;
+            }
             out = await Platform.polishRemoteProduct(shop, p);
           } else {
             if (action === 'online' || action === 'offline') patch = { online: action === 'online' };
@@ -6434,7 +6485,11 @@ THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH RE
             out = p.xianyuItemId ? await Platform.updateRemoteProduct(shop, p, patch) : { ok: true, local: true };
           }
           if (!out?.ok) throw new Error(authError(out?.reason || out?.ret?.[0]));
-          if (action === 'polish') Engine.dispatch(state, 'product.polishOne', { id: p.id });
+          if (action === 'polish') {
+            if (!out.confirmed) throw new Error('擦亮结果尚未获得平台确认');
+            const applied = Engine.dispatch(state, 'product.polishOne', { id: p.id, confirmation: out.confirmation });
+            if (!applied.ok) throw new Error(applied.error || '擦亮结果尚未获得平台确认');
+          }
           else {
             Object.assign(p, patch);
             if (p.xianyuItemId && 'stock' in patch) {
@@ -6443,17 +6498,21 @@ THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH RE
             }
             if ('online' in patch) p.listType = patch.online ? 'on-sale' : 'manual-down';
           }
-          result.succeeded++;
-          result.results.push({ id: p.id, ok: true, local: Boolean(out.local) });
+          if (out.cookies && shop) shop.cookies = out.cookies;
+          const already = action === 'polish' && out.status === 'already_polished';
+          if (already) result.already++; else result.succeeded++;
+          result.results.push({ id: p.id, ok: true, already, confirmed: action === 'polish' ? true : undefined, local: Boolean(out.local), reason: out.reason || '' });
         } catch (err) {
-          result.failed++; result.results.push({ id: p.id, ok: false, reason: String(err.message || err) });
+          const reason = String(err.message || err);
+          if (action === 'polish') p.lastPolishError = { at: stamp(), reason };
+          result.failed++; result.results.push({ id: p.id, ok: false, reason });
         } finally {
           inflight.delete(key);
         }
       }
       result.ok = targets.length > 0 && result.failed === 0;
       if (targets.length) record(action === 'polish' ? '商品擦亮' : '商品更新', result.ok,
-        `成功 ${result.succeeded} · 失败 ${result.failed}${result.failed ? ' · ' + result.results.find(x => !x.ok).reason : ''}`);
+        `${action === 'polish' ? '本次擦亮' : '成功'} ${result.succeeded}${action === 'polish' ? ' · 已擦亮 ' + result.already : ''} · 失败 ${result.failed}${result.failed ? ' · ' + result.results.find(x => !x.ok).reason : ''}`);
       return result;
     }
 
@@ -6720,7 +6779,7 @@ THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH RE
           if (clock() - last < interval) continue;
           rule.lastRunMs = clock(); save();
           const out = await products('polish', [rule.productId]);
-          if (out.ok) { rule.executedCount = (rule.executedCount || 0) + 1; save(); }
+          if (out.succeeded > 0) { rule.executedCount = (rule.executedCount || 0) + 1; save(); }
         }
         for (const rule of state.sales.automaticRules || []) {
           if (!rule.enabled || !rule.platformEnabled || rule.upTime === rule.downTime) continue;
@@ -7699,7 +7758,9 @@ window.__XIANBAO_BRAND_ICON__ = "data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMTI4I
     try {
       const result = await automation.products(action, ids, options);
       const reason = result.results.find(r => !r.ok)?.reason;
-      statusNotice = `商品操作完成：成功 ${result.succeeded} 件，失败 ${result.failed} 件${reason ? ' · ' + reason : ''}`;
+      statusNotice = action === 'polish'
+        ? `擦亮结果：本次擦亮 ${result.succeeded} 件 · 已擦亮 ${result.already || 0} 件 · 失败 ${result.failed} 件${reason ? ' · ' + reason : ''}`
+        : `商品操作完成：成功 ${result.succeeded} 件，失败 ${result.failed} 件${reason ? ' · ' + reason : ''}`;
       return result;
     } finally { productOperationBusy = false; render(); }
   }
@@ -9008,6 +9069,7 @@ ${esc(renderedStmt)}
                   const shop = state.sales.shops.find(s => s.id === p.shopId);
                   const rule = state.kami.consignRules.find(r => r.productId === p.id);
                   const kind = state.kami.kinds.find(k => k.id === p.kindId);
+                  const polish = Engine.getProductPolishState(p, shop);
                   return `
                     <tr>
                       <td class="check-cell"><input type="checkbox" data-product-select="${esc(p.id)}" aria-label="选择 ${esc(p.title)}" ${selectedProducts.has(p.id) ? 'checked' : ''} /></td>
@@ -9036,13 +9098,17 @@ ${esc(renderedStmt)}
                       <td>
                         <span class="badge ${p.online ? 'green' : 'gray'}">${p.online ? '销售中' : '已下架'}</span>
                       </td>
-                      <td style="font-size:12px;color:var(--muted)">${esc(p.lastPolishedAt || '—')}</td>
+                      <td style="font-size:12px;color:var(--muted)">
+                        ${polish.confirmedToday ? '<span class="badge green">已擦亮</span><div class="cell-meta">今日平台已确认</div>' : esc(p.lastPolishedAt || '—')}
+                        ${!polish.confirmedToday && p.lastPolishedAt && !polish.confirmed ? '<div class="cell-meta">历史记录，待平台核验</div>' : ''}
+                        ${p.lastPolishError ? `<div class="cell-meta" title="${esc(p.lastPolishError.reason)}">上次擦亮未完成</div>` : ''}
+                      </td>
                       <td class="product-configuration">
                         ${p.transferDraft ? `<button class="link-btn" data-nav="sales:transfer:${esc(state.sales.transfers.find(t => t.id === p.transferDraft)?.sourcePlatform || 'taobao')}">查看搬家记录</button>` : `
                         <button class="link-btn" data-action="config-product-consign" data-id="${p.id}">发货设置</button>
                         ${p.platform !== 'taobao' ? `<button class="link-btn" data-action="config-product-reply" data-id="${esc(p.id)}">智能回复</button>` : ''}
                         <button class="link-btn" data-action="config-product-templates" data-id="${esc(p.id)}">其他模板</button>
-                        <button class="link-btn" data-action="product.polishOne" data-id="${p.id}">擦亮</button>
+                        ${p.platform !== 'taobao' && p.online ? `<button class="link-btn" data-action="product.polishOne" data-id="${p.id}" ${polish.confirmedToday ? 'disabled title="今日已获得平台确认，无需重复擦亮"' : ''}>${polish.confirmedToday ? '已擦亮' : '擦亮'}</button>` : ''}
                         <button class="link-btn" data-action="product.remoteOnline" data-id="${p.id}">${p.online ? '下架' : '上架'}</button>
                         `}
                         <button class="link-btn" data-action="edit-product" data-id="${p.id}">编辑</button>

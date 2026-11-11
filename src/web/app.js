@@ -951,7 +951,9 @@
     try {
       const result = await automation.products(action, ids, options);
       const reason = result.results.find(r => !r.ok)?.reason;
-      statusNotice = `商品操作完成：成功 ${result.succeeded} 件，失败 ${result.failed} 件${reason ? ' · ' + reason : ''}`;
+      statusNotice = action === 'polish'
+        ? `擦亮结果：本次擦亮 ${result.succeeded} 件 · 已擦亮 ${result.already || 0} 件 · 失败 ${result.failed} 件${reason ? ' · ' + reason : ''}`
+        : `商品操作完成：成功 ${result.succeeded} 件，失败 ${result.failed} 件${reason ? ' · ' + reason : ''}`;
       return result;
     } finally { productOperationBusy = false; render(); }
   }
@@ -2260,6 +2262,7 @@ ${esc(renderedStmt)}
                   const shop = state.sales.shops.find(s => s.id === p.shopId);
                   const rule = state.kami.consignRules.find(r => r.productId === p.id);
                   const kind = state.kami.kinds.find(k => k.id === p.kindId);
+                  const polish = Engine.getProductPolishState(p, shop);
                   return `
                     <tr>
                       <td class="check-cell"><input type="checkbox" data-product-select="${esc(p.id)}" aria-label="选择 ${esc(p.title)}" ${selectedProducts.has(p.id) ? 'checked' : ''} /></td>
@@ -2288,13 +2291,17 @@ ${esc(renderedStmt)}
                       <td>
                         <span class="badge ${p.online ? 'green' : 'gray'}">${p.online ? '销售中' : '已下架'}</span>
                       </td>
-                      <td style="font-size:12px;color:var(--muted)">${esc(p.lastPolishedAt || '—')}</td>
+                      <td style="font-size:12px;color:var(--muted)">
+                        ${polish.confirmedToday ? '<span class="badge green">已擦亮</span><div class="cell-meta">今日平台已确认</div>' : esc(p.lastPolishedAt || '—')}
+                        ${!polish.confirmedToday && p.lastPolishedAt && !polish.confirmed ? '<div class="cell-meta">历史记录，待平台核验</div>' : ''}
+                        ${p.lastPolishError ? `<div class="cell-meta" title="${esc(p.lastPolishError.reason)}">上次擦亮未完成</div>` : ''}
+                      </td>
                       <td class="product-configuration">
                         ${p.transferDraft ? `<button class="link-btn" data-nav="sales:transfer:${esc(state.sales.transfers.find(t => t.id === p.transferDraft)?.sourcePlatform || 'taobao')}">查看搬家记录</button>` : `
                         <button class="link-btn" data-action="config-product-consign" data-id="${p.id}">发货设置</button>
                         ${p.platform !== 'taobao' ? `<button class="link-btn" data-action="config-product-reply" data-id="${esc(p.id)}">智能回复</button>` : ''}
                         <button class="link-btn" data-action="config-product-templates" data-id="${esc(p.id)}">其他模板</button>
-                        <button class="link-btn" data-action="product.polishOne" data-id="${p.id}">擦亮</button>
+                        ${p.platform !== 'taobao' && p.online ? `<button class="link-btn" data-action="product.polishOne" data-id="${p.id}" ${polish.confirmedToday ? 'disabled title="今日已获得平台确认，无需重复擦亮"' : ''}>${polish.confirmedToday ? '已擦亮' : '擦亮'}</button>` : ''}
                         <button class="link-btn" data-action="product.remoteOnline" data-id="${p.id}">${p.online ? '下架' : '上架'}</button>
                         `}
                         <button class="link-btn" data-action="edit-product" data-id="${p.id}">编辑</button>

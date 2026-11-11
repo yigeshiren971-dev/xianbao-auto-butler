@@ -33,6 +33,7 @@ const Platform = require('../src/core/platform-connector');
   const createdXy = Engine.dispatch(st, 'shop.create', {
     platform: 'xianyu',
     nick: '实测闲鱼店',
+    sellerId: '121',
     memberId: 'xy_real_001',
     remoteItems: [
       { itemId: 'XY_ITEM_1', title: '实测商品A', price: 19.9 },
@@ -73,8 +74,8 @@ const Platform = require('../src/core/platform-connector');
     ]
   }).group;
 
-  const prodA = st.sales.products[0];
-  const prodB = st.sales.products[1];
+  const prodA = st.sales.products.find(p => p.platform === 'xianyu');
+  const prodB = st.sales.products.find(p => p.platform === 'xianyu' && p.id !== prodA.id);
   Engine.dispatch(st, 'kami.consign.create', {
     name: '组合发货规则',
     productId: prodB.id,
@@ -321,14 +322,16 @@ const Platform = require('../src/core/platform-connector');
   assert.strictEqual(updProdRes.ok, true);
   assert.strictEqual(updProdRes.product.price, 25.5);
   assert.strictEqual(updProdRes.product.stock, 88);
-  const polRes = Engine.dispatch(st, 'product.polishOne', { id: prodA.id });
-  assert.strictEqual(polRes.ok, true);
+  const proofFor = p => ({ platform: 'xianyu', itemId: String(p.xianyuItemId), sellerId: String(st.sales.shops.find(s => s.id === p.shopId)?.sellerId), code: 'SUCCESS', outcome: 'polished', checkedAt: new Date().toISOString() });
+  assert.strictEqual(Engine.dispatch(st, 'product.polishOne', { id: prodA.id }).ok, false);
+  const polRes = Engine.dispatch(st, 'product.polishOne', { id: prodA.id, confirmation: proofFor(prodA) });
+  assert.strictEqual(polRes.ok, true, JSON.stringify({ item: prodA.xianyuItemId, platform: prodA.platform, proof: proofFor(prodA), shop: st.sales.shops.find(s => s.id === prodA.shopId)?.platform, error: polRes.error }));
   const updShopRes = Engine.dispatch(st, 'shop.update', { id: createdXy.shop.id, nick: '实测闲鱼店-已更新' });
   assert.strictEqual(updShopRes.ok, true);
   assert.strictEqual(updShopRes.shop.nick, '实测闲鱼店-已更新');
 
   // 6.6 Verify upgraded v2.1.0 features (batch product action, manual card take, consign statement, preset auto-replies, multi-type templates)
-  const batchRes = Engine.dispatch(st, 'product.batchAction', { batchType: 'polish' });
+  const batchRes = Engine.dispatch(st, 'product.batchAction', { batchType: 'polish', ids: [prodA.id], confirmations: { [prodA.id]: proofFor(prodA) } });
   assert.strictEqual(batchRes.ok, true);
   assert.ok(batchRes.affected >= 1);
 

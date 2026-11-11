@@ -15,7 +15,7 @@
     const token = makeToken || (() => Array.from(globalThis.crypto.getRandomValues(new Uint8Array(32)), x => x.toString(16).padStart(2, '0')).join(''));
     const save = () => persist();
     const stamp = () => new Date(clock()).toISOString();
-    const authError = value => String(value || '平台未确认成功').split('::')[0].slice(0, 110);
+    const authError = value => String(value || '平台未确认成功').slice(0, 180);
 
     function record(task, ok, detail) {
       const a = readState().common.automation;
@@ -26,7 +26,7 @@
     async function products(action, ids, options = {}) {
       const state = readState();
       const targets = state.sales.products.filter(p => ids.includes(p.id));
-      const result = { ok: false, succeeded: 0, failed: 0, results: [] };
+      const result = { ok: false, succeeded: 0, already: 0, failed: 0, results: [] };
       for (const p of targets) {
         const shop = state.sales.shops.find(s => s.id === p.shopId);
         const key = 'product:' + p.id;
@@ -45,6 +45,11 @@
           let patch = {};
           let out;
           if (action === 'polish') {
+            if (!shop || shop.platform === 'taobao' || !shop.cookies || !p.online || !p.xianyuItemId || ['mismatch', 'expired'].includes(shop.authStatus)) throw new Error('请使用授权有效的闲鱼在售商品');
+            if (Engine.getProductPolishState(p, shop, clock()).confirmedToday && !options.recheck) {
+              result.already++; result.results.push({ id: p.id, ok: true, already: true, cached: true, reason: '今日已获得平台确认，无需重复擦亮' });
+              continue;
+            }
             out = await Platform.polishRemoteProduct(shop, p);
           } else {
             if (action === 'online' || action === 'offline') patch = { online: action === 'online' };
@@ -63,7 +68,11 @@
             out = p.xianyuItemId ? await Platform.updateRemoteProduct(shop, p, patch) : { ok: true, local: true };
           }
           if (!out?.ok) throw new Error(authError(out?.reason || out?.ret?.[0]));
-          if (action === 'polish') Engine.dispatch(state, 'product.polishOne', { id: p.id });
+          if (action === 'polish') {
+            if (!out.confirmed) throw new Error('擦亮结果尚未获得平台确认');
+            const applied = Engine.dispatch(state, 'product.polishOne', { id: p.id, confirmation: out.confirmation });
+            if (!applied.ok) throw new Error(applied.error || '擦亮结果尚未获得平台确认');
+          }
           else {
             Object.assign(p, patch);
             if (p.xianyuItemId && 'stock' in patch) {
@@ -72,17 +81,21 @@
             }
             if ('online' in patch) p.listType = patch.online ? 'on-sale' : 'manual-down';
           }
-          result.succeeded++;
-          result.results.push({ id: p.id, ok: true, local: Boolean(out.local) });
+          if (out.cookies && shop) shop.cookies = out.cookies;
+          const already = action === 'polish' && out.status === 'already_polished';
+          if (already) result.already++; else result.succeeded++;
+          result.results.push({ id: p.id, ok: true, already, confirmed: action === 'polish' ? true : undefined, local: Boolean(out.local), reason: out.reason || '' });
         } catch (err) {
-          result.failed++; result.results.push({ id: p.id, ok: false, reason: String(err.message || err) });
+          const reason = String(err.message || err);
+          if (action === 'polish') p.lastPolishError = { at: stamp(), reason };
+          result.failed++; result.results.push({ id: p.id, ok: false, reason });
         } finally {
           inflight.delete(key);
         }
       }
       result.ok = targets.length > 0 && result.failed === 0;
       if (targets.length) record(action === 'polish' ? '商品擦亮' : '商品更新', result.ok,
-        `成功 ${result.succeeded} · 失败 ${result.failed}${result.failed ? ' · ' + result.results.find(x => !x.ok).reason : ''}`);
+        `${action === 'polish' ? '本次擦亮' : '成功'} ${result.succeeded}${action === 'polish' ? ' · 已擦亮 ' + result.already : ''} · 失败 ${result.failed}${result.failed ? ' · ' + result.results.find(x => !x.ok).reason : ''}`);
       return result;
     }
 
@@ -349,7 +362,7 @@
           if (clock() - last < interval) continue;
           rule.lastRunMs = clock(); save();
           const out = await products('polish', [rule.productId]);
-          if (out.ok) { rule.executedCount = (rule.executedCount || 0) + 1; save(); }
+          if (out.succeeded > 0) { rule.executedCount = (rule.executedCount || 0) + 1; save(); }
         }
         for (const rule of state.sales.automaticRules || []) {
           if (!rule.enabled || !rule.platformEnabled || rule.upTime === rule.downTime) continue;

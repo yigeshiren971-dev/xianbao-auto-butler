@@ -399,7 +399,8 @@ test('selected operations and scheduled polish update only after platform acknow
   const seen = [];
   const runner = createRunner({ Engine, readState: () => state, persist() {}, clock: () => Date.UTC(2026, 10, 10, 1, 0),
     Platform: {
-      polishRemoteProduct: async (s, p) => { seen.push(p.id); return { ok: s === shop }; },
+      polishRemoteProduct: async (s, p) => { seen.push(p.id); return { ok: s === shop, confirmed: true, status: 'polished',
+        confirmation: { platform: 'xianyu', itemId: p.xianyuItemId, sellerId: s.sellerId, code: 'SUCCESS', outcome: 'polished', checkedAt: new Date().toISOString() } }; },
       updateRemoteProduct: async () => ({ ok: false, reason: 'FAIL_SYS_USER_VALIDATE' })
     }
   });

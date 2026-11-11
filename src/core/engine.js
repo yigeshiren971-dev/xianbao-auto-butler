@@ -7,7 +7,7 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  const APP_VERSION = '2.5.11';
+  const APP_VERSION = '2.5.12';
   const APP_NAME = '闲宝自动管家';
   function normalizeStock(value) {
     if (typeof value !== 'number' && (typeof value !== 'string' || !/^\d+$/.test(value.trim()))) return null;
@@ -35,6 +35,24 @@
     const d = new Date();
     const pad = n => String(n).padStart(2, '0');
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  }
+
+  function polishDay(value = Date.now()) {
+    const date = new Date(value);
+    if (!Number.isFinite(date.getTime())) return '';
+    const parts = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(date);
+    const at = Object.fromEntries(parts.map(p => [p.type, p.value]));
+    return `${at.year}-${at.month}-${at.day}`;
+  }
+
+  function getProductPolishState(product, shop, at = Date.now()) {
+    const proof = product?.polishConfirmation;
+    const valid = Boolean(product?.xianyuItemId && shop?.sellerId && product.platform !== 'taobao' && shop.platform !== 'taobao' && proof && proof.platform === 'xianyu' && proof.itemId === String(product.xianyuItemId || '') &&
+      proof.sellerId === String(shop?.sellerId || '') && typeof proof.checkedAt === 'string' && Number.isFinite(Date.parse(proof.checkedAt)) && polishDay(proof.checkedAt) &&
+      ((proof.code === 'SUCCESS' && proof.outcome === 'polished') ||
+       (proof.code === 'FAIL_BIZ_IDLEITEM_POLISH_AGAIN' && proof.outcome === 'already_polished')));
+    return { confirmed: valid, confirmedToday: valid && polishDay(proof.checkedAt) === polishDay(at),
+      checkedAt: valid ? proof.checkedAt : '', outcome: valid ? proof.outcome : '' };
   }
 
   function shopName(...values) {
@@ -1837,7 +1855,10 @@
         for (const p of targets) {
           if (batchType === 'online') { p.online = true; affected++; }
           else if (batchType === 'offline') { p.online = false; affected++; }
-          else if (batchType === 'polish') { p.lastPolishedAt = stamp; state.common.automation.lastPolishedAt = stamp; affected++; }
+          else if (batchType === 'polish') {
+            const out = dispatch(state, 'product.polishOne', { id: p.id, confirmation: payload.confirmations?.[p.id] });
+            if (out.ok) affected++;
+          }
           else if (batchType === 'bindKind' && payload.kindId != null) {
             dispatch(state, 'product.bindKind', { id: p.id, kindId: payload.kindId });
             affected++;
@@ -1855,7 +1876,8 @@
             }
           }
         }
-        return { ok: true, batchType, affected };
+        return { ok: batchType !== 'polish' || (targets.length > 0 && affected === targets.length), batchType, affected,
+          ...(batchType === 'polish' && affected !== targets.length ? { error: '部分商品擦亮结果尚未获得平台确认' } : {}) };
       }
       case 'product.bindKind': {
         const p = state.sales.products.find(x => x.id === payload.id);
@@ -1883,9 +1905,18 @@
       case 'product.polishOne': {
         const p = state.sales.products.find(x => x.id === payload.id);
         if (!p) return { ok: false, error: '商品不存在' };
-        p.lastPolishedAt = nowIso();
-        state.common.automation.lastPolishedAt = p.lastPolishedAt;
-        return { ok: true, product: p, lastPolishedAt: p.lastPolishedAt };
+        const shop = state.sales.shops.find(x => x.id === p.shopId);
+        const proof = payload.confirmation;
+        if (!getProductPolishState({ ...p, polishConfirmation: proof }, shop).confirmed) {
+          return { ok: false, error: '擦亮结果尚未获得平台确认' };
+        }
+        p.polishConfirmation = { ...proof };
+        delete p.lastPolishError;
+        if (proof.outcome === 'polished') {
+          p.lastPolishedAt = nowIso();
+          state.common.automation.lastPolishedAt = p.lastPolishedAt;
+        }
+        return { ok: true, product: p, lastPolishedAt: p.lastPolishedAt, already: proof.outcome === 'already_polished' };
       }
       case 'product.delete': {
         state.sales.products = state.sales.products.filter(x => x.id !== payload.id);
@@ -3311,6 +3342,8 @@
     APP_NAME,
     APP_VERSION,
     normalizeStock,
+    polishDay,
+    getProductPolishState,
     fnv1aHex,
     nowIso,
     createInitialState,

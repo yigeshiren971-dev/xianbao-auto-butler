@@ -1,29 +1,29 @@
 {
   "appName": "闲宝自动管家",
   "bundleId": "pro.xianbao.butler",
-  "version": "2.5.11",
-  "publishedAt": "2026-11-11T14:52:22.140Z",
+  "version": "2.5.12",
+  "publishedAt": "2026-11-11T23:54:03.435Z",
   "repository": "https://github.com/yigeshiren971-dev/xianbao-auto-butler",
   "packages": {
     "macos": {
-      "path": "dist/releases/macos/XianBao-Auto-Butler-2.5.11-macOS-arm64.dmg",
-      "sizeBytes": 1321767,
-      "sha256": "7ccbcc82087e308ca8ca30d085840874550ceee1613fd65477a59f1ebc42f6b1"
+      "path": "dist/releases/macos/XianBao-Auto-Butler-2.5.12-macOS-arm64.dmg",
+      "sizeBytes": 1323596,
+      "sha256": "776588a4ca007baa9016ad76c2980f2fc1abf748958c97eb4aa4eaf75f15a206"
     },
     "windowsSetup": {
-      "path": "dist/releases/windows/XianBao-Auto-Butler-2.5.11-Windows-x64-Setup.exe",
-      "sizeBytes": 44237450,
-      "sha256": "4cef5eff0dc5bd4018dd54cb1478470c1e29835a5d11e9ca7ec7fb5592b6ffe3"
+      "path": "dist/releases/windows/XianBao-Auto-Butler-2.5.12-Windows-x64-Setup.exe",
+      "sizeBytes": 44239949,
+      "sha256": "cb68c31a4977ad325b3543d4f9e306924fa3902fbc1dd5abfd2ce017c772c929"
     },
     "windowsPortable": {
-      "path": "dist/releases/windows/XianBao-Auto-Butler-2.5.11-Windows-x64-Portable.zip",
-      "sizeBytes": 45006397,
-      "sha256": "615e7474b4b1240a5304cd5d2bb78e93825d4e7a2cfb264a8af8bf827d7324c9"
+      "path": "dist/releases/windows/XianBao-Auto-Butler-2.5.12-Windows-x64-Portable.zip",
+      "sizeBytes": 45007778,
+      "sha256": "85c625acef37fd378778167383bc08debbc3907e538549cf683a46e11eb0e848"
     },
     "androidApk": {
-      "path": "dist/releases/android/XianBao-Auto-Butler-2.5.11-Android.apk",
-      "sizeBytes": 203090,
-      "sha256": "1e9d290ef244d29295615c4f4b3dccf2f5cd5ebd9f2b38d0ce6753ad8617ba0d"
+      "path": "dist/releases/android/XianBao-Auto-Butler-2.5.12-Android.apk",
+      "sizeBytes": 204722,
+      "sha256": "f0bf152a734d6f273364492861d25c3ed4fe5b3ca4aa11d18a0beceafa81530c"
     },
     "iosIpa": {
       "exists": false
