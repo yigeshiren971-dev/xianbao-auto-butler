@@ -103,3 +103,129 @@ test('the verification day uses Beijing time rather than UTC or the host timezon
   assert.equal(Engine.polishDay('2026-11-11T15:59:59Z'), '2026-11-11');
   assert.equal(Engine.polishDay('2026-11-11T16:00:00Z'), '2026-11-12');
 });
+
+function shopProof(shop, headerType = 3, hasPolish = true, hasTaskPolish = true, at = Date.now()) {
+  return { scope: 'shop', platform: 'xianyu', sellerId: shop.sellerId,
+    source: 'mtop.taobao.idle.user.publish.items', version: '9.3', headerType,
+    hasPolish, hasTaskPolish, checkedAt: new Date(at).toISOString() };
+}
+
+function officialConnector({ headerType = 3, before = false, after = true, owner = '121', selfFlag = true, taskAfter = true, mutationRet = 'SUCCESS::调用成功', unknown = false } = {}) {
+  const calls = []; let submitted = false;
+  const context = { module: { exports: {} }, URLSearchParams, fetch: async (url, options) => {
+    const api = url.split('/h5/')[1].split('/')[0];
+    const version = url.split('/h5/')[1].split('/')[1];
+    const data = JSON.parse(new URLSearchParams(options.body).get('data'));
+    calls.push({ api, version, data });
+    let body;
+    if (api === 'mtop.idle.web.user.page.head') body = { ret: ['SUCCESS'], data: { baseInfo: { kcUserId: owner, self: selfFlag }, module: { base: { displayName: 'Test seller' } } } };
+    else if (api === 'mtop.taobao.idle.user.publish.items') {
+      const flag = submitted ? after : before;
+      body = { ret: ['SUCCESS'], data: unknown ? {} : { headerType,
+        exposureShop: { hasPolish: flag }, exposureCoin: { hasPolish: flag, hasTaskPolish: submitted ? taskAfter : before },
+        exposureBall: { exposure: flag } } };
+    } else if (api === 'mtop.taobao.idle.item.polish') { submitted = true; body = { ret: [mutationRet], data: {} }; }
+    else throw new Error('Unexpected API ' + api);
+    return { ok: true, status: 200, text: async () => JSON.stringify(body) };
+  } };
+  vm.runInNewContext(source, context); return { p: context.module.exports, calls };
+}
+
+test('official one-click uses v2 and the correct task mode for each official header, then reads completion', async () => {
+  const { shop } = fixture();
+  for (const [headerType, data] of [[3, { doTask: false }], [2, { doTask: true }], [1, {}]]) {
+    const { p, calls } = officialConnector({ headerType });
+    const out = await p.polishRemoteShop(shop);
+    assert.equal(out.ok, true); assert.equal(out.confirmed, true); assert.equal(out.status, 'completed');
+    const mutation = calls.filter(c => c.api === 'mtop.taobao.idle.item.polish');
+    assert.equal(mutation.length, 1); assert.equal(mutation[0].version, '2.0'); assert.deepEqual(mutation[0].data, data);
+    const reads = calls.filter(c => c.api === 'mtop.taobao.idle.user.publish.items');
+    assert.equal(reads.length, 2); assert.equal(reads[0].version, '9.3');
+    assert.deepEqual(reads[0].data, { pageNumber: 1, rowsPerPage: 20, auctionTypes: ['b', 'd', 'a'], onlineSubTab: 1 });
+    assert.equal(Engine.getShopPolishState({ ...shop, officialPolishState: out.state }).completedToday, true);
+  }
+});
+
+test('a fresh official completed state avoids another mutation, regardless of local product receipts', async () => {
+  const { shop, product } = fixture(); product.polishConfirmation = proof(product, shop, 'already_polished');
+  for (const before of [false, true]) {
+    const { p, calls } = officialConnector({ before });
+    const out = await p.polishRemoteShop(shop);
+    assert.equal(out.status, before ? 'already_completed' : 'completed');
+    assert.equal(calls.filter(c => c.api === 'mtop.taobao.idle.item.polish').length, before ? 0 : 1);
+    assert.equal(calls[0].api, 'mtop.idle.web.user.page.head');
+  }
+});
+
+test('a success envelope or item-already-polished result cannot override incomplete official task flags', async () => {
+  const { shop } = fixture();
+  for (const config of [{ after: false }, { headerType: 2, taskAfter: false },
+    { after: false, mutationRet: 'FAIL_BIZ_IDLEITEM_POLISH_AGAIN::已擦亮' }, { unknown: true }]) {
+    const { p, calls } = officialConnector(config); const out = await p.polishRemoteShop(shop);
+    assert.equal(out.ok, false); assert.equal(Boolean(out.confirmed), false);
+    assert.equal(Engine.getShopPolishState({ ...shop, officialPolishState: out.state }).completedToday, false);
+    if (config.unknown) assert.equal(calls.filter(c => c.api === 'mtop.taobao.idle.item.polish').length, 0);
+  }
+});
+
+test('the authenticated self identity, not a matching local cookie field, authorizes official shop actions', async () => {
+  const { shop } = fixture(); const { p, calls } = officialConnector({ owner: '999' });
+  assert.equal((await p.polishRemoteShop(shop)).ok, false);
+  assert.deepEqual(calls.map(c => c.api), ['mtop.idle.web.user.page.head']);
+  const blocked = officialConnector();
+  for (const s of [{ ...shop, authStatus: 'expired' }, { ...shop, authStatus: 'mismatch' }, { ...shop, platform: 'taobao' }]) {
+    assert.equal((await blocked.p.polishRemoteShop(s)).ok, false);
+  }
+  assert.equal(blocked.calls.length, 0);
+  const foreignPage = officialConnector({ selfFlag: false });
+  assert.equal((await foreignPage.p.polishRemoteShop(shop)).ok, false);
+  assert.equal(foreignPage.calls.length, 1);
+});
+
+test('shop-wide proof is owner-bound, day-bound and distinct from per-item polish proof', () => {
+  const { state, shop, product } = fixture();
+  product.polishConfirmation = proof(product, shop);
+  assert.equal(Engine.getShopPolishState(shop).completedToday, false);
+  for (const patch of [{ sellerId: '999' }, { scope: 'item' }, { source: 'mtop.taobao.idle.item.polish' }, { checkedAt: 'bad' }]) {
+    assert.equal(Engine.dispatch(state, 'shop.polish.update', { id: shop.id, state: { ...shopProof(shop), ...patch } }).ok, false);
+  }
+  const incomplete = { ...shopProof(shop, 2, true, false), completed: true };
+  assert.equal(Engine.dispatch(state, 'shop.polish.update', { id: shop.id, state: incomplete }).ok, true);
+  assert.equal(Engine.getShopPolishState(shop).completedToday, false, 'derived from both flags, not a claimed completed field');
+  Engine.dispatch(state, 'shop.polish.update', { id: shop.id, state: shopProof(shop) });
+  assert.equal(Engine.getShopPolishState(shop).completedToday, true);
+  assert.equal(Engine.getShopPolishState(shop, Date.now() + 86400000).completedToday, false);
+});
+
+test('the runner records one shop operation without fabricating individual polish timestamps', async () => {
+  const { state, shop, product } = fixture(); const calls = [];
+  state.sales.products.push({ ...product, id: 'p2', xianyuItemId: '322' });
+  const runner = createRunner({ Engine, readState: () => state, persist() {}, Platform: {
+    polishRemoteShop: async s => { calls.push(s.id); return { ok: true, status: 'completed', state: shopProof(s), submittedAt: new Date().toISOString() }; }
+  } });
+  const out = await runner.polishShops([shop.id, shop.id]);
+  assert.deepEqual(calls, [shop.id]); assert.equal(out.succeeded, 1); assert.equal(out.failed, 0);
+  assert.ok(shop.lastOfficialPolishedAt); assert.equal(Engine.getShopPolishState(shop).completedToday, true);
+  assert.ok(state.sales.products.every(p => !p.lastPolishedAt && !p.polishConfirmation));
+});
+
+test('selected item operations remain per-item and scheduled whole-shop operations respect product exclusions', async () => {
+  for (const fullShop of [false, true]) {
+    const { state, shop, product } = fixture(); const calls = [];
+    const now = new Date('2026-11-12T02:00:00Z').getTime();
+    shop.autoPolish = true; product.autoPolish = true;
+    state.sales.products.push({ ...product, id: 'p2', xianyuItemId: '322', autoPolish: fullShop });
+    Object.assign(state.common.automation, { autoPolishEnabled: true, autoPolishConfigured: true, autoPolishCron: '10:00' });
+    const runner = createRunner({ Engine, clock: () => now, readState: () => state, persist() {}, Platform: {
+      polishRemoteShop: async s => { calls.push('shop:' + s.id); return { ok: true, status: 'completed', state: shopProof(s, 3, true, true, now) }; },
+      polishRemoteProduct: async (s, p) => { calls.push('item:' + p.id); return { ok: true, confirmed: true, status: 'polished', confirmation: proof(p, s, 'polished', now) }; }
+    } });
+    await runner.maintenance();
+    assert.deepEqual(calls, [fullShop ? 'shop:s' : 'item:p']);
+    assert.equal(Engine.getShopPolishState(shop, now).completedToday, fullShop);
+    assert.equal(state.sales.products[1].lastPolishedAt, undefined);
+    calls.length = 0;
+    await runner.products('polish', ['p2'], { recheck: true });
+    assert.deepEqual(calls, ['item:p2']);
+  }
+});

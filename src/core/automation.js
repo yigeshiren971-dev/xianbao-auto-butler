@@ -34,7 +34,7 @@
           result.failed++; result.results.push({ id: p.id, ok: false, reason: '请先在闲鱼发布，再绑定同步后的商品' });
           continue;
         }
-        if (inflight.has(key)) {
+        if (inflight.has(key) || (action === 'polish' && inflight.has('polish-shop:' + p.shopId))) {
           result.failed++; result.results.push({ id: p.id, ok: false, reason: '商品操作进行中' });
           continue;
         }
@@ -94,8 +94,40 @@
         }
       }
       result.ok = targets.length > 0 && result.failed === 0;
-      if (targets.length) record(action === 'polish' ? '商品擦亮' : '商品更新', result.ok,
+      if (targets.length) record(action === 'polish' ? '单品擦亮' : '商品更新', result.ok,
         `${action === 'polish' ? '本次擦亮' : '成功'} ${result.succeeded}${action === 'polish' ? ' · 已擦亮 ' + result.already : ''} · 失败 ${result.failed}${result.failed ? ' · ' + result.results.find(x => !x.ok).reason : ''}`);
+      return result;
+    }
+
+    async function polishShops(ids, options = {}) {
+      const state = readState(), targets = state.sales.shops.filter(s => ids.includes(s.id));
+      const result = { ok: false, succeeded: 0, already: 0, pending: 0, failed: 0, results: [] };
+      for (const shop of targets) {
+        const key = 'polish-shop:' + shop.id;
+        if (inflight.has(key) || state.sales.products.some(p => p.shopId === shop.id && inflight.has('product:' + p.id))) {
+          result.failed++; result.results.push({ id: shop.id, ok: false, reason: '该店铺有商品操作正在执行' }); continue;
+        }
+        inflight.add(key);
+        try {
+          const out = options.checkOnly ? await Platform.fetchShopPolishStatus(shop) : await Platform.polishRemoteShop(shop);
+          if (out.state) {
+            const applied = Engine.dispatch(state, 'shop.polish.update', { id: shop.id, state: out.state, submittedAt: out.submittedAt });
+            if (!applied.ok) throw new Error(applied.error);
+            if (out.cookies) shop.cookies = out.cookies;
+          }
+          const current = Engine.getShopPolishState(shop, clock());
+          if (!out.ok || !current.current || (!options.checkOnly && !current.completed)) throw new Error(out.reason || '官方一键擦亮尚未完成');
+          if (!current.completed) result.pending++;
+          else if (out.status === 'completed') result.succeeded++;
+          else result.already++;
+          result.results.push({ id: shop.id, ok: true, completed: current.completed, already: out.status === 'already_completed' });
+        } catch (error) {
+          result.failed++; result.results.push({ id: shop.id, ok: false, reason: authError(error.message) });
+        } finally { inflight.delete(key); }
+      }
+      result.ok = targets.length > 0 && result.failed === 0;
+      if (targets.length) record(options.checkOnly ? '官方一键状态核验' : '店铺一键擦亮', result.ok,
+        `本次完成 ${result.succeeded} 店 · 已完成 ${result.already} 店 · 未完成 ${result.pending} 店 · 失败 ${result.failed} 店${result.failed ? ' · ' + result.results.find(r => !r.ok).reason : ''}`);
       return result;
     }
 
@@ -348,9 +380,16 @@
         const hhmm = at.hour + ':' + at.minute;
         if (a.autoPolishEnabled && a.autoPolishConfigured && a.autoPolishCron === hhmm && a.lastPolishRunDate !== day) {
           a.lastPolishRunDate = day; save();
-          const ids = state.sales.products.filter(p => p.online && p.autoPolish && p.platform !== 'taobao' &&
+          const ids = state.sales.products.filter(p => p.online && p.xianyuItemId && !p.transferDraft && p.autoPolish && p.platform !== 'taobao' &&
             state.sales.shops.some(s => s.id === p.shopId && s.autoPolish)).map(p => p.id);
-          if (ids.length) await products('polish', ids);
+          if (ids.length) {
+            const shops = state.sales.shops.filter(s => ids.some(id => state.sales.products.some(p => p.id === id && p.shopId === s.id)));
+            const whole = typeof Platform.polishRemoteShop === 'function' ? shops.filter(s => state.sales.products
+              .filter(p => p.shopId === s.id && p.online && p.xianyuItemId && !p.transferDraft).every(p => ids.includes(p.id))) : [];
+            if (whole.length) await polishShops(whole.map(s => s.id));
+            const remaining = ids.filter(id => !whole.some(s => state.sales.products.some(p => p.id === id && p.shopId === s.id)));
+            if (remaining.length) await products('polish', remaining);
+          }
           else record('定时擦亮', false, '没有启用擦亮的闲鱼在售商品');
         }
         for (const rule of state.sales.republishRules || []) {
@@ -379,7 +418,7 @@
       } finally { inflight.delete('maintenance'); }
     }
 
-    return { products, sendDelivery, confirmations, replies, restock, maintenance };
+    return { products, polishShops, sendDelivery, confirmations, replies, restock, maintenance };
   }
 
   return { createRunner, replyResumeSince };

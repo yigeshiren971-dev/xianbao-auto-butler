@@ -7,7 +7,7 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  const APP_VERSION = '2.5.12';
+  const APP_VERSION = '2.5.13';
   const APP_NAME = '闲宝自动管家';
   function normalizeStock(value) {
     if (typeof value !== 'number' && (typeof value !== 'string' || !/^\d+$/.test(value.trim()))) return null;
@@ -43,6 +43,18 @@
     const parts = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(date);
     const at = Object.fromEntries(parts.map(p => [p.type, p.value]));
     return `${at.year}-${at.month}-${at.day}`;
+  }
+
+  function getShopPolishState(shop, at = Date.now()) {
+    const state = shop?.officialPolishState;
+    const verified = Boolean(state && state.scope === 'shop' && state.platform === 'xianyu' && shop.platform !== 'taobao' &&
+      shop.sellerId && state.sellerId === String(shop.sellerId) && state.source === 'mtop.taobao.idle.user.publish.items' &&
+      state.version === '9.3' && [1, 2, 3].includes(state.headerType) && typeof state.hasPolish === 'boolean' &&
+      (state.headerType !== 2 || typeof state.hasTaskPolish === 'boolean') &&
+      typeof state.checkedAt === 'string' && Number.isFinite(Date.parse(state.checkedAt)));
+    const current = verified && polishDay(state.checkedAt) === polishDay(at);
+    const completed = verified && state.hasPolish && (state.headerType !== 2 || state.hasTaskPolish);
+    return { verified, current, completed, completedToday: current && completed, checkedAt: verified ? state.checkedAt : '' };
   }
 
   function getProductPolishState(product, shop, at = Date.now()) {
@@ -1115,6 +1127,7 @@
     const platform = shop.platform === 'taobao' ? 'taobao' : 'xianyu';
     shop.platform = platform;
     updateShopConnection(shop, profile);
+    if (profile.officialPolishState && !profile.authorizationMismatch) dispatch(state, 'shop.polish.update', { id: shop.id, state: profile.officialPolishState });
     shop.lastSyncAt = nowIso();
     shop.syncCount = (shop.syncCount || 0) + 1;
 
@@ -1663,6 +1676,14 @@
         if (payload.appKey != null) s.appKey = String(payload.appKey).trim();
         if (payload.appSecret != null) s.appSecret = String(payload.appSecret).trim();
         return { ok: true, shop: s };
+      }
+      case 'shop.polish.update': {
+        const shop = state.sales.shops.find(s => s.id === payload.id);
+        if (!shop) return { ok: false, error: '店铺不存在' };
+        if (!getShopPolishState({ ...shop, officialPolishState: payload.state }).verified) return { ok: false, error: '官方一键擦亮状态未经核验' };
+        shop.officialPolishState = { ...payload.state };
+        if (payload.submittedAt && getShopPolishState(shop).completed) shop.lastOfficialPolishedAt = String(payload.submittedAt);
+        return { ok: true, shop };
       }
       case 'shop.connection.update': {
         const shop = state.sales.shops.find(s => s.id === payload.id);
@@ -3344,6 +3365,7 @@
     normalizeStock,
     polishDay,
     getProductPolishState,
+    getShopPolishState,
     fnv1aHex,
     nowIso,
     createInitialState,

@@ -1688,7 +1688,7 @@
       if (selfHead.ok) {
         cookies = selfHead.cookies || cookies;
         const selfBase = (selfHead.data && selfHead.data.module && selfHead.data.module.base) || {};
-        selfHeadUid = xianyuUid(selfBase.kcUserId || selfBase.userId);
+        selfHeadUid = xianyuUid(selfHead.data?.baseInfo?.kcUserId || selfHead.data?.baseInfo?.userId || selfBase.kcUserId || selfBase.userId);
         selfHeadNick = String(selfBase.displayName || '');
         fixedSelfCookies = cookies;
         if (selfHeadUid && (!shopIntendedUid || shopIntendedUid === selfHeadUid)) {
@@ -1706,7 +1706,7 @@
         });
         cookies = headRes.cookies || cookies;
         const base = headRes.data?.module?.base;
-        if (xianyuUid(base?.kcUserId || base?.userId) !== initialUid) {
+        if (xianyuUid(headRes.data?.baseInfo?.kcUserId || headRes.data?.baseInfo?.userId || base?.kcUserId || base?.userId) !== initialUid) {
           headRes = { ok: false, data: {}, ret: [] };
         }
       }
@@ -1880,6 +1880,12 @@
     });
     cookies = refundRes.cookies;
 
+    let officialPolishState;
+    if (platform === 'xianyu' && authenticatedUid && authenticatedUid === profileUid && !authorizationMismatch) {
+      const official = await readOfficialPolishState({ ...shop, sellerId: profileUid, cookies }, authenticatedUid);
+      if (official.ok) { officialPolishState = official.state; cookies = official.cookies || cookies; }
+    }
+
     const remoteProfile = {
       platform,
       nick: platformShopName || platformNickname,
@@ -1888,6 +1894,7 @@
       identityVerified: Boolean(platformShopName || platformNickname),
       identityUid: platformShopName || platformNickname ? profileUid : '',
       authorizationMismatch,
+      officialPolishState,
       authorizationVerified: platform === 'taobao' ? (profileOwnerMatches ? true : undefined)
         : profileUid && authenticatedUid === profileUid ? true : undefined,
       authorizationExpired: Boolean(imOrdersRes.authExpired),
@@ -2254,6 +2261,59 @@
     return { ok: results.length > 0 && results.every(r => r.ok), results };
   }
 
+  function polishBoolean(value) {
+    return value === true || value === 'true' ? true : value === false || value === 'false' ? false : undefined;
+  }
+
+  async function readOfficialPolishState(shop, knownOwner = '') {
+    if (!shop?.cookies || shop.platform === 'taobao' || !shop.sellerId || ['mismatch', 'expired'].includes(shop.authStatus)) {
+      return { ok: false, reason: '请先更新闲鱼店铺授权' };
+    }
+    let cookies = shop.cookies, owner = knownOwner;
+    if (!owner) {
+      const self = await callMtopApi({ platform: 'xianyu', api: 'mtop.idle.web.user.page.head', version: '1.0',
+        method: 'POST', data: { self: true }, cookies });
+      cookies = self.cookies || cookies;
+      owner = self.data?.baseInfo?.self === false ? '' : xianyuUid(self.data?.baseInfo?.kcUserId || self.data?.baseInfo?.userId ||
+        self.data?.module?.base?.kcUserId || self.data?.module?.base?.userId);
+      if (!self.ok || !owner) return { ok: false, reason: '无法核验当前店铺账号，尚未执行店铺一键擦亮', ret: self.ret };
+    }
+    if (owner !== xianyuUid(shop.sellerId)) return { ok: false, reason: '授权账号与目标店铺不匹配，已停止操作' };
+    const res = await callMtopApi({ platform: 'xianyu', api: 'mtop.taobao.idle.user.publish.items', version: '9.3', method: 'POST',
+      data: { pageNumber: 1, rowsPerPage: 20, auctionTypes: ['b', 'd', 'a'], onlineSubTab: 1 }, cookies });
+    cookies = res.cookies || cookies;
+    if (!res.ok) return { ok: false, reason: res.ret?.[0] || '读取官方一键擦亮状态失败', ret: res.ret, cookies };
+    const headerType = Number(res.data?.headerType);
+    const hasPolish = polishBoolean(headerType === 3 ? res.data?.exposureShop?.hasPolish
+      : headerType === 2 ? res.data?.exposureCoin?.hasPolish : res.data?.exposureBall?.exposure);
+    const hasTaskPolish = headerType === 2 ? polishBoolean(res.data?.exposureCoin?.hasTaskPolish) : undefined;
+    if (![1, 2, 3].includes(headerType) || hasPolish === undefined || (headerType === 2 && hasTaskPolish === undefined)) {
+      return { ok: false, reason: '官方页面未返回可核验的一键擦亮状态', cookies };
+    }
+    return { ok: true, cookies, state: { scope: 'shop', platform: 'xianyu', sellerId: owner,
+      source: 'mtop.taobao.idle.user.publish.items', version: '9.3', headerType, hasPolish, hasTaskPolish,
+      completed: hasPolish && (headerType !== 2 || hasTaskPolish), checkedAt: new Date().toISOString() } };
+  }
+
+  async function fetchShopPolishStatus(shop) { return readOfficialPolishState(shop); }
+
+  async function polishRemoteShop(shop) {
+    const before = await readOfficialPolishState(shop);
+    if (!before.ok) return before;
+    if (before.state.completed) return { ...before, confirmed: true, status: 'already_completed' };
+    const data = before.state.headerType === 2 ? { doTask: true } : before.state.headerType === 3 ? { doTask: false } : {};
+    const res = await callMtopApi({ platform: 'xianyu', api: 'mtop.taobao.idle.item.polish', version: '2.0',
+      method: 'POST', data, cookies: before.cookies });
+    // An MTOP envelope or a v1 per-item result does not prove that the official shop task is complete.
+    const after = await readOfficialPolishState({ ...shop, cookies: res.cookies || before.cookies }, before.state.sellerId);
+    if (after.ok && after.state.completed) return { ...after, confirmed: true, status: 'completed',
+      submitted: true, submittedAt: new Date().toISOString(), ret: res.ret };
+    return { ok: false, confirmed: false, submitted: true, state: after.state || before.state,
+      cookies: after.cookies || res.cookies || before.cookies,
+      reason: !res.ok ? String(res.ret?.[0] || '官方一键擦亮提交失败')
+        : after.reason || '已提交，但官方一键擦亮状态尚未完成，请稍后重新核验', ret: res.ret };
+  }
+
   async function polishRemoteProduct(shop, product) {
     if (['mismatch', 'expired'].includes(shop?.authStatus)) return { ok: false, reason: '请先更新店铺授权' };
     if (!shop || shop.platform === 'taobao' || !product?.xianyuItemId || !product.online || product.transferDraft) {
@@ -2356,6 +2416,8 @@
     collectTransferSource,
     deliverRemoteOrder,
     polishRemoteProduct,
+    fetchShopPolishStatus,
+    polishRemoteShop,
     updateRemoteProduct,
     agreeRemoteRefund
   };

@@ -958,6 +958,22 @@
     } finally { productOperationBusy = false; render(); }
   }
 
+  function polishScopeShopIds(useProductFilter = true) {
+    return state.sales.shops.filter(shop => shop.platform !== 'taobao' && matchPlatformScope(shop.platform) &&
+      (!useProductFilter || prodShopFilter === 'ALL' || shop.id === prodShopFilter) &&
+      state.sales.products.some(p => p.shopId === shop.id && p.online && p.xianyuItemId && !p.transferDraft)).map(s => s.id);
+  }
+
+  async function runShopPolishOperation(ids) {
+    if (!automation?.polishShops || productOperationBusy || !ids.length) return;
+    productOperationBusy = true; statusNotice = `正在核验并处理 ${ids.length} 家店铺的官方一键擦亮…`; render();
+    try {
+      const result = await automation.polishShops(ids);
+      const reason = result.results.find(r => !r.ok)?.reason;
+      statusNotice = `官方一键擦亮：本次完成 ${result.succeeded} 店 · 已完成 ${result.already} 店 · 失败 ${result.failed} 店${reason ? ' · ' + reason : ''}`;
+    } finally { productOperationBusy = false; render(); }
+  }
+
   function saveState() {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
@@ -2225,10 +2241,13 @@ ${esc(renderedStmt)}
           <button class="btn btn-primary" id="btn-new-product">+ 发布/登记商品</button>
           <span class="selection-count">已选 ${checkedCount} 件</span>
           <button class="btn" id="btn-open-batch-edit" ${noSelection}>批量改价/改库存</button>
-          <button class="btn" id="btn-batch-polish-all" ${busy}>${checkedCount ? '擦亮选中' : '一键擦亮当前列表'}</button>
+          <button class="btn" id="btn-batch-polish-all" ${busy}>${checkedCount ? '逐件擦亮选中商品' : '店铺一键擦亮'}</button>
           <button class="btn" id="btn-batch-online-all" ${noSelection}>批量上架</button>
           <button class="btn" id="btn-batch-offline-all" ${noSelection}>批量下架</button>
         </div>
+        <p class="field-note">未勾选商品时，店铺一键擦亮覆盖当前店铺范围的全部在售商品，并核验官方完成状态；勾选后仅逐件操作选中商品。</p>
+        <p class="field-note">${polishScopeShopIds().map(id => { const shop = state.sales.shops.find(s => s.id === id); const official = Engine.getShopPolishState(shop);
+          return `${esc(Engine.getShopDisplayName(shop))}：${official.current ? official.completed ? '官方一键已完成' : '官方一键未完成' : '官方一键待核验'}`; }).join(' · ')}</p>
       </div>
 
       <div class="panel">
@@ -2263,6 +2282,7 @@ ${esc(renderedStmt)}
                   const rule = state.kami.consignRules.find(r => r.productId === p.id);
                   const kind = state.kami.kinds.find(k => k.id === p.kindId);
                   const polish = Engine.getProductPolishState(p, shop);
+                  const officialPolish = Engine.getShopPolishState(shop);
                   return `
                     <tr>
                       <td class="check-cell"><input type="checkbox" data-product-select="${esc(p.id)}" aria-label="选择 ${esc(p.title)}" ${selectedProducts.has(p.id) ? 'checked' : ''} /></td>
@@ -2292,8 +2312,8 @@ ${esc(renderedStmt)}
                         <span class="badge ${p.online ? 'green' : 'gray'}">${p.online ? '销售中' : '已下架'}</span>
                       </td>
                       <td style="font-size:12px;color:var(--muted)">
-                        ${polish.confirmedToday ? '<span class="badge green">已擦亮</span><div class="cell-meta">今日平台已确认</div>' : esc(p.lastPolishedAt || '—')}
-                        ${!polish.confirmedToday && p.lastPolishedAt && !polish.confirmed ? '<div class="cell-meta">历史记录，待平台核验</div>' : ''}
+                        ${officialPolish.completedToday ? '<span class="badge green">官方一键已完成</span><div class="cell-meta">店铺状态已核验</div>' : polish.confirmedToday ? '<span class="badge blue">单品已擦亮</span><div class="cell-meta">未据此认定官方一键完成</div>' : esc(p.lastPolishedAt || '—')}
+                        ${!officialPolish.completedToday && !polish.confirmedToday && p.lastPolishedAt && !polish.confirmed ? '<div class="cell-meta">历史记录，待平台核验</div>' : ''}
                         ${p.lastPolishError ? `<div class="cell-meta" title="${esc(p.lastPolishError.reason)}">上次擦亮未完成</div>` : ''}
                       </td>
                       <td class="product-configuration">
@@ -2301,7 +2321,7 @@ ${esc(renderedStmt)}
                         <button class="link-btn" data-action="config-product-consign" data-id="${p.id}">发货设置</button>
                         ${p.platform !== 'taobao' ? `<button class="link-btn" data-action="config-product-reply" data-id="${esc(p.id)}">智能回复</button>` : ''}
                         <button class="link-btn" data-action="config-product-templates" data-id="${esc(p.id)}">其他模板</button>
-                        ${p.platform !== 'taobao' && p.online ? `<button class="link-btn" data-action="product.polishOne" data-id="${p.id}" ${polish.confirmedToday ? 'disabled title="今日已获得平台确认，无需重复擦亮"' : ''}>${polish.confirmedToday ? '已擦亮' : '擦亮'}</button>` : ''}
+                        ${p.platform !== 'taobao' && p.online ? `<button class="link-btn" data-action="product.polishOne" data-id="${p.id}" ${polish.confirmedToday || officialPolish.completedToday ? 'disabled title="已获得平台确认，无需重复单品擦亮"' : ''}>${polish.confirmedToday || officialPolish.completedToday ? '单品已擦亮' : '擦亮'}</button>` : ''}
                         <button class="link-btn" data-action="product.remoteOnline" data-id="${p.id}">${p.online ? '下架' : '上架'}</button>
                         `}
                         <button class="link-btn" data-action="edit-product" data-id="${p.id}">编辑</button>
@@ -3950,7 +3970,7 @@ ${esc(renderedStmt)}
     const a = state.common.automation;
     return `
       <div class="panel">
-        <div class="panel-header"><div class="panel-title">运行计划</div><button class="btn" data-action="common.automation.polishNow">立即擦亮在售商品</button></div>
+        <div class="panel-header"><div class="panel-title">运行计划</div><button class="btn" data-action="common.automation.polishNow">立即完成店铺一键擦亮</button></div>
         <div class="form-grid-2">
           <div class="form-row"><label for="auto-polish-time">每日擦亮时间（北京时间）</label><input class="field-input" type="time" id="auto-polish-time" value="${esc(a.autoPolishCron || '09:00')}" /></div>
           <div class="form-row"><label for="auto-reply-cooldown">同一会话回复间隔（秒）</label><input class="field-input" type="number" id="auto-reply-cooldown" min="0" max="3600" value="${Number(a.autoReplyCooldownSec ?? 3)}" /></div>
@@ -5007,7 +5027,8 @@ ${esc(renderedStmt)}
       activeModal = null;
       return runProductOperation('edit', selectedVisible(), { mode, operator, value });
     });
-    bindClick('btn-batch-polish-all', () => runProductOperation('polish', selectedVisible().length ? selectedVisible() : visibleProducts));
+    bindClick('btn-batch-polish-all', () => selectedVisible().length
+      ? runProductOperation('polish', selectedVisible()) : runShopPolishOperation(polishScopeShopIds()));
     bindClick('btn-batch-online-all', () => runProductOperation('online', selectedVisible()));
     bindClick('btn-batch-offline-all', () => runProductOperation('offline', selectedVisible()));
 
@@ -5818,8 +5839,7 @@ ${esc(renderedStmt)}
         if (act === 'sync-one-shop') return syncShopWithRemote(id);
         if (act === 'product.polishOne') return runProductOperation('polish', [id]);
         if (act === 'product.remoteOnline') return runProductOperation(state.sales.products.find(p => p.id === id)?.online ? 'offline' : 'online', [id]);
-        if (act === 'common.automation.polishNow') return runProductOperation('polish',
-          state.sales.products.filter(p => p.online && p.platform !== 'taobao' && matchPlatformScope(p.platform)).map(p => p.id));
+        if (act === 'common.automation.polishNow') return runShopPolishOperation(polishScopeShopIds(false));
         if (act === 'reauth-shop') {
           const shop = state.sales.shops.find(s => s.id === id);
           return openQrModal(shop ? shop.platform : 'xianyu', shop);
