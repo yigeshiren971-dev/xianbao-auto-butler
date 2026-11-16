@@ -161,50 +161,73 @@
 
     async function confirmations(shop, remoteOrders) {
       const state = readState();
-      const paid = new Set((remoteOrders || []).filter(o => o.status === 'pending_ship').map(o => String(o.orderNo)));
+      const paid = new Set((remoteOrders || []).filter(o => o.status === 'pending_ship' &&
+        (!o.sellerUserId || String(o.sellerUserId) === String(shop.sellerId))).map(o => String(o.orderNo)));
       const settings = state.common.confirmationRelay || {};
-      let base = '';
-      try {
-        const url = new URL(settings.url);
-        if (url.protocol === 'https:' && !url.username && !url.password && url.pathname === '/' && !url.search && !url.hash) base = url.origin;
-      } catch (_) {}
+      const service = Engine.getConfirmationServiceStatus(state);
+      const note = (gate, field, reason) => {
+        if (gate[field] !== reason) { gate[field] = reason; record('发货声明', false, reason); }
+      };
       for (const order of state.sales.orders) {
         const gate = order.buyerConfirmation;
         const key = 'confirm:' + order.id;
         if (!shop.autoDeliver || order.shopId !== shop.id || order.status !== 'pending_ship' || !gate || order.remoteDelivery || !paid.has(order.orderNo) || inflight.has(key)) continue;
-        if (!base || !settings.secret || settings.secret.length < 32) continue;
-        if (gate.base && gate.base !== base) continue;
+        if (['expired', 'mismatch'].includes(shop.authStatus)) { note(gate, 'setupError', '店铺授权已失效或账号不匹配，请更新授权'); continue; }
+        if (!service.ok) { note(gate, 'setupError', service.reason); continue; }
+        const base = service.base;
+        if (gate.base && gate.base !== base) { note(gate, 'setupError', '确认服务地址已变更，请先核对此前发送的确认链接'); continue; }
+        delete gate.setupError;
         if (!gate.token) { gate.token = token(); gate.base = base; save(); }
         inflight.add(key);
         const headers = { Authorization: 'Bearer ' + settings.secret };
         try {
           const url = base + '/api/requests/' + gate.token;
-          if (!gate.sentAt && !gate.sendAttemptedAt) {
+          if (!gate.sentAt) {
+            // Old attempts and interrupted submissions may have reached chat. Never replay them blindly.
+            if (gate.sendAttemptedAt && (!gate.sendStatus || gate.sendStatus === 'sending')) {
+              gate.sendStatus = 'unknown'; note(gate, 'sendError', '声明发送结果不确定，请先核对闲鱼聊天，系统不会重复发送');
+            }
+            if (['unknown', 'failed'].includes(gate.sendStatus) || gate.nextAttemptAt > clock()) continue;
             const request = await Platform.requestRemote({ url, method: 'POST', headers, publicService: true });
-            if (!request.ok || request.json?.ok !== true) continue;
+            if (!request.ok || request.json?.ok !== true) {
+              note(gate, 'serviceError', `无法创建买家确认链接${request.status ? '（HTTP ' + request.status + '）' : ''}，请检查确认服务地址、密钥及连接`); continue;
+            }
+            delete gate.serviceError;
             const link = base + '/confirm/' + gate.token;
             const rule = state.kami.consignRules.find(r => r.enabled && r.productId && r.productId === order.productId) ||
               state.kami.consignRules.find(r => r.enabled && !r.productId && (r.platform || 'xianyu') === (shop.platform || 'xianyu'));
             const text = Engine.resolveStatementText(state, rule, shop.platform, {
               order_no: order.orderNo, item_title: order.itemTitle, quantity: order.quantity, price: order.amount, confirm_url: link
             }) || Engine.renderTemplate(Engine.createInitialState().kami.statements.xianyu.content, { order_no: order.orderNo, confirm_url: link });
-            gate.sendAttemptedAt = stamp();
+            gate.sendAttemptedAt = stamp(); gate.sendStatus = 'sending'; gate.sendAttempts = (gate.sendAttempts || 0) + 1;
             save();
             const sent = await Platform.sendBuyerMessage(shop, order, text.includes(link) ? text : text + '\n' + link);
-            if (!sent?.ok) { gate.sendError = authError(sent?.reason || sent?.ret?.[0]); save(); continue; }
-            gate.sentAt = stamp(); save();
+            if (!sent?.ok) {
+              const retry = sent?.retryable === true && !sent.uncertain && gate.sendAttempts < 3;
+              gate.sendStatus = sent?.uncertain ? 'unknown' : retry ? 'retrying' : 'failed';
+              if (retry) gate.nextAttemptAt = clock() + 15000; else delete gate.nextAttemptAt;
+              note(gate, 'sendError', authError(sent?.reason || sent?.ret?.[0])); continue;
+            }
+            gate.sentAt = stamp(); gate.sendStatus = 'sent';
+            delete gate.nextAttemptAt; delete gate.sendError;
+            record('发货声明', true, '平台已确认接收声明，等待买家确认');
           }
-          if (!gate.sentAt) continue;
           if (!gate.confirmedAt) {
             const confirmed = await Platform.requestRemote({ url, method: 'GET', headers, publicService: true });
-            if (!confirmed.ok || confirmed.json?.confirmed !== true) continue;
+            if (!confirmed.ok || confirmed.json?.ok !== true) {
+              note(gate, 'serviceError', `无法核验买家确认状态${confirmed.status ? '（HTTP ' + confirmed.status + '）' : ''}，订单继续等待确认`); continue;
+            }
+            delete gate.serviceError;
+            if (confirmed.json.confirmed !== true) continue;
             gate.confirmedAt = stamp(); save();
           }
           const result = Engine.dispatch(state, 'order.deliverManual', { id: order.id });
-          if (result.ok) { delete gate.deliveryError; await sendDelivery(shop, order, result.deliveryMessages); }
+          if (result.ok) { delete gate.deliveryError; delete order.autoDeliveryError; await sendDelivery(shop, order, result.deliveryMessages); }
           else gate.deliveryError = result.reason || result.error || '发货设置有误';
         } catch (_) {
-          // In-flight chat requests are not replayed after an ambiguous transport failure.
+          if (gate.sendStatus === 'sending') {
+            gate.sendStatus = 'unknown'; note(gate, 'sendError', '声明发送结果不确定，请先核对闲鱼聊天，系统不会重复发送');
+          } else note(gate, 'serviceError', '买家确认服务连接失败，订单继续等待确认');
         } finally {
           inflight.delete(key);
           save();

@@ -197,6 +197,21 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
         if webView === self.webView { webView.reload() }
     }
 
+    func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping ([URL]?) -> Void) {
+        guard webView === self.webView, let parent = self.window else {
+            completionHandler(nil)
+            return
+        }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = parameters.allowsDirectories
+        panel.allowsMultipleSelection = parameters.allowsMultipleSelection
+        panel.beginSheetModal(for: parent) { response in
+            completionHandler(response == .OK ? panel.urls : nil)
+        }
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         backgroundWorkTimer?.invalidate()
         if let activity = backgroundWorkActivity { ProcessInfo.processInfo.endActivity(activity) }

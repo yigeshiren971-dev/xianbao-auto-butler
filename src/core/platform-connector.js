@@ -1583,8 +1583,8 @@
           const detail = String(result.body?.reason || result.body?.code || '平台未返回消息编号').slice(0, 160);
           const blocked = /不当信息|违规|违禁|敏感|禁止发送|内容.*拒绝|内容.*限制/.test(detail);
           return { ok: false, sentCount: sentResults.filter(r => r.code === 200 && r.body?.messageId).length,
-            results: sentResults, blocked, retryable: !blocked && (result.code === 429 || result.code >= 500),
-            uncertain: result.code === 200 && !result.body?.messageId, reason: `聊天发送失败（${result.code}）：${detail}` };
+            results: sentResults, blocked, retryable: !blocked && result.code === 429,
+            uncertain: result.code >= 500 || (result.code === 200 && !result.body?.messageId), reason: `聊天发送失败（${result.code}）：${detail}` };
         }
       } catch (error) { return { ok: false, results: sentResults, uncertain: Boolean(error.submitted),
         retryable: !error.submitted, reason: error.submitted ? '回复已提交，但未收到平台确认' : '消息连接中断，尚未发送回复' }; }

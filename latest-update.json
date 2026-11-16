@@ -1,32 +1,34 @@
 {
   "appName": "闲宝自动管家",
   "bundleId": "pro.xianbao.butler",
-  "version": "2.5.13",
-  "publishedAt": "2026-11-12T01:51:57.518Z",
+  "version": "2.5.14",
+  "publishedAt": "2026-11-16T15:46:25.461Z",
   "repository": "https://github.com/yigeshiren971-dev/xianbao-auto-butler",
   "packages": {
     "macos": {
-      "path": "dist/releases/macos/XianBao-Auto-Butler-2.5.13-macOS-arm64.dmg",
-      "sizeBytes": 1326668,
-      "sha256": "5bd6ffd621d8e60c286b4fe6ba924042ab6ae61c9338ecd7b5e568ac2a8cd111"
+      "path": "dist/releases/macos/XianBao-Auto-Butler-2.5.14-macOS-arm64.dmg",
+      "sizeBytes": 1328327,
+      "sha256": "dfc10b35cefa1bc0fb9b7f603153f228885cae639946de3f28afdb8a028067e5"
     },
     "windowsSetup": {
-      "path": "dist/releases/windows/XianBao-Auto-Butler-2.5.13-Windows-x64-Setup.exe",
-      "sizeBytes": 44246717,
-      "sha256": "4e7e47f18e7d48bc58ccfd0656a3ce1fe691ad842f3ee7a7f4396d3004c9988c"
+      "path": "dist/releases/windows/XianBao-Auto-Butler-2.5.14-Windows-x64-Setup.exe",
+      "sizeBytes": 44250293,
+      "sha256": "d6f45a32b8462e826286a532a9473d132ed6b37eb1824366b8ec9f2d19d9fad2"
     },
     "windowsPortable": {
-      "path": "dist/releases/windows/XianBao-Auto-Butler-2.5.13-Windows-x64-Portable.zip",
-      "sizeBytes": 45010653,
-      "sha256": "23d5de7f4aa608ac1f1b5c4f4ca77d5ea157b9410e8f1dcabf3a5a1e2cd27def"
+      "path": "dist/releases/windows/XianBao-Auto-Butler-2.5.14-Windows-x64-Portable.zip",
+      "sizeBytes": 45012373,
+      "sha256": "3169d755ec60a39dbcb64713b7723b5a12d819484991727824249e7aeee47cfd"
     },
     "androidApk": {
-      "path": "dist/releases/android/XianBao-Auto-Butler-2.5.13-Android.apk",
-      "sizeBytes": 207174,
-      "sha256": "5c05c5d3b13c981999d98e85ff6a5130bd257ad0ab5459f11baf46ce67797535"
+      "path": "dist/releases/android/XianBao-Auto-Butler-2.5.14-Android.apk",
+      "sizeBytes": 209256,
+      "sha256": "20067332629465faeb674d63cb8536e64a26c5a2494ced08b2c7a161b0defab4"
     },
     "iosIpa": {
-      "exists": false
+      "path": "dist/releases/ios/XianBao-Auto-Butler-2.5.14-iOS.ipa",
+      "sizeBytes": 690898,
+      "sha256": "73e1b7ddb9a66022d63a7c9153b113038ac21345f1da7783c58e488f78fb1b3f"
     }
   }
 }

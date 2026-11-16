@@ -226,6 +226,96 @@ test('buyer confirmation page does not release goods on GET, but explicit POST r
   assert.equal(order.status, 'shipped');
 });
 
+test('a missing confirmation service explains the block and configuration recovery sends only the declaration', async () => {
+  const { state, shop, product } = fixture();
+  const messages = [], shipments = [];
+  const incoming = [{ orderNo: 'SETUP-ORDER', xianyuItemId: product.xianyuItemId, status: 'pending_ship', sellerUserId: shop.sellerId, buyerUserId: '133', sessionId: '14' }];
+  Engine.dispatch(state, 'kami.consign.saveForProduct', { productId: product.id, contentMode: 'text', fixedText: 'PRIVATE-DELIVERY', statementEnabled: true, requireBuyerConfirmation: true });
+  Engine.dispatch(state, 'shop.sync', { id: shop.id, remoteOrders: incoming });
+  const runner = createRunner({ Engine, readState: () => state, persist() {}, makeToken: () => 'b'.repeat(64), Platform: {
+    requestRemote: async () => ({ ok: true, json: { ok: true, confirmed: false } }),
+    sendBuyerMessage: async (_s, _o, text) => { messages.push(text); return { ok: true }; },
+    deliverRemoteOrder: async () => { shipments.push(true); return { ok: true }; }
+  } });
+  const order = state.sales.orders[0];
+  await runner.confirmations(shop, incoming);
+  assert.match(order.buyerConfirmation.setupError, /确认服务/);
+  const count = state.common.automation.activity.length;
+  await runner.confirmations(shop, incoming);
+  assert.equal(state.common.automation.activity.length, count, 'unchanged setup failures must not flood activity');
+  assert.equal(messages.length, 0); assert.equal(shipments.length, 0);
+  state.common.confirmationRelay = { url: 'https://confirm.example.test', secret: 's'.repeat(32) };
+  await runner.confirmations(shop, incoming);
+  assert.equal(messages.length, 1); assert.ok(!messages[0].includes('PRIVATE-DELIVERY'));
+  assert.equal(order.buyerConfirmation.setupError, undefined);
+  assert.ok(order.buyerConfirmation.sentAt); assert.equal(order.status, 'pending_ship'); assert.equal(shipments.length, 0);
+});
+
+test('confirmation setup rejects incomplete HTTPS configuration before contacting any service', async () => {
+  const { state } = fixture();
+  for (const value of [{}, { url: 'http://confirm.example.test', secret: 's'.repeat(32) },
+    { url: 'https://confirm.example.test/path', secret: 's'.repeat(32) },
+    { url: 'https://confirm.example.test', secret: 'short' }]) {
+    state.common.confirmationRelay = value;
+    assert.equal(Engine.getConfirmationServiceStatus(state).ok, false);
+  }
+  state.common.confirmationRelay = { url: 'https://confirm.example.test/', secret: 's'.repeat(32) };
+  assert.deepEqual(Engine.getConfirmationServiceStatus(state), { ok: true, base: 'https://confirm.example.test', reason: '' });
+});
+
+test('definitely unsent declarations retry after backoff and platform uncertainty never duplicates a declaration', async () => {
+  for (const uncertain of [false, true]) {
+    const { state, shop, product } = fixture(); let now = Date.now(), calls = 0;
+    state.common.confirmationRelay = { url: 'https://confirm.example.test', secret: 's'.repeat(32) };
+    Engine.dispatch(state, 'kami.consign.saveForProduct', { productId: product.id, contentMode: 'text', fixedText: 'PRIVATE-DELIVERY', statementEnabled: true, requireBuyerConfirmation: true });
+    const incoming = [{ orderNo: 'RETRY-ORDER', xianyuItemId: product.xianyuItemId, status: 'pending_ship', sellerUserId: shop.sellerId }];
+    Engine.dispatch(state, 'shop.sync', { id: shop.id, remoteOrders: incoming });
+    const order = state.sales.orders[0];
+    const runner = createRunner({ Engine, clock: () => now, readState: () => state, persist() {}, makeToken: () => 'c'.repeat(64), Platform: {
+      requestRemote: async () => ({ ok: true, json: { ok: true, confirmed: false } }),
+      sendBuyerMessage: async () => { calls++; return calls === 1 ? { ok: false, retryable: !uncertain, uncertain, reason: uncertain ? '等待平台确认' : '聊天尚未连接' } : { ok: true }; }
+    } });
+    await runner.confirmations(shop, incoming); await runner.confirmations(shop, incoming);
+    assert.equal(calls, 1);
+    now += 15000; await runner.confirmations(shop, incoming); await runner.confirmations(shop, incoming);
+    assert.equal(calls, uncertain ? 1 : 2);
+    assert.equal(Boolean(order.buyerConfirmation.sentAt), !uncertain);
+    assert.equal(order.status, 'pending_ship'); assert.equal(order.deliveredMessage, '');
+  }
+});
+
+test('confirmation service errors are visible and recover without replaying acknowledged declarations', async () => {
+  const { state, shop, product } = fixture(); let healthy = false, messages = 0;
+  state.common.confirmationRelay = { url: 'https://confirm.example.test', secret: 's'.repeat(32) };
+  Engine.dispatch(state, 'kami.consign.saveForProduct', { productId: product.id, contentMode: 'text', fixedText: 'PRIVATE', requireBuyerConfirmation: true });
+  const incoming = [{ orderNo: 'RELAY-ORDER', xianyuItemId: product.xianyuItemId, status: 'pending_ship', sellerUserId: shop.sellerId }];
+  Engine.dispatch(state, 'shop.sync', { id: shop.id, remoteOrders: incoming });
+  const order = state.sales.orders[0];
+  const runner = createRunner({ Engine, readState: () => state, persist() {}, makeToken: () => 'd'.repeat(64), Platform: {
+    requestRemote: async () => healthy ? { ok: true, json: { ok: true, confirmed: false } } : { ok: false, status: 401 },
+    sendBuyerMessage: async () => { messages++; return { ok: true }; }
+  } });
+  await runner.confirmations(shop, incoming);
+  assert.match(order.buyerConfirmation.serviceError, /401/); assert.equal(messages, 0);
+  healthy = true; await runner.confirmations(shop, incoming);
+  assert.equal(messages, 1); assert.equal(order.buyerConfirmation.serviceError, undefined);
+  await runner.confirmations(shop, incoming); assert.equal(messages, 1);
+});
+
+test('expired authorization prevents allocation and reports why a paid order is waiting', () => {
+  const { state, shop, product } = fixture();
+  shop.authStatus = 'expired';
+  Engine.dispatch(state, 'kami.consign.saveForProduct', { productId: product.id, contentMode: 'text', fixedText: 'PRIVATE' });
+  const incoming = [{ orderNo: 'EXPIRED-ORDER', xianyuItemId: product.xianyuItemId, status: 'pending_ship', sellerUserId: shop.sellerId }];
+  const out = Engine.dispatch(state, 'shop.sync', { id: shop.id, remoteOrders: incoming });
+  const order = state.sales.orders[0];
+  assert.equal(out.autoDeliveredList.length, 0); assert.equal(order.status, 'pending_ship');
+  assert.match(order.autoDeliveryError, /授权|登录/); assert.equal(state.kami.records.length, 0);
+  shop.authStatus = 'authorized';
+  const next = Engine.dispatch(state, 'shop.sync', { id: shop.id, remoteOrders: incoming });
+  assert.equal(next.autoDeliveredList.length, 1); assert.equal(order.autoDeliveryError, undefined);
+});
+
 test('auto-reply processes new buyer text once and does not answer the seller', async () => {
   const { state, shop } = fixture();
   const stamp = Date.UTC(2026, 10, 10, 1, 0);
@@ -414,4 +504,47 @@ test('selected operations and scheduled polish update only after platform acknow
   assert.deepEqual(seen, ['p1']);
   assert.ok(product.lastPolishedAt);
   assert.equal(untouched.lastPolishedAt, undefined);
+});
+
+test('the workbench exposes expired authorization and missing confirmation setup before a new order arrives', () => {
+  const { state, shop, product } = fixture(); shop.nick = 'Test shop'; shop.authStatus = 'expired';
+  Engine.dispatch(state, 'kami.consign.saveForProduct', { productId: product.id, contentMode: 'text', fixedText: 'PRIVATE', requireBuyerConfirmation: true });
+  const root = { innerHTML: '' };
+  const sandbox = {
+    window: { XianBaoEngine: Engine, __XIANBAO_TEST_MODE__: true, addEventListener() {}, location: { protocol: 'file:' } },
+    document: { documentElement: { setAttribute() {} }, getElementById: id => id === 'app' ? root : null, querySelectorAll: () => [] },
+    localStorage: { getItem: () => JSON.stringify(state), setItem() {}, removeItem() {} },
+    navigator: {}, URL
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../src/web/app.js'), 'utf8'), sandbox);
+  assert.match(root.innerHTML, /role="alert"/);
+  assert.match(root.innerHTML, /登录已过期/);
+  assert.match(root.innerHTML, /未配置买家确认服务/);
+  assert.match(root.innerHTML, /data-action="reauth-shop"/);
+  assert.match(root.innerHTML, /data-nav="common:settings:general"/);
+});
+
+test('logistics cannot bypass required buyer confirmation when expired authorization prevented automatic preparation', () => {
+  const { state, shop, product } = fixture(); shop.authStatus = 'expired';
+  Engine.dispatch(state, 'kami.consign.saveForProduct', { productId: product.id, contentMode: 'text', fixedText: 'PRIVATE', requireBuyerConfirmation: true });
+  Engine.dispatch(state, 'shop.sync', { id: shop.id, remoteOrders: [{ orderNo: 'GATED-EXPIRED', xianyuItemId: product.xianyuItemId, status: 'pending_ship', sellerUserId: shop.sellerId }] });
+  const order = state.sales.orders[0];
+  const result = Engine.dispatch(state, 'order.virtualShip', { id: order.id });
+  assert.equal(result.ok, false); assert.equal(order.status, 'pending_ship'); assert.equal(order.shippedAt, '');
+});
+
+test('importing a confirmation-service connection validates only its URL and key and preserves shop/order data', async () => {
+  const { state, shop } = fixture(); const root={innerHTML:''},input={};
+  const sandbox={window:{XianBaoEngine:Engine,__XIANBAO_TEST_MODE__:true,addEventListener(){},location:{protocol:'file:'}},
+    document:{documentElement:{setAttribute(){}},getElementById:id=>id==='app'?root:id==='confirm-relay-file'?input:null,querySelectorAll:()=>[]},
+    localStorage:{getItem:()=>JSON.stringify(state),setItem(){},removeItem(){}},navigator:{},URL};
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../src/web/app.js'),'utf8'),sandbox);
+  sandbox.window.__XIANBAO_AGENT__.navigate('common','settings','general');
+  assert.equal(typeof input.onchange,'function');
+  input.files=[{text:async()=>JSON.stringify({url:'http://invalid.example',secret:'test-secret'.repeat(4)})}];
+  await input.onchange();assert.equal(sandbox.window.__XIANBAO_AGENT__.getState().common.confirmationRelay,undefined);
+  input.files=[{text:async()=>JSON.stringify({url:'https://confirm.example.test/',secret:'test-secret'.repeat(4),sales:{shops:[]}})}];
+  await input.onchange();const current=sandbox.window.__XIANBAO_AGENT__.getState();
+  assert.equal(current.common.confirmationRelay.url,'https://confirm.example.test');
+  assert.equal(current.sales.shops[0].id,shop.id);assert.equal(current.sales.shops[0].cookies,'test');
 });

@@ -1079,6 +1079,21 @@
     `;
   }
 
+  function renderDeliverySetupAlerts() {
+    const shops = state.sales.shops.filter(s => s.autoDeliver && matchPlatformScope(s.platform));
+    const expired = shops.filter(s => ['expired', 'mismatch'].includes(s.authStatus));
+    const service = Engine.getConfirmationServiceStatus(state);
+    const needsConfirmation = shops.some(s => state.kami.consignRules.some(r => r.enabled && r.paidEnabled !== false &&
+      r.requireBuyerConfirmation && r.statementEnabled !== false && (r.platform || 'xianyu') === (s.platform || 'xianyu') &&
+      (!r.productId || state.sales.products.some(p => p.id === r.productId && p.shopId === s.id))));
+    if (!expired.length && (!needsConfirmation || service.ok)) return '';
+    return `<aside class="panel" role="alert" aria-label="自动发货需要处理">
+      <div class="panel-header"><div class="panel-title">自动发货需要处理</div></div>
+      ${expired.map(s => `<div class="filter-group"><span class="field-note">${esc(Engine.getShopDisplayName(s))}：${s.authStatus === 'expired' ? '登录已过期' : '授权账号不匹配'}，新订单、声明及发货暂时无法处理。</span><button class="btn btn-sm" data-action="reauth-shop" data-id="${esc(s.id)}">更新授权</button></div>`).join('')}
+      ${needsConfirmation && !service.ok ? `<div class="filter-group"><span class="field-note">${esc(service.reason)}。需要买家确认的商品将继续等待，不会提前发货。</span><button class="btn btn-sm" data-nav="common:settings:general">配置确认服务</button></div>` : ''}
+    </aside>`;
+  }
+
   function renderWorkspaceNav(section, view) {
     return `
       <nav class="workspace-nav" id="workspace-navigation" aria-label="工作区">
@@ -1504,7 +1519,7 @@ ${esc(renderedStmt)}
             </div>` : ''}
             <input type="hidden" id="m-cs-apiUrl" value="${esc(d.apiUrl)}" />
             <label class="inline-check"><input type="checkbox" id="m-cs-statementEnabled" ${d.requireBuyerConfirmation ? 'checked' : ''} /> 先发声明，买家确认后发货</label>
-            ${d.requireBuyerConfirmation && !state.common.confirmationRelay?.url ? '<div class="field-note">请先在偏好设置连接确认服务；连接前订单会保留为待发货。</div>' : ''}
+            ${d.requireBuyerConfirmation && !Engine.getConfirmationServiceStatus(state).ok ? `<div class="field-note" role="alert">${esc(Engine.getConfirmationServiceStatus(state).reason)}。规则可以保存，连接确认服务后才可发送声明；买家确认前不会发货。</div>` : ''}
             <div class="form-grid-2">
               <div class="form-row">
                 <label>发卡数量策略</label>
@@ -1977,7 +1992,7 @@ ${esc(renderedStmt)}
         <article class="panel shop-card">
           <div class="shop-card-top">
             ${renderShopIdentity(s)}
-            <span class="badge ${['mismatch', 'unverified'].includes(s.authStatus) ? 'orange' : s.online ? 'green' : 'gray'}">${s.authStatus === 'mismatch' ? '需更新授权' : s.authStatus === 'unverified' ? '待核验授权' : s.online ? '已授权在线' : '已离线'}</span>
+            <span class="badge ${['expired', 'mismatch', 'unverified'].includes(s.authStatus) ? 'orange' : s.online ? 'green' : 'gray'}">${s.authStatus === 'expired' ? '登录已过期' : s.authStatus === 'mismatch' ? '需更新授权' : s.authStatus === 'unverified' ? '待核验授权' : s.online ? '已授权在线' : '已离线'}</span>
           </div>
           <dl class="shop-facts">
             ${detail ? `
@@ -2344,12 +2359,15 @@ ${esc(renderedStmt)}
     if (order.remoteDelivery?.status === 'failed') return '平台未确认发货';
     if (order.remoteDelivery?.status === 'sending') return '发货请求已发出，待平台确认';
     if (order.remoteDelivery?.status === 'sent' && order.status === 'pending_ship') return '发货内容已发至聊天';
-    if (order.status !== 'pending_ship' || !order.buyerConfirmation) return '';
+    if (order.status !== 'pending_ship') return '';
+    if (!order.buyerConfirmation) return order.autoDeliveryError || '';
     const gate = order.buyerConfirmation;
+    if (gate.setupError || gate.serviceError) return gate.setupError || gate.serviceError;
     if (gate.confirmedAt) return gate.deliveryError || '买家已确认，待发货';
     if (gate.sentAt) return '待买家确认发货';
-    if (gate.sendAttemptedAt) return '声明未获平台确认';
-    return state.common.confirmationRelay?.url ? '待发送发货声明' : '待连接确认服务';
+    if (gate.sendError) return `${gate.sendStatus === 'retrying' ? '声明未发送，等待重试：' : ''}${gate.sendError}`;
+    if (gate.sendAttemptedAt) return '声明发送结果待核对，系统不会重复发送';
+    return Engine.getConfirmationServiceStatus(state).ok ? '待发送发货声明' : Engine.getConfirmationServiceStatus(state).reason;
   }
 
   function detailCell(value, label = '展开查看') {
@@ -4063,6 +4081,8 @@ ${esc(renderedStmt)}
         </div>
         <p class="field-note">启用买家确认的订单需要此服务。未连接时订单保留待发货。</p>
         <button class="btn" id="btn-save-confirm-relay">保存确认服务</button>
+        <button class="btn" id="btn-import-confirm-relay">导入确认服务配置</button>
+        <input type="file" id="confirm-relay-file" accept="application/json,.json" hidden />
       </div>
       <div class="panel">
         <div class="panel-header"><div class="panel-title">订单全生命周期买家关怀消息配置</div></div>
@@ -4824,6 +4844,7 @@ ${esc(renderedStmt)}
                 </div>
                 ${statusNotice ? `<div class="workspace-status" role="status">${esc(statusNotice)}</div>` : ''}
               </div>
+              ${renderDeliverySetupAlerts()}
               ${renderPageNav(config, sub)}
               <div class="page-content">${renderActiveWorkspace()}</div>
             </div>
@@ -5534,6 +5555,22 @@ ${esc(renderedStmt)}
         saveState(); statusNotice = '确认服务配置已保存'; render();
       } catch (_) { statusNotice = '请使用 HTTPS 根地址及至少 32 个字符的服务密钥'; render(); }
     });
+    bindClick('btn-import-confirm-relay', () => document.getElementById('confirm-relay-file')?.click());
+    const confirmationFile = document.getElementById('confirm-relay-file');
+    if (confirmationFile) confirmationFile.onchange = async () => {
+      const file = confirmationFile.files?.[0];
+      if (!file) return;
+      try {
+        if (file.size > 16384) throw new Error();
+        const input = JSON.parse(await file.text());
+        const settings = { url: input.url, secret: input.secret };
+        const valid = Engine.getConfirmationServiceStatus({ common: { confirmationRelay: settings } });
+        if (!valid.ok) throw new Error();
+        state.common.confirmationRelay = { url: valid.base, secret: settings.secret };
+        saveState(); statusNotice = '已导入确认服务连接，现有店铺及订单配置已保留';
+      } catch (_) { statusNotice = '确认服务配置文件无效：需要 HTTPS 根地址和至少 32 字符的密钥'; }
+      render();
+    };
     bindClick('btn-save-general-settings', () => {
       execDispatch('settings.dispose.save', {
         orderAutoMsgConfig: {
@@ -5639,7 +5676,14 @@ ${esc(renderedStmt)}
       activeModal = null;
       consignDraft = null;
       editingConsignId = '';
-      execDispatch('kami.consign.saveForProduct', payload);
+      const saved = execDispatch('kami.consign.saveForProduct', payload);
+      if (saved.ok) {
+        const service = Engine.getConfirmationServiceStatus(state);
+        const shop = state.sales.shops.find(s => s.id === state.sales.products.find(p => p.id === payload.productId)?.shopId);
+        const reason = shop && ['expired', 'mismatch'].includes(shop.authStatus) ? '请先更新店铺授权' : payload.requireBuyerConfirmation && !service.ok ? service.reason : '';
+        statusNotice = reason ? `发货规则已保存，尚未就绪：${reason}` : '发货规则已保存';
+        render();
+      }
       if (state.meta.activeView === 'consign' && (state.meta.activeSubView === 'xianyu-edit' || state.meta.activeSubView === 'taobao-edit')) {
         const isTb = state.meta.activeSubView === 'taobao-edit';
         execDispatch('nav.set', { section: 'kami', view: 'consign', subView: isTb ? 'taobao-list' : 'xianyu-list' });

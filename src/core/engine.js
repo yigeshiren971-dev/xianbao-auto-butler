@@ -7,7 +7,7 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  const APP_VERSION = '2.5.13';
+  const APP_VERSION = '2.5.14';
   const APP_NAME = '闲宝自动管家';
   function normalizeStock(value) {
     if (typeof value !== 'number' && (typeof value !== 'string' || !/^\d+$/.test(value.trim()))) return null;
@@ -620,6 +620,19 @@
 
   const isDeliveryTemplate = t => !t.type || t.type === 'message' || t.type === 'direct';
 
+  function getConfirmationServiceStatus(state) {
+    const settings = state.common.confirmationRelay || {};
+    if (!settings.url) return { ok: false, base: '', reason: '未配置买家确认服务，发货声明尚未发送' };
+    try {
+      const url = new URL(settings.url);
+      if (url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash) throw new Error();
+      if (typeof settings.secret !== 'string' || settings.secret.length < 32) {
+        return { ok: false, base: '', reason: '买家确认服务密钥未配置或不足 32 个字符' };
+      }
+      return { ok: true, base: url.origin, reason: '' };
+    } catch (_) { return { ok: false, base: '', reason: '买家确认服务需要有效的 HTTPS 根地址' }; }
+  }
+
   function resolveTemplateById(state, templateId, defaultId = 'TP-01') {
     const templates = (state.kami.templates || []).filter(t => t.enabled !== false && isDeliveryTemplate(t));
     if (templateId === 'RANDOM') {
@@ -644,6 +657,7 @@
       (order.xianyuItemId ? String(p.xianyuItemId || '') === String(order.xianyuItemId) : order.productId && p.id === order.productId));
     const shop = state.sales.shops.find(s => s.id === order.shopId);
     const platform = order.platform || (shop && shop.platform) || (product && product.platform) || 'xianyu';
+    if (shop && ['expired', 'mismatch'].includes(shop.authStatus)) return { ok: false, reason: '店铺授权已失效或账号不匹配，请更新授权后同步订单' };
     if (product?.transferDraft) return { ok: false, reason: '搬家草稿未关联闲鱼在售商品' };
 
     // 1. Risk buyer blacklist check
@@ -1298,6 +1312,8 @@
         }
         if (ro.status === 'pending_ship' && exists.status === 'pending_ship' && targetShop.autoDeliver && !exists.deliveredMessage) {
           const dRes = executeOrderAutoDelivery(state, exists.id, platform === 'taobao' ? '淘宝付款自动发' : '闲鱼付款自动发');
+          if (dRes.ok) delete exists.autoDeliveryError;
+          else exists.autoDeliveryError = dRes.reason || dRes.error || '自动发货未完成';
           if (dRes.ok) {
             autoDeliveredOrders++;
             autoDeliveredList.push({
@@ -1356,6 +1372,8 @@
       syncedOrders++;
       if (ord.status === 'pending_ship' && targetShop.autoDeliver) {
         const dRes = executeOrderAutoDelivery(state, ord.id, platform === 'taobao' ? '淘宝付款自动发' : '闲鱼付款自动发');
+        if (dRes.ok) delete ord.autoDeliveryError;
+        else ord.autoDeliveryError = dRes.reason || dRes.error || '自动发货未完成';
         if (dRes.ok) {
           autoDeliveredOrders++;
           autoDeliveredList.push({
@@ -2046,7 +2064,13 @@
       case 'order.virtualShip': {
         const order = state.sales.orders.find(o => o.id === payload.id || o.orderNo === payload.orderNo);
         if (!order) return { ok: false, error: '订单不存在' };
-        if (order.buyerConfirmation && !order.buyerConfirmation.confirmedAt) return { ok: false, reason: '等待买家确认发货' };
+        const product = state.sales.products.find(p => p.shopId === order.shopId &&
+          (order.xianyuItemId ? String(p.xianyuItemId || '') === String(order.xianyuItemId) : p.id === order.productId));
+        const rule = state.kami.consignRules.find(r => r.enabled && product && r.productId === product.id) ||
+          state.kami.consignRules.find(r => r.enabled && !r.productId && (r.platform || 'xianyu') === (order.platform || 'xianyu'));
+        if ((order.buyerConfirmation || (rule?.requireBuyerConfirmation && rule.statementEnabled !== false)) && !order.buyerConfirmation?.confirmedAt) {
+          return { ok: false, reason: '等待买家确认发货' };
+        }
         order.status = 'shipped';
         order.shippedAt = nowIso();
         order.expressCompany = String(payload.expressCompany || '免物流虚拟发货').trim();
@@ -3366,6 +3390,7 @@
     polishDay,
     getProductPolishState,
     getShopPolishState,
+    getConfirmationServiceStatus,
     fnv1aHex,
     nowIso,
     createInitialState,

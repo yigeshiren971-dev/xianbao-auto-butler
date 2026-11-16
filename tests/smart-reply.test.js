@@ -131,8 +131,8 @@ test('the fast receive-to-send path confirms the platform acknowledgement and se
       if (m.lwp === '/reg') reply({});
       if (m.lwp === '/r/Conversation/listNewestPagination') reply({ userConvs: [conversation()], hasMore: false });
       if (m.lwp === '/r/MessageSend/sendByReceiverScope') {
-        if (['rejected', 'blocked'].includes(acknowledgement)) queueMicrotask(() => this.emit('message', { data: JSON.stringify({
-          code: acknowledgement === 'blocked' ? 400 : 500, headers: { mid: m.headers.mid },
+        if (['rejected', 'blocked', 'throttled'].includes(acknowledgement)) queueMicrotask(() => this.emit('message', { data: JSON.stringify({
+          code: acknowledgement === 'blocked' ? 400 : acknowledgement === 'throttled' ? 429 : 500, headers: { mid: m.headers.mid },
           body: { reason: acknowledgement === 'blocked' ? '您的内容存在不当信息，请调整后发送' : '测试拒绝原因', code: 'TEST_REJECTED' }
         }) }));
         else reply(acknowledgement === 'ok' ? { messageId: 'accepted-test-message' } : {});
@@ -159,8 +159,12 @@ test('the fast receive-to-send path confirms the platform acknowledgement and se
   assert.ok(apiCalls.every(api => api === 'mtop.taobao.idlemessage.pc.login.token'), 'reply checks must not wait on product or order HTTP synchronization');
   acknowledgement = 'rejected';
   const rejected = await platform.sendBuyerMessage(shop, message('rejected'), template.content);
-  assert.equal(rejected.ok, false); assert.equal(rejected.retryable, true);
+  assert.equal(rejected.ok, false); assert.equal(rejected.retryable, false);
+  assert.equal(rejected.uncertain, true, 'a server error after submission cannot prove that the chat message was not accepted');
   assert.match(rejected.reason, /500.*测试拒绝原因/);
+  acknowledgement = 'throttled';
+  const throttled = await platform.sendBuyerMessage(shop, message('throttled'), template.content);
+  assert.equal(throttled.retryable, true); assert.equal(throttled.uncertain, false);
   acknowledgement = 'blocked';
   const blocked = await platform.sendBuyerMessage(shop, message('blocked'), template.content);
   assert.equal(blocked.ok, false); assert.equal(blocked.blocked, true); assert.equal(blocked.retryable, false);
