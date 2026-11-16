@@ -21,10 +21,10 @@ test('only the authorized client can create or read opaque confirmation requests
 });
 test('opening or prefetching a buyer link cannot confirm; explicit same-origin form POST confirms once',async t=>{
  const {call,api,db}=setup(t),token='b'.repeat(64);await api(token,'POST');
- const page=await call('/confirm/'+token);assert.equal(page.status,200);assert.match(await page.text(),/确认发货/);
+ const page=await call('/confirm/'+token);assert.equal(page.status,200);const html=await page.text();assert.match(html,/确认发货/);const csrf=/name="csrf" value="([a-f0-9]{64})"/.exec(html)[1];
  assert.equal((await (await api(token)).json()).confirmed,false);
  assert.equal((await call('/confirm/'+token,'POST')).status,400);
- const form={headers:{'Content-Type':'application/x-www-form-urlencoded',Origin:'https://confirm.example.test'},body:'confirm=yes'};
+ const form={headers:{'Content-Type':'application/x-www-form-urlencoded',Origin:'https://confirm.example.test'},body:'confirm=yes&csrf='+csrf};
  assert.equal((await call('/confirm/'+token,'POST',{...form,headers:{...form.headers,Origin:'https://unrelated.example'}})).status,403);
  assert.equal((await call('/confirm/'+token,'POST',form)).status,200);
  const confirmed=db.prepare('SELECT confirmed_at FROM confirmations').get().confirmed_at;
@@ -42,4 +42,23 @@ test('expired and invalid links do not confirm and the browser page keeps tokens
  const valid='d'.repeat(64);await api(valid,'POST');const page=await call('/confirm/'+valid);
  assert.equal(page.headers.get('Referrer-Policy'),'no-referrer');assert.match(page.headers.get('Content-Security-Policy'),/frame-ancestors 'none'/);
  assert.equal(page.headers.get('Cache-Control'),'no-store');
+});
+test('an opaque-origin embedded browser can explicitly confirm with the page-issued token; forged submissions stay blocked',async t=>{
+ const {call,api}=setup(t),token='e'.repeat(64);await api(token,'POST');
+ const html=await (await call('/confirm/'+token)).text();
+ const csrf=/name="csrf" value="([a-f0-9]{64})"/.exec(html)?.[1];assert.ok(csrf,'the buyer page must issue a confirmation nonce');
+ const post=csrf=>({headers:{'Content-Type':'application/x-www-form-urlencoded',Origin:'null','Sec-Fetch-Site':'same-origin'},body:'confirm=yes&csrf='+csrf});
+ assert.equal((await call('/confirm/'+token,'POST',post('f'.repeat(64)))).status,403);
+ assert.equal((await (await api(token)).json()).confirmed,false);
+ assert.equal((await call('/confirm/'+token,'POST',post(csrf))).status,200);
+ assert.equal((await (await api(token)).json()).confirmed,true);
+});
+test('buyer pages do not grant cross-origin scripts access to the nonce while client APIs keep CORS support',async t=>{
+ const {call,api}=setup(t),token='f'.repeat(64);const created=await api(token,'POST');
+ assert.equal(created.headers.get('Access-Control-Allow-Origin'),'*');
+ const page=await call('/confirm/'+token);assert.equal(page.headers.get('Access-Control-Allow-Origin'),null);
+ const csrf=/name="csrf" value="([a-f0-9]{64})"/.exec(await page.text())[1];
+ const bad={headers:{'Content-Type':'application/x-www-form-urlencoded',Origin:'null','Sec-Fetch-Site':'cross-site'},body:'confirm=yes&csrf='+csrf};
+ assert.equal((await call('/confirm/'+token,'POST',bad)).status,403);
+ assert.equal((await (await api(token)).json()).confirmed,false);
 });
